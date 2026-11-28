@@ -13,9 +13,18 @@ import { downloadPackageArchive, type DownloadTransport } from './download-worke
 export const OPL_CLOUD_DEFAULT_ORIGIN = 'https://cloud.medopl.com';
 export const OPL_CLOUD_SOFTWARE_SOURCE_ID = 'opl-cloud:default';
 const SHA256_RE = /^sha256:[0-9a-f]{64}$/;
+const BARE_SHA256_RE = /^[0-9a-f]{64}$/;
 const MAX_ENTITLEMENTS_BYTES = 256 * 1024;
 const MAX_DOWNLOAD_META_BYTES = 32 * 1024;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+function normalizeSha256Digest(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (SHA256_RE.test(trimmed)) return trimmed;
+  if (BARE_SHA256_RE.test(trimmed)) return `sha256:${trimmed}`;
+  return null;
+}
 
 export interface CloudEntitledPackage {
   readonly package_id: string;
@@ -131,17 +140,23 @@ function normalizeEntitledPackage(item: unknown, nowMs: number): CloudEntitledPa
       : typeof item.version === 'string'
         ? item.version
         : undefined;
-  const sha256 = typeof item.sha256 === 'string'
-    ? item.sha256
-    : typeof item.digest === 'string'
-      ? item.digest
-      : undefined;
+  const sha256 = normalizeSha256Digest(
+    typeof item.sha256 === 'string'
+      ? item.sha256
+      : typeof item.digest === 'string'
+        ? item.digest
+        : null,
+  ) ?? undefined;
   const displayName = typeof item.display_name === 'string'
     ? item.display_name
     : typeof item.displayName === 'string'
       ? item.displayName
       : undefined;
-  const description = typeof item.description === 'string' ? item.description : undefined;
+  const description = typeof item.description === 'string'
+    ? item.description
+    : typeof item.summary === 'string'
+      ? item.summary
+      : undefined;
   const softwareType = typeof item.software_type === 'string'
     ? item.software_type
     : typeof item.softwareType === 'string'
@@ -151,7 +166,7 @@ function normalizeEntitledPackage(item: unknown, nowMs: number): CloudEntitledPa
     package_id: packageId,
     enabled: true,
     ...(selectedVersion ? { selected_version: selectedVersion } : {}),
-    ...(sha256 && SHA256_RE.test(sha256) ? { sha256 } : {}),
+    ...(sha256 ? { sha256 } : {}),
     ...(expiresAt ? { expires_at: expiresAt } : {}),
     ...(displayName ? { display_name: displayName } : {}),
     ...(description ? { description } : {}),
@@ -427,12 +442,14 @@ export async function downloadCloudEntitledPackageArchive(input: {
       : typeof meta.downloadUrl === 'string'
         ? meta.downloadUrl
         : null;
-    const rawDigest = typeof meta.sha256 === 'string'
-      ? meta.sha256
-      : typeof meta.digest === 'string'
-        ? meta.digest
-        : null;
-    if (!rawUrl || !rawDigest || !SHA256_RE.test(rawDigest)) {
+    const rawDigest = normalizeSha256Digest(
+      typeof meta.sha256 === 'string'
+        ? meta.sha256
+        : typeof meta.digest === 'string'
+          ? meta.digest
+          : null,
+    );
+    if (!rawUrl || !rawDigest) {
       throw new PackError('PACK_DOWNLOAD_FAILED', 'Cloud presigned download metadata is missing URL or SHA-256 digest.');
     }
     if (input.expectedDigest && rawDigest !== input.expectedDigest) {
@@ -474,20 +491,36 @@ export async function downloadCloudEntitledPackageArchive(input: {
     });
   }
 
-  const headerDigest = response.headers.get('x-opl-artifact-sha256')?.trim();
-  if (headerDigest !== undefined && headerDigest !== '') {
-    if (!SHA256_RE.test(headerDigest)) {
+  const rawOplHeaderDigest = response.headers.get('x-opl-artifact-sha256')?.trim();
+  const rawContentHeaderDigest = response.headers.get('x-content-sha256')?.trim();
+  let oplHeaderDigest: string | null = null;
+  if (rawOplHeaderDigest) {
+    oplHeaderDigest = normalizeSha256Digest(rawOplHeaderDigest);
+    if (!oplHeaderDigest) {
       await response.body?.cancel().catch(() => {});
       throw new PackError('PACK_LOCK_MISMATCH', 'Cloud returned malformed artifact SHA-256 header.');
     }
-    if (input.expectedDigest && headerDigest !== input.expectedDigest) {
+  }
+  let contentHeaderDigest: string | null = null;
+  if (rawContentHeaderDigest) {
+    contentHeaderDigest = normalizeSha256Digest(rawContentHeaderDigest);
+    if (!contentHeaderDigest) {
       await response.body?.cancel().catch(() => {});
-      throw new PackError('PACK_LOCK_MISMATCH', `Cloud artifact header digest mismatch: expected ${input.expectedDigest}, got ${headerDigest}.`);
+      throw new PackError('PACK_LOCK_MISMATCH', 'Cloud returned malformed X-Content-Sha256 header.');
     }
+  }
+  if (oplHeaderDigest && contentHeaderDigest && oplHeaderDigest !== contentHeaderDigest) {
+    await response.body?.cancel().catch(() => {});
+    throw new PackError('PACK_LOCK_MISMATCH', 'Cloud returned conflicting artifact SHA-256 headers.');
+  }
+  const headerDigest = oplHeaderDigest ?? contentHeaderDigest ?? undefined;
+  if (headerDigest && input.expectedDigest && headerDigest !== input.expectedDigest) {
+    await response.body?.cancel().catch(() => {});
+    throw new PackError('PACK_LOCK_MISMATCH', `Cloud artifact header digest mismatch: expected ${input.expectedDigest}, got ${headerDigest}.`);
   }
   return streamResponseToVerifiedCache(response, {
     cacheRoot: input.cacheRoot,
-    expectedDigest: input.expectedDigest ?? headerDigest ?? undefined,
+    expectedDigest: input.expectedDigest ?? headerDigest,
     signal: input.signal,
     onProgress: input.onProgress,
   });

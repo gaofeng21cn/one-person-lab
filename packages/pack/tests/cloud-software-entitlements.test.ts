@@ -86,6 +86,25 @@ test('fetchCloudSoftwareEntitlements normalizes schemas, filters expired rows, a
     assert.equal(out.status, expected);
     assert.deepEqual(out.entitlements, []);
   }
+
+  // Cloud Console BFF `items` schema uses bare 64-hex `sha256` + `summary` + `version`
+  const bareHex = '2'.repeat(64);
+  const bffRes = await fetchCloudSoftwareEntitlements({
+    accessToken: 'gw-access-token',
+    cloudOrigin: 'https://cloud.example.com',
+    nowIso: now,
+    fetchImpl: async () => Response.json({
+      actorId: '6',
+      catalogConfigured: true,
+      items: [
+        { packageId: 'occ', enabled: true, version: '2.1.0', sha256: bareHex, summary: 'Clinical assistant', displayName: 'OCC' },
+      ],
+    }),
+  });
+  assert.equal(bffRes.status, 'authorized');
+  assert.equal(bffRes.entitlements[0]?.sha256, `sha256:${bareHex}`);
+  assert.equal(bffRes.entitlements[0]?.selected_version, '2.1.0');
+  assert.equal(bffRes.entitlements[0]?.description, 'Clinical assistant');
 });
 
 test('downloadCloudEntitledPackageArchive supports Stage 1 streaming, Stage 2 presigned URL, and fails closed on digest mismatch', async (t) => {
@@ -157,6 +176,55 @@ test('downloadCloudEntitledPackageArchive supports Stage 1 streaming, Stage 2 pr
       fetchImpl: async () => new Response('', { status: 403 }),
     }),
     (err: Error & { details?: Record<string, unknown> }) => err.details?.reason === 'package_not_entitled',
+  );
+
+  // Stage 1 accepts Cloud Console BFF `X-Content-Sha256` bare 64-hex and rejects mismatches/conflicts
+  const bareArchiveHex = fixture.archiveDigest.replace(/^sha256:/, '');
+  const contentHeaderPath = await downloadCloudEntitledPackageArchive({
+    packageId: 'occ',
+    accessToken: 'gw-access',
+    cacheRoot: path.join(root, 'cache-xcontent'),
+    cloudOrigin: 'https://cloud.example.com',
+    fetchImpl: async () => new Response(fixture.archiveBytes, {
+      status: 200,
+      headers: {
+        'content-type': 'application/octet-stream',
+        'x-content-sha256': bareArchiveHex,
+      },
+    }),
+  });
+  assert.equal(fs.readFileSync(contentHeaderPath).equals(fixture.archiveBytes), true);
+
+  await assert.rejects(
+    downloadCloudEntitledPackageArchive({
+      packageId: 'occ',
+      accessToken: 'gw-access',
+      cacheRoot: path.join(root, 'cache-xcontent-bad'),
+      cloudOrigin: 'https://cloud.example.com',
+      fetchImpl: async () => new Response(fixture.archiveBytes, {
+        status: 200,
+        headers: { 'content-type': 'application/octet-stream', 'x-content-sha256': '0'.repeat(64) },
+      }),
+    }),
+    /digest mismatch/i,
+  );
+
+  await assert.rejects(
+    downloadCloudEntitledPackageArchive({
+      packageId: 'occ',
+      accessToken: 'gw-access',
+      cacheRoot: path.join(root, 'cache-conflict'),
+      cloudOrigin: 'https://cloud.example.com',
+      fetchImpl: async () => new Response(fixture.archiveBytes, {
+        status: 200,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'x-opl-artifact-sha256': fixture.archiveDigest,
+          'x-content-sha256': '3'.repeat(64),
+        },
+      }),
+    }),
+    /conflicting artifact SHA-256 headers/i,
   );
 });
 
