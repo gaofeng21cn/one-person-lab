@@ -157,14 +157,14 @@ def prepare(args):
                         )
                         if args.apply:
                             # Isolate each Package projection PR so one failure leaves healthy packages eligible.
-                            stage_paths = [str(p.relative_to(paths.root)) for p in paths.changed_files(pid)]
-                            git(paths.root, 'add', '--', *stage_paths)
+                            stage_paths = sorted(before.keys() | set(paths.changed_files(pid)))
+                            stage_names = [str(path.relative_to(paths.root)) for path in stage_paths]
+                            git(paths.root, 'add', '--', *stage_names)
                             if run(['git', 'diff', '--cached', '--quiet'], cwd=paths.root, check=False).returncode != 0:
                                 git(paths.root, 'commit', '-m', f'chore: refresh daily Package {pid} {result["version"]} projection')
                                 expected_projection_blobs = {
-                                    rel: (paths.root / rel).read_bytes()
-                                    for rel in stage_paths
-                                    if (paths.root / rel).is_file()
+                                    path: path.read_bytes() if path.is_file() else None
+                                    for path in stage_paths
                                 }
                                 projection_commit = merge_release_changes(
                                     paths.root,
@@ -183,12 +183,12 @@ def prepare(args):
                     try:
                         projection_commit = refresh_framework_base(paths.root, projection_commit)
                         comparable = [
-                            (rel, body)
-                            for rel, body in (expected_projection_blobs or {}).items()
-                            if rel != 'catalog-index.json'
+                            (path, body)
+                            for path, body in (expected_projection_blobs or {}).items()
+                            if path != paths.root / 'catalog-index.json'
                         ]
                         if expected_projection_blobs and all(
-                            (paths.root / rel).is_file() and (paths.root / rel).read_bytes() == body for rel, body in comparable
+                            (path.read_bytes() if path.is_file() else None) == body for path, body in comparable
                         ):
                             result['merge_recovered'] = True
                             recovered = True
