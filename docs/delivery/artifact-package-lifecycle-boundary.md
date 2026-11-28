@@ -150,7 +150,7 @@ App Cask 消费 App 的发布结果，两者独立推进。
 ## 软件包的发布入口
 
 Package 只有一套软件包发布机制：`publish-package.yml` 发布不可变版本并推进该
-Package 自己的 `latest-stable`。用户通过 `opl pack ensure <package-id> --json` / `opl pack install <source> --json`
+Package 自己的 `latest-stable`；本地源码准备、Catalog v2 投影生成、手动派发审批与精确版本激活由 Framework 持有的 `scripts/package-release-cli.py`（`prepare-source` / `prepare` / `publish` / `activate`）和 `opl pack` 统一提供。用户通过 `opl pack ensure <package-id> --json` / `opl pack install <source> --json`
 安装，或在 OPL 的软件包界面选择安装；原生插件管理器负责实际载体生命周期。
 
 一个 Package 是否已进入该流程，从它当前 projection 的
