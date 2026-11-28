@@ -107,6 +107,9 @@ def prepare_v2_projection(controller, catalog_paths, owner_root, package_id, ver
     payload_path = safe_path(catalog_paths.packages, payload_ref)
     index_path = catalog_paths.catalog / 'catalog-index.json'
     original_index = index_path.read_bytes()
+    previous_ref = (current or {}).get('payload_manifest_ref')
+    retired_payload = None
+    retired_bytes = None
 
     with tempfile.TemporaryDirectory(prefix='opl-v2-catalog-') as temporary:
         stage = Path(temporary)
@@ -134,6 +137,17 @@ def prepare_v2_projection(controller, catalog_paths, owner_root, package_id, ver
         staged_manifest = stage / manifest_path.relative_to(catalog_paths.root)
         write(staged_manifest, manifest)
         manifest_bytes = staged_manifest.read_bytes()
+        if (current and previous_ref == f'payloads/{package_id}-{current["version"]}.json'
+                and previous_ref != payload_ref):
+            references = set()
+            for path in catalog_paths.manifest_paths():
+                selected = json.loads((stage / path.relative_to(catalog_paths.root)).read_bytes())
+                references.add((selected.get('codex_surface') or {}).get('plugin_payload_manifest_url'))
+                references.add((selected.get('v2_release') or {}).get('payload_manifest_ref'))
+            if previous_ref not in references:
+                retired_payload = safe_path(catalog_paths.packages, previous_ref)
+                retired_bytes = retired_payload.read_bytes()
+                (stage / retired_payload.relative_to(catalog_paths.root)).unlink()
         index_bytes = run([
             'node', '--input-type=module', '-e',
             "import { buildCatalogIndex, canonicalJson } from './scripts/build-index.mjs';"
@@ -141,15 +155,23 @@ def prepare_v2_projection(controller, catalog_paths, owner_root, package_id, ver
             stage,
         ], cwd=catalog_paths.catalog).stdout.encode('utf8')
 
-    if manifest_path.read_bytes() != original_manifest or index_path.read_bytes() != original_index:
+    if (manifest_path.read_bytes() != original_manifest
+            or index_path.read_bytes() != original_index
+            or (retired_payload and retired_payload.read_bytes() != retired_bytes)):
         raise ReleaseError('Catalog changed during v2 Package projection preparation')
     created_payload = _replace_file(payload_path, payload_bytes, immutable=True)
+    retired = False
     try:
         if manifest_bytes != original_manifest:
             _replace_file(manifest_path, manifest_bytes)
+        if retired_payload:
+            retired_payload.unlink()
+            retired = True
         if index_bytes != original_index:
             _replace_file(index_path, index_bytes)
     except Exception:
+        if retired:
+            _replace_file(retired_payload, retired_bytes, immutable=True)
         if manifest_path.read_bytes() == manifest_bytes and manifest_bytes != original_manifest:
             _replace_file(manifest_path, original_manifest)
         if created_payload:

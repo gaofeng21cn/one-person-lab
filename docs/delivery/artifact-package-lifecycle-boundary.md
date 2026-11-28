@@ -193,7 +193,7 @@ macOS 内部 build counter 保持递增。已有新版本也重新对齐已声�
 Framework 动态准入和 owner 配置选择发布对象，新 Package 无需重复配置安装范围。
 未声明 owner 配置、未知可见性和无权读取分别记录，不解释成缺版本或缺产物。
 
-Framework 随后使用 `v2_projection.prepare_v2_projection` 生成 `opl-catalog` v2 投影和目录索引，Catalog CI 通过后合入。现有 `publish-package.yml` 消费该不可变 Catalog 快照。每日计划绑定工作流源码、Framework 工具 commit、Catalog 投影 commit、owner 源码、版本、前序 digest 和稳定发布请求 ID。发布器在进入自动环境前从 GitHub 回读同一主线任务及 artifact，逐字段校验，并对公开 Package 生成并上传标准 `opl.release-receipt.v1`；手动发布继续使用原受保护环境。私有包仍从私有 owner 的固定 Framework wrapper 执行并使用原有私有签名环境，公共调度只读状态与派发，不取得私有签名密钥。发布回执和签名证明同时记录 Framework、Catalog 和 owner 的准确提交。
+Framework 随后使用 `v2_projection.prepare_v2_projection` 生成 `opl-catalog` v2 投影和目录索引，同一提交移除已失去最后一个目录引用的旧 v2 清单。兼容载荷仍可按当前引用读取，旧版发布可从精确 Catalog 提交追溯。Catalog CI 通过后合入。现有 `publish-package.yml` 消费该不可变 Catalog 快照。每日计划绑定工作流源码、Framework 工具 commit、Catalog 投影 commit、owner 源码、版本、前序 digest 和稳定发布请求 ID。发布器在进入自动环境前从 GitHub 回读同一主线任务及 artifact，逐字段校验，并对公开 Package 生成并上传标准 `opl.release-receipt.v1`；手动发布继续使用原受保护环境。私有包仍从私有 owner 的固定 Framework wrapper 执行并使用原有私有签名环境，公共调度只读状态与派发，不取得私有签名密钥。发布回执和签名证明同时记录 Framework、Catalog 和 owner 的准确提交。
 
 稳定请求 ID 由 Package、版本和源码提交组成，跨日回读相同身份的在途和成功运行，避免
 重复排队。已存在的准备分支按完整文件树核对；相同内容沿用原提交和 CI，不同内容保留并报告冲突。

@@ -24,7 +24,8 @@ class V2PackageProjectionTests(unittest.TestCase):
         self.paths = PackageProjection(ROOT, self.catalog)
         self.manifest_path = self.catalog / 'packages/agents/example.json'
         self.old_payload = self.catalog / 'packages/payloads/example-1.2.3.json'
-        self.new_payload = self.catalog / 'packages/payloads/example-1.2.4.json'
+        self.previous_v2 = self.catalog / 'packages/payloads/example-1.2.4.json'
+        self.new_payload = self.catalog / 'packages/payloads/example-1.2.5.json'
         self.index = self.catalog / 'catalog-index.json'
         self.repo = 'https://github.com/example/example.git'
         self.source_commit = 'a' * 40
@@ -43,7 +44,7 @@ class V2PackageProjectionTests(unittest.TestCase):
         self.candidate = {
             'package_format': 'v2',
             'package_id': 'example',
-            'package_version': '1.2.4',
+            'package_version': '1.2.5',
             'source_commit': self.source_commit,
             'archive_sha256': 'sha256:' + 'b' * 64,
             'content_digest': 'sha256:' + 'c' * 64,
@@ -51,7 +52,7 @@ class V2PackageProjectionTests(unittest.TestCase):
             'manifest': {'identity': {'icon': 'assets/brand.png'}},
             'lock': {
                 'package_id': 'example',
-                'version': '1.2.4',
+                'version': '1.2.5',
                 'git_commit': self.source_commit,
                 'digest': 'sha256:' + 'c' * 64,
                 'file_count': 2,
@@ -70,7 +71,7 @@ class V2PackageProjectionTests(unittest.TestCase):
 
         with patch.object(v2_projection, 'run', side_effect=build_index):
             return v2_projection.prepare_v2_projection(
-                ROOT, self.paths, self.catalog, 'example', '1.2.4', self.source_commit,
+                ROOT, self.paths, self.catalog, 'example', '1.2.5', self.source_commit,
                 candidate=self.candidate,
             )
 
@@ -104,6 +105,27 @@ class V2PackageProjectionTests(unittest.TestCase):
         self.prepare()
         self.assertNotIn('icon_ref', read(self.manifest_path)['v2_release'])
 
+    def set_previous_v2(self):
+        write(self.previous_v2, {'package_id': 'example', 'package_version': '1.2.4'})
+        self.fixture_manifest['v2_release'] = {
+            'version': '1.2.4',
+            'payload_manifest_ref': 'payloads/example-1.2.4.json',
+        }
+        write(self.manifest_path, self.fixture_manifest)
+
+    def test_rotation_prunes_only_unreferenced_previous_payload(self):
+        self.set_previous_v2()
+        other_manifest = self.catalog / 'packages/extensions/other.json'
+        write(other_manifest, {'v2_release': self.fixture_manifest['v2_release']})
+        self.prepare()
+        self.assertTrue(self.previous_v2.exists())
+        write(self.manifest_path, self.fixture_manifest)
+        other_manifest.unlink()
+        self.prepare()
+        self.assertFalse(self.previous_v2.exists())
+        self.assertTrue(self.old_payload.exists())
+        self.assertTrue(self.new_payload.exists())
+
     def test_nested_payload_freezes_declared_source_root(self):
         source_root = 'plugins/example'
         write(self.paths.allowlist('example'), {'package_id': 'example', 'source_root': source_root})
@@ -115,6 +137,8 @@ class V2PackageProjectionTests(unittest.TestCase):
             self.prepare()
 
     def test_failed_index_write_restores_previous_selection(self):
+        self.set_previous_v2()
+        previous_bytes = self.previous_v2.read_bytes()
         original_index = self.index.read_bytes()
         replace_file = v2_projection._replace_file
 
@@ -128,6 +152,7 @@ class V2PackageProjectionTests(unittest.TestCase):
                 self.prepare()
         self.assertEqual(self.index.read_bytes(), original_index)
         self.assertEqual(read(self.manifest_path), self.fixture_manifest)
+        self.assertEqual(self.previous_v2.read_bytes(), previous_bytes)
         self.assertFalse(self.new_payload.exists())
 
 
