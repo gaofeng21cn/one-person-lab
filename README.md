@@ -12,6 +12,21 @@
 <p align="center">Move papers, grants, presentations, patents, and other demanding projects beyond one-shot answers into sustained progress, review, revision, and delivery.</p>
 
 <p align="center">
+  <a href="https://github.com/gaofeng21cn/one-person-lab/actions/workflows/ci.yml"><img src="https://github.com/gaofeng21cn/one-person-lab/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/gaofeng21cn/one-person-lab-app/releases/latest"><img src="https://img.shields.io/github/v/release/gaofeng21cn/one-person-lab-app?label=OPL%20App" alt="Latest OPL App release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="Apache-2.0 License" /></a>
+</p>
+
+<p align="center">
+  <a href="#why-one-person-lab">Why OPL</a> ·
+  <a href="#core-highlights">Core Highlights</a> ·
+  <a href="#opl-ecosystem">OPL Ecosystem</a> ·
+  <a href="#product-line-examples">Product Lines</a> ·
+  <a href="#getting-started">Getting Started</a> ·
+  <a href="#technical-entry">For Developers</a>
+</p>
+
+<p align="center">
   <img src="assets/branding/opl-stage-delivery-model-v2.png" alt="One Person Lab journey from complex goal to deliverable" width="100%" />
 </p>
 
@@ -98,7 +113,7 @@ Knowledge ownership, content type, physical location, and access are separate. A
 
 Users only need four stable product concepts:
 
-| Product | User understanding | Internal authority |
+| Product | User understanding | Role & responsibility |
 | --- | --- | --- |
 | **OPL Base** | The runtime foundation that makes long work runnable, recoverable, and auditable. | `one-person-lab` runs the local Framework daemon, which manages Packages, execution and App projections. |
 | **OPL App** | The local workbench for choosing work, watching progress, opening files, and acting on blockers. | `one-person-lab-app` owns the product, GUI ABI, selected Shell, and release. |
