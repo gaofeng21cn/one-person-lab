@@ -97,6 +97,7 @@ Homebrew 分别消费自己声明的 artifact。消费者可以在安装或运�
 不同版本的 Package，不需要等待其他 Package 同步，也不生成组合 currentness。
 
 Framework v2 从官方 Catalog 在线安装时，下载软件中心所展示的编号版本，始终基于 `v2_release` 读取版本与归档摘要，不再保留 v1 过渡回退。
+Full can use the public v2 payload and source archive embedded in its offline seed when their release facet matches the Catalog selection. The Framework verifies the payload digest, archive digest, and Package release lock before installation.
 目标态已落地：`v2_release` 必须在不可变 OCI publication 与 manifest readback 成功后才能进入 Catalog，
 缺失或损坏的选定 manifest 必须 fail closed，不把 v2 选择降级为 v1；当前已清零的收敛清单见[当前差距](../active/current-state-vs-ideal-gap.md)。
 精确发布安装继续核对指定版本与摘要。Full 离线安装将冻结 seed 作为匹配的公开字节加速源，不屏蔽 `authorized_only` 私有源与在线目录更新。

@@ -409,3 +409,58 @@ test('Full merges the online selection, consumes matching locked bytes and survi
     reopened.close();
   }
 });
+
+test('Full stages the pinned v2 release offline and checks its payload and archive', async t => {
+  const runtimeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-full-v2-seed-'));
+  t.after(() => fs.rmSync(runtimeRoot, { recursive: true, force: true }));
+  const seedRoot = path.join(runtimeRoot, 'opl', 'catalog-seed');
+  const source = path.join(runtimeRoot, 'source');
+  const version = '2.0.0';
+  const manifestRef = `payloads/${packageId}-${version}.json`;
+  const manifestPath = path.join(seedRoot, 'packages', manifestRef);
+  const archivePath = path.join(seedRoot, 'archives', `${packageId}-${version}.tar.gz`);
+  const digestBytes = (bytes: Buffer | string) => 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+  for (const dir of [source, path.dirname(manifestPath), path.dirname(archivePath)]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const text = { 'en-US': 'Sample', 'zh-CN': '样例' };
+  fs.writeFileSync(path.join(source, 'opl-package.json'), JSON.stringify({
+    schema_version: 'opl.package.v2',
+    identity: { id: packageId, version, intent: 'extension', publisher: 'OPL', name: text, summary: text },
+  }));
+  const { digest } = buildPackage(source, { gitCommit: commit });
+  const archiveDigest = createPackageSourceArchive(source, archivePath, ['opl-package.json', 'opl-release.lock.json']);
+  const payload = JSON.stringify({
+    package_format: 'v2', package_id: packageId, package_version: version,
+    source_commit: commit, source_repo: repository, content_lock: { digest }, archive_sha256: archiveDigest,
+  });
+  const facet = { version, source_commit: commit, payload_manifest_ref: manifestRef, payload_sha256: digestBytes(payload) };
+  const localIndex = { ...index, packages: [{ ...entry, payload: { ...entry.payload, source_commit: 'b'.repeat(40) },
+    manifest: { ...entry.manifest, v2_release: facet } }] };
+  fs.writeFileSync(path.join(seedRoot, 'catalog-index.json'), JSON.stringify(localIndex));
+  fs.writeFileSync(manifestPath, payload);
+
+  const resolver = createOfficialPackageResolver({
+    runtimeRoot, fetchImpl: async () => { throw new Error('offline'); },
+  });
+  const staged = await resolver(packageId);
+  try { assert.equal(staged.manifest.identity.version, version); }
+  finally { staged.dispose(); }
+
+  fs.appendFileSync(archivePath, 'corrupt');
+  await assert.rejects(resolver(packageId), { code: 'PACK_LOCK_MISMATCH', message: /archive digest differs/ });
+  fs.appendFileSync(manifestPath, '\n');
+  await assert.rejects(resolver(packageId), { code: 'PACK_LOCK_MISMATCH', message: /payload bytes differ/ });
+
+  const onlineFacet = { ...facet, version: '2.1.0', payload_manifest_ref: `payloads/${packageId}-2.1.0.json` };
+  await assert.rejects(createOfficialPackageResolver({
+    runtimeRoot,
+    fetchImpl: async url => {
+      if (String(url).endsWith('catalog-index.json')) {
+        return Response.json({ ...index, packages: [{ ...entry, manifest: { ...entry.manifest, v2_release: onlineFacet } }] });
+      }
+      assert.match(String(url), /sample-agent-2\.1\.0\.json$/);
+      return new Response(null, { status: 404 });
+    },
+  })(packageId), /Catalog v2 payload.*HTTP 404/);
+});
