@@ -168,6 +168,7 @@ export function runNodeTestStep(step, context) {
   const argsFor = (files) => [
     ...(step.stripTypes ? ['--conditions=opl-source', '--experimental-strip-types'] : []),
     '--test',
+    ...(step.phase === 'performance' ? ['--test-concurrency=1'] : []),
     ...files,
   ];
   return spawnStep(process.execPath, argsFor(step.files), { ...context, stepKind: step.kind }, stepEnv(step.env));

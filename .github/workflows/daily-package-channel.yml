@@ -58,7 +58,7 @@ jobs:
         run: test -z "$SELECTED_PACKAGE" || { echo "::error::Central daily dispatch covers all registered Packages without package_id override."; exit 1; }
       - name: Verify centralized daily dispatch
         if: inputs.opl_release_control_run_id != ''
-        uses: gaofeng21cn/opl-release/.github/actions/verify-dispatch@v1
+        uses: gaofeng21cn/opl-release/.github/actions/verify-dispatch@9047db04fd429dbff3855575398bc151ff3626f5
         with:
           control_run_id: ${{ inputs.opl_release_control_run_id }}
           workflow: daily-package-channel.yml
