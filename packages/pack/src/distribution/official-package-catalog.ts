@@ -5,7 +5,7 @@ import semver from 'semver';
 import { isRecord, txImmediate, type SqliteDb } from '@opl/core';
 import { PackError } from '../errors.ts';
 import { KebabIdSchema } from '../manifest/schema.ts';
-import { packageRegistryNamespace, parseOciRef } from './registry-client.ts';
+import { packageRegistryNamespace, parseOciRef, sha256File } from './registry-client.ts';
 import { privateSourceOwner } from './private-package-source-store.ts';
 import type { InstallSourceSpec } from '../types.ts';
 
@@ -269,7 +269,12 @@ export async function readOfficialV2Source(
   if (!release) return null;
   const response = await fetchImpl(catalogRoot + 'packages/' + release.path, { signal: catalogSignal(30_000, signal) });
   if (!response.ok) throw new PackError('PACK_DOWNLOAD_FAILED', `Catalog v2 payload for '${entry.package_id}' returned HTTP ${response.status}.`);
-  const bytes = Buffer.from(await response.arrayBuffer());
+  return verifyV2Payload(entry, release, Buffer.from(await response.arrayBuffer()));
+}
+
+function verifyV2Payload(
+  entry: OfficialPackageCatalogEntry, release: NonNullable<ReturnType<typeof selectedV2Release>>, bytes: Buffer,
+) {
   if ('sha256:' + createHash('sha256').update(bytes).digest('hex') !== release.digest) {
     throw new PackError('PACK_LOCK_MISMATCH', `Catalog v2 payload bytes differ for '${entry.package_id}'.`);
   }
@@ -282,6 +287,32 @@ export async function readOfficialV2Source(
     throw new PackError('INVALID_MANIFEST', `Catalog v2 payload does not match the selected release for '${entry.package_id}'.`);
   }
   return { version: release.version, commit: release.commit, contentDigest: payload.content_lock.digest, archiveDigest: payload.archive_sha256 };
+}
+
+export function readOfficialV2Seed(
+  entry: OfficialPackageCatalogEntry, seed: OfficialPackageCatalogEntry, runtimeRoot: string,
+) {
+  const release = selectedV2Release(entry);
+  const local = selectedV2Release(seed);
+  if (!release || !local || entry.visibility !== 'public' || seed.visibility !== 'public'
+    || entry.package_id !== seed.package_id || release.version !== local.version || release.commit !== local.commit
+    || release.path !== local.path || release.digest !== local.digest) return null;
+
+  // Resolve relative to the physical runtime root, rejecting indirect seed paths.
+  const root = fs.realpathSync(runtimeRoot);
+  const seedFile = (relative: string) => {
+    const file = path.join(root, 'opl', 'catalog-seed', relative);
+    if (fs.realpathSync(file) !== file || !fs.lstatSync(file).isFile()) {
+      throw new PackError('INVALID_MANIFEST', `Invalid Full v2 seed file for '${entry.package_id}'.`);
+    }
+    return file;
+  };
+  const payload = verifyV2Payload(entry, release, fs.readFileSync(seedFile(path.join('packages', release.path))));
+  const archive = seedFile(path.join('archives', `${entry.package_id}-${release.version}.tar.gz`));
+  if (sha256File(archive) !== payload.archiveDigest) {
+    throw new PackError('PACK_LOCK_MISMATCH', `Full v2 seed archive digest differs for '${entry.package_id}'.`);
+  }
+  return { archive, release: payload };
 }
 
 function catalogSignal(timeout: number, signal?: AbortSignal): AbortSignal {

@@ -9,6 +9,7 @@ import {
   officialPackageRuntimeRoot,
   readOfficialCatalogSelection,
   officialPackageSelectedVersion,
+  readOfficialV2Seed,
   readOfficialV2Source,
   type OfficialPackageCatalogEntry,
   type OfficialPackageCatalogOptions,
@@ -91,7 +92,18 @@ export function createOfficialPackageResolver(
     const facet = entry.manifest?.v2_release;
     const version = officialPackageSelectedVersion(entry);
     const commit = isRecord(facet) ? facet.source_commit : entry.payload?.source_commit;
-    if (runtimeRoot && !allowAuthorizedOnly && seed && seed.payload?.source_commit === commit
+    if (runtimeRoot && !allowAuthorizedOnly && seed && facet) {
+      try {
+        const local = readOfficialV2Seed(entry, seed, runtimeRoot);
+        if (local) return stageOfficialPackageArchive(local.archive, {
+          kind: 'oci', package_id: packageId, version: local.release.version,
+        }, local.release, operation);
+      } catch (error) {
+        operation?.signal?.throwIfAborted();
+        if (!selected.online) throw error;
+      }
+    }
+    if (!facet && runtimeRoot && !allowAuthorizedOnly && seed && seed.payload?.source_commit === commit
       && officialPackageSelectedVersion(seed) === version) {
       try {
         const localSource = officialPackageInstallSource(seed, runtimeRoot);
