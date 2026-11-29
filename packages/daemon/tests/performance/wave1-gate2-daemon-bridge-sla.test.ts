@@ -8,7 +8,7 @@ import {
   createDaemonSandbox,
   writeMinimalV2Package,
   type DaemonSandbox,
-} from './helpers/sandbox.ts';
+} from '../helpers/sandbox.ts';
 
 const sandboxes: DaemonSandbox[] = [];
 
