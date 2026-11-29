@@ -134,7 +134,7 @@ if (rawArgs[0] === "models") {
     process.stderr.write("Stubbed agy models failure\n");
     finishWithExit(cfg.exit_code ?? 1, { subcommand: "models" });
   }
-  const lines = MODELS_27.map(([id, label]) => `${id.padEnd(31)}${label}`);
+  const lines = MODELS_27.map(([id, label]) => `${id}\t${label}`);
   writeTextSafe(lines.join("\n") + "\n");
   finishWithExit(0, { subcommand: "models" });
 }

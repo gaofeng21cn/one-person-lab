@@ -1747,29 +1747,7 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="opl_
       { timeoutMs: 8000, pollMs: 50 }
     );
 
-    const schedRes = await runCliJson(
-      [
-        "runway",
-        "schedules",
-        "create",
-        "--workspace",
-        wsId,
-        "--agent",
-        "mas",
-        "--cron",
-        "* * * * *",
-        "--overlap",
-        "cancel_other",
-        "--title",
-        "Replacement Cron",
-        "--goal",
-        "Replace prior task",
-      ],
-      { sandbox: sb }
-    );
-    const scheduleId = extractScheduleId(schedRes);
-
-    // Connect Python OplClient BEFORE nudging next_run_at so it receives event.runway.changed
+    // Connect Python OplClient before creating the due schedule so it receives event.runway.changed.
     const pyScript = `
 import json, sys, time
 from opl_client import OplClient
@@ -1785,11 +1763,16 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="sdk_
     const pySess = spawnPythonSession(sb, pyScript);
     assert.equal(await pySess.readLine(8000), "CONNECTED");
 
-    const dbW = ctx.openDb(sb.dbPath);
-    txImmediate(dbW, () => {
-      dbW.prepare("UPDATE schedules SET next_run_at = ? WHERE schedule_id = ?").run("2026-01-01T00:00:00Z", scheduleId);
+    const appRpc = await ctx.connectRpc(sb, { clientKind: "opl_app" });
+    const scheduled = await appRpc.call("runway.schedules.upsert", {
+      workspace_id: wsId,
+      agent_id: "mas",
+      cron_expr: "* * * * *",
+      overlap_policy: "cancel_other",
+      payload: { title: "Replacement Cron", goal_prompt: "Replace prior task" },
+      next_run_at: new Date(Date.now() - 2000).toISOString(),
     });
-    dbW.close();
+    const scheduleId = extractScheduleId(scheduled);
 
     const fired = await waitForDbState(
       sb.dbPath,

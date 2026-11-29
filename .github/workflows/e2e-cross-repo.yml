@@ -64,7 +64,13 @@ jobs:
         with:
           node-version: '26'
           cache: npm
-          cache-dependency-path: one-person-lab/package-lock.json
+          cache-dependency-path: |
+            one-person-lab/package-lock.json
+            opl-studio/package-lock.json
+
+      - name: Install Studio bridge dependencies
+        working-directory: opl-studio
+        run: npm ci --ignore-scripts
 
       - name: Install and build Framework
         working-directory: one-person-lab

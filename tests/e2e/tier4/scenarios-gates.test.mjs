@@ -59,7 +59,6 @@ import {
   getTask,
   openOplDb,
   seedWakeFromSleepSchedules,
-  txImmediate,
   waitForDbState,
 } from "../lib/sqlite-inspector.mjs";
 
@@ -1590,9 +1589,10 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="sdk_
     seedWakeFromSleepSchedules(dbSeed, {
       workspaceRoot: sb.workspaceDir,
       pastIso: "2026-01-01T00:00:00Z",
-      enabledScheduleIds: ["sch-skip"],
+      enabledScheduleIds: [],
     });
     dbSeed.close();
+    await appRpc.call("runway.schedule.toggle", { schedule_id: "sch-skip", enabled: true });
 
     await waitForDbState(
       sb.dbPath,
@@ -1609,11 +1609,8 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="sdk_
     dbAfterSkip.close();
 
     // Phase B: buffer_one caps missed-sleep catch-up without avalanche
-    const dbB = openTrackedDb(sb.dbPath);
-    txImmediate(dbB, () => {
-      dbB.prepare("UPDATE schedules SET enabled = CASE WHEN schedule_id = 'sch-buffer' THEN 1 ELSE 0 END").run();
-    });
-    dbB.close();
+    await appRpc.call("runway.schedule.toggle", { schedule_id: "sch-skip", enabled: false });
+    await appRpc.call("runway.schedule.toggle", { schedule_id: "sch-buffer", enabled: true });
 
     await waitForDbState(
       sb.dbPath,
@@ -1632,11 +1629,8 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="sdk_
 
     // Phase C: cancel_other cancels active task, launches 1 replacement, emits event.runway.changed
     appRpc.drainEvents("event.runway.*");
-    const dbC = openTrackedDb(sb.dbPath);
-    txImmediate(dbC, () => {
-      dbC.prepare("UPDATE schedules SET enabled = CASE WHEN schedule_id = 'sch-cancel' THEN 1 ELSE 0 END").run();
-    });
-    dbC.close();
+    await appRpc.call("runway.schedule.toggle", { schedule_id: "sch-buffer", enabled: false });
+    await appRpc.call("runway.schedule.toggle", { schedule_id: "sch-cancel", enabled: true });
 
     const cancelFired = await waitForDbState(
       sb.dbPath,
