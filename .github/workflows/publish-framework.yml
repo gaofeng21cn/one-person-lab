@@ -72,7 +72,7 @@ jobs:
         with:
           node-version: '26'
       - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v3.1.1
       - name: Build Framework artifact
