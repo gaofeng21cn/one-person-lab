@@ -12,6 +12,21 @@
 <p align="center">让论文、基金、汇报、专利等复杂成果不再停留在一次问答，而是能被持续推进、审阅、修订和交付</p>
 
 <p align="center">
+  <a href="https://github.com/gaofeng21cn/one-person-lab/actions/workflows/ci.yml"><img src="https://github.com/gaofeng21cn/one-person-lab/actions/workflows/ci.yml/badge.svg" alt="持续集成" /></a>
+  <a href="https://github.com/gaofeng21cn/one-person-lab-app/releases/latest"><img src="https://img.shields.io/github/v/release/gaofeng21cn/one-person-lab-app?label=OPL%20App" alt="OPL App 最新版本" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="Apache-2.0 许可证" /></a>
+</p>
+
+<p align="center">
+  <a href="#为什么是-one-person-lab">为什么是 OPL</a> ·
+  <a href="#核心亮点">核心亮点</a> ·
+  <a href="#opl-生态">OPL 生态</a> ·
+  <a href="#产品线示例">产品线示例</a> ·
+  <a href="#如何开始">如何开始</a> ·
+  <a href="#技术入口">开发者入口</a>
+</p>
+
+<p align="center">
   <img src="assets/branding/opl-stage-delivery-model-v2.png" alt="One Person Lab 从复杂目标到成果交付的用户旅程" width="100%" />
 </p>
 
@@ -98,7 +113,7 @@ One Person Lab 的优势在于，它既让用户看得见“现在做到哪一�
 
 用户只需理解四个稳定的产品概念：
 
-| 产品 | 用户理解 | 内部权威 |
+| 产品 | 用户理解 | 职责与来源 |
 | --- | --- | --- |
 | **OPL Base** | 让长期工作可以运行、恢复和审计的基础。 | `one-person-lab` 运行本地 Framework 守护进程，管理 Package、任务执行和面向 App 的状态投影。 |
 | **OPL App** | 选择工作、查看进度、打开文件和处理阻塞的本地工作台。 | `one-person-lab-app` 持有产品、GUI ABI、Shell 选择和发布。 |
