@@ -52,7 +52,8 @@ class PackagePublisherCheckoutTests(unittest.TestCase):
 class PackageDailyControlTests(unittest.TestCase):
     def test_daily_workflow_uses_shared_verify_dispatch_client_id_and_receipt(self):
         daily_yml = (ROOT / '.github/workflows/daily-package-channel.yml').read_text()
-        self.assertIn('gaofeng21cn/opl-release/.github/actions/verify-dispatch@v1', daily_yml)
+        self.assertRegex(daily_yml,
+                         r'(?m)^ +uses: gaofeng21cn/opl-release/.github/actions/verify-dispatch@[0-9a-f]{40}\s*$')
         self.assertIn('opl-release-receipt-opl-framework-package-${{ github.run_id }}', daily_yml)
         self.assertFalse((ROOT / 'scripts/package_release/daily_control.py').exists())
         for rel in (
