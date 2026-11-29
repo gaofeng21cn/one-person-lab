@@ -17,7 +17,6 @@ import {
   getTask,
   openOplDb,
   seedWakeFromSleepSchedules,
-  txImmediate,
   waitForDbState,
 } from "../lib/sqlite-inspector.mjs";
 
@@ -377,13 +376,14 @@ describe("Tier 2 F10: OPL Runway Crash Recovery, Sovereignty & Wake-from-Sleep B
     await runCliOk(["pack", "link", pkgDir], { sandbox: sb });
 
     const db = openTrackedDb(sb.dbPath);
-    // Phase A: atomically seed all 3 schedules with only sch-skip enabled while task-cron-active is active
+    // Seed the prior task and disabled schedules, then wake the scheduler through the CLI.
     seedWakeFromSleepSchedules(db, {
       workspaceRoot: sb.workspaceDir,
       pastIso: "2026-01-01T00:00:00Z",
-      enabledScheduleIds: ["sch-skip"],
+      enabledScheduleIds: [],
     });
     db.close();
+    await runCliOk(["runway", "schedules", "toggle", "sch-skip", "--enabled", "true"], { sandbox: sb });
 
     await waitForDbState(
       sb.dbPath,
@@ -400,11 +400,8 @@ describe("Tier 2 F10: OPL Runway Crash Recovery, Sovereignty & Wake-from-Sleep B
     dbAfterSkip.close();
 
     // Phase B: enable only sch-buffer (buffer_one must cap wake-from-sleep to at most 1 queued/launched task)
-    const dbB = openTrackedDb(sb.dbPath);
-    txImmediate(dbB, () => {
-      dbB.prepare("UPDATE schedules SET enabled = CASE WHEN schedule_id = 'sch-buffer' THEN 1 ELSE 0 END").run();
-    });
-    dbB.close();
+    await runCliOk(["runway", "schedules", "toggle", "sch-skip", "--enabled", "false"], { sandbox: sb });
+    await runCliOk(["runway", "schedules", "toggle", "sch-buffer", "--enabled", "true"], { sandbox: sb });
 
     await waitForDbState(
       sb.dbPath,
@@ -425,11 +422,8 @@ describe("Tier 2 F10: OPL Runway Crash Recovery, Sovereignty & Wake-from-Sleep B
     dbAfterBuffer.close();
 
     // Phase C: enable only sch-cancel (cancels active task and launches at most 1 fresh task)
-    const dbC = openTrackedDb(sb.dbPath);
-    txImmediate(dbC, () => {
-      dbC.prepare("UPDATE schedules SET enabled = CASE WHEN schedule_id = 'sch-cancel' THEN 1 ELSE 0 END").run();
-    });
-    dbC.close();
+    await runCliOk(["runway", "schedules", "toggle", "sch-buffer", "--enabled", "false"], { sandbox: sb });
+    await runCliOk(["runway", "schedules", "toggle", "sch-cancel", "--enabled", "true"], { sandbox: sb });
 
     const cancelFired = await waitForDbState(
       sb.dbPath,

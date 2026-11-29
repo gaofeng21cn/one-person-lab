@@ -17,7 +17,6 @@ import {
   getStageRuns,
   getTask,
   openOplDb,
-  txImmediate,
   waitForDbState,
 } from "../lib/sqlite-inspector.mjs";
 
@@ -364,7 +363,7 @@ describe("Tier 1 F10: OPL Runway SQLite WAL State Machine & Guardrails", () => {
     );
   });
 
-  it("T1-F10-05: persistent cron schedule creates schedules row and 1s tick launches due task & advances next_run_at", async () => {
+  it("T1-F10-05: persistent cron schedule launches a due task & advances next_run_at", async () => {
     const sb = makeSandbox({
       stubEnv: {
         OPL_STUB_CODEX_MODE: "success",
@@ -383,7 +382,7 @@ describe("Tier 1 F10: OPL Runway SQLite WAL State Machine & Guardrails", () => {
         "--agent",
         "mas",
         "--cron",
-        "* * * * *",
+        "0 0 1 1 *",
         "--overlap",
         "skip",
         "--title",
@@ -395,17 +394,24 @@ describe("Tier 1 F10: OPL Runway SQLite WAL State Machine & Guardrails", () => {
     );
     const scheduleId = extractScheduleId(created);
 
-    const dbW = openTrackedDb(sb.dbPath);
-    const initialSched = getSchedule(dbW, scheduleId);
+    const db = openTrackedDb(sb.dbPath, { readOnly: true });
+    const initialSched = getSchedule(db, scheduleId);
+    db.close();
     assert.ok(initialSched, `Expected schedule row ${scheduleId}`);
     assert.equal(initialSched.enabled, 1);
     assert.equal(initialSched.overlap_policy, "skip");
 
-    const duePast = new Date(Date.now() - 2000).toISOString();
-    txImmediate(dbW, () => {
-      dbW.prepare("UPDATE schedules SET next_run_at = ? WHERE schedule_id = ?").run(duePast, scheduleId);
+    const rpc = trackRpc(await connectRpcClient({ sessionPath: sb.sessionPath, clientKind: "opl_app" }));
+    await rpc.call("runway.schedules.upsert", {
+      schedule_id: scheduleId,
+      workspace_id: initialSched.workspace_id,
+      agent_id: initialSched.agent_id,
+      cron_expr: initialSched.cron_expr,
+      timezone: initialSched.timezone,
+      overlap_policy: initialSched.overlap_policy,
+      payload: JSON.parse(initialSched.payload_json),
+      next_run_at: new Date(Date.now() - 2000).toISOString(),
     });
-    dbW.close();
 
     const fired = await waitForDbState(
       sb.dbPath,
