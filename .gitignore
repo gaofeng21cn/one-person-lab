@@ -11,6 +11,8 @@ docs/site/latest/
 dist/
 /build/
 out/
+# Swift Package Manager cache from host tooling. This repository has no Swift package.
+/.build/
 # Package contract projections are tracked so source archives run without lifecycle scripts.
 node_modules/
 target/
