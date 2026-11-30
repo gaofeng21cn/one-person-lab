@@ -341,7 +341,7 @@ export function readGatewayAccountUserId(): string | null {
 
 export async function authorizeOplLinkCompanion(request: unknown, credentialFile: string) {
   return writeCompanionAuthorization(request, credentialFile, (device) =>
-    withOplGatewayAccessToken((accessToken) => exchangeCompanionCredentials(device, accessToken)),
+    withOplGatewayAccessToken((accessToken, account) => exchangeCompanionCredentials(device, accessToken, account.account_user_id)),
   );
 }
 
