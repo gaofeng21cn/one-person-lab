@@ -73,7 +73,7 @@ test('workflow mints only fixed source read capabilities with the existing App i
   const requested = [...text.matchAll(/^\s+permission-([a-z-]+): (.+)$/gm)].map((match) => [match[1], match[2]]);
   assert.deepEqual(requested, [['contents', 'read'], ['actions', 'read']]);
   assert.deepEqual(C.permissions, { contents: 'read', actions: 'read' });
-  assert.match(text, /actions\/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349/);
+  assert.match(text, /actions\/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc/);
   assert.match(text, /repositories: \|\n\s+one-person-lab\n\s+opl-studio\n\s+opl-link\n/);
   assert.match(text, /skip-token-revoke: true/);
 });
