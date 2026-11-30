@@ -57,7 +57,7 @@ test('Gateway login and phone authorization share the account across the real so
   let rotations = 0;
   let registrations = 0;
   let logouts = 0;
-  let linkEntitled = true;
+  let linkGrantStatus = 200;
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     const body = init.body ? JSON.parse(String(init.body)) : {};
     const auth = new Headers(init.headers).get('authorization');
@@ -76,14 +76,15 @@ test('Gateway login and phone authorization share the account across the real so
       assert.equal(auth, 'Bearer ' + accessToken);
       assert.equal(init.redirect, 'error');
       assert.deepEqual(body, { service: 'link_relay', scope: 'device:enroll' });
-      if (!linkEntitled) return new Response(null, { status: 403 });
+      if (linkGrantStatus === 404) return Response.json({ error: 'unknown_service' }, { status: 404 });
+      if (linkGrantStatus !== 200) return new Response(null, { status: linkGrantStatus });
       return Response.json({
         service: 'link_relay', actor_id: '42', enabled: true, origin: relay, grant_token: linkGrant,
         expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
       });
     }
     if (url === relay + '/api/v1/devices/register') {
-      assert.equal(auth, 'Bearer ' + linkGrant);
+      assert.equal(auth, 'Bearer ' + (linkGrantStatus === 404 ? accessToken : linkGrant));
       assert.equal(init.redirect, 'error');
       assert.deepEqual(body, { v: 1, device });
       registrations++;
@@ -153,13 +154,18 @@ test('Gateway login and phone authorization share the account across the real so
   assert.notEqual((await cli(sb, args, request)).code, 0);
   assert.equal(registrations, 1);
   assert.equal(rotations, 1);
-  linkEntitled = false;
+  linkGrantStatus = 403;
   const deniedDestination = path.join(sb.root, 'denied-link-credential.json');
   const denied = await cli(sb, ['authorize-companion', '--request-stdin', '--credential-file', deniedDestination], request);
   assert.notEqual(denied.code, 0);
   assert.equal(denied.value.error.reason_code, 'companion_access_denied');
   assert.equal(fs.existsSync(deniedDestination), false);
   assert.equal(registrations, 1);
+  linkGrantStatus = 404;
+  const transition = await cli(sb, ['authorize-companion', '--request-stdin', '--credential-file',
+    path.join(sb.root, 'transition-link-credential.json')], request);
+  assert.equal(transition.value.companion_authorization?.credential_written, true);
+  assert.equal(registrations, 2);
   const settings = await connectTestRpc(sb.sessionPath, 'opl_app', '2.0');
   t.after(() => settings.close());
   const disconnected = await settings.call('app.action.execute', {

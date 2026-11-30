@@ -66,13 +66,14 @@ export async function exchangeCompanionCredentials(device: CompanionHostDevice, 
   const grant = await requestCompanionJson(OPL_LINK_GRANT_URL, accessToken, {
     service: 'link_relay', scope: 'device:enroll',
   });
-  if (!isRecord(grant) || grant.service !== 'link_relay' || grant.enabled !== true
+  if (grant !== null && (!isRecord(grant) || grant.service !== 'link_relay' || grant.enabled !== true
     || !accountId || grant.actor_id !== accountId || grant.origin !== origin
     || typeof grant.grant_token !== 'string' || !/^[A-Za-z0-9_.-]{16,4096}$/.test(grant.grant_token)
-    || typeof grant.expires_at !== 'string' || !(Date.parse(grant.expires_at) > Date.now())) {
+    || typeof grant.expires_at !== 'string' || !(Date.parse(grant.expires_at) > Date.now()))) {
     throw failure('companion_response_invalid', 'The OPL Cloud grant did not match this account or Link service.');
   }
-  const result = await requestCompanionJson(`${origin}/api/v1/devices/register`, grant.grant_token, { v: 1, device });
+  const registrationToken = grant === null ? accessToken : grant.grant_token as string;
+  const result = await requestCompanionJson(`${origin}/api/v1/devices/register`, registrationToken, { v: 1, device });
   const now = Date.now();
   if (!isRecord(result) || result.serverUrl !== origin
     || typeof result.accountScope !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(result.accountScope)
@@ -103,7 +104,8 @@ async function requestCompanionJson(url: string, token: string, body: object): P
   } catch {
     throw failure('companion_service_unavailable', 'Phone access could not connect. Try again in the App.');
   }
-  if (!response.ok) {
+  const catalogMayBeAbsent = url === OPL_LINK_GRANT_URL && response.status === 404;
+  if (!response.ok && !catalogMayBeAbsent) {
     await response.body?.cancel().catch(() => {});
     const reason = response.status === 401 && url === OPL_LINK_GRANT_URL ? 'reauth_required'
       : response.status === 403 ? 'companion_access_denied'
@@ -128,7 +130,15 @@ async function requestCompanionJson(url: string, token: string, body: object): P
     await reader.cancel().catch(() => {});
     throw failure('companion_response_invalid', 'Phone access returned an invalid response.');
   } finally { reader.releaseLock(); }
-  try { return JSON.parse(raw); } catch {
+  try {
+    const result: unknown = JSON.parse(raw);
+    if (catalogMayBeAbsent) {
+      if (isRecord(result) && result.error === 'unknown_service') return null;
+      throw new Error('unexpected catalog error');
+    }
+    if (result === null) throw new Error('unexpected empty response');
+    return result;
+  } catch {
     throw failure('companion_response_invalid', 'Phone access returned an invalid response.');
   }
 }
