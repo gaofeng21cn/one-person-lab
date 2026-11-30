@@ -21,7 +21,7 @@ if [ "${fix}" = "1" ]; then
       -path './dist' -prune -o \
       -path './target' -prune -o \
       -path './.worktrees' -prune -o \
-      \( -name '.venv' -o -name '__pycache__' -o -name '.pytest_cache' -o -name '*.egg-info' -o -name '.DS_Store' \) \
+      \( -name '.venv' -o -name '__pycache__' -o -name '.pytest_cache' -o -name '*.egg-info' -o -name '.build' -o -name '.DS_Store' \) \
       -print
   )
 fi
@@ -33,6 +33,7 @@ tracked="$(
     ':(glob)**/build/**' \
     ':(exclude)packages/*/src/**' \
     ':(glob)**/out/**' \
+    ':(glob)**/.build/**' \
     ':(glob)**/__pycache__/**' \
     ':(glob)**/*.egg-info/**' \
     ':(glob)**/.DS_Store' \
@@ -56,6 +57,7 @@ unignored_generated="$(
     ':(glob)**/build/**' \
     ':(exclude)packages/*/src/**' \
     ':(glob)**/out/**' \
+    ':(glob)**/.build/**' \
     ':(glob)**/target/**' \
     ':(glob)**/.venv/**' \
     ':(glob)**/__pycache__/**' \
