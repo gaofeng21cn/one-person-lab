@@ -73,6 +73,53 @@ test('buildCodexExecArgs & buildCodexExecResumeArgs never pass --sandbox, --cd, 
   assert.equal(resumeArgs[resumeArgs.length - 2], 'thread-42');
 });
 
+test('buildCodexExecArgs splits provider-prefixed model ids (provider/model)', () => {
+  const base: StageExecutionRequest = {
+    attempt_id: 'att-1',
+    task_id: 'task-1',
+    stage_run_id: 'sr-1',
+    stage_id: 'impl',
+    role: 'producer',
+    workspace_root: '/tmp/ws',
+    sandbox_mode: 'workspace-write',
+    model_id: 'kimi/k3.1-pro',
+    reasoning_effort: 'high',
+    prompt: 'Implement feature X',
+    knowledge_snapshot_refs: [],
+    skill_dirs: [],
+    mcp_servers: [],
+  };
+
+  const prefixed = buildCodexExecArgs(base);
+  const modelIdx = prefixed.indexOf('--model');
+  assert.ok(modelIdx > 0);
+  assert.equal(prefixed[modelIdx + 1], 'k3.1-pro');
+  assert.ok(
+    prefixed.includes('model_provider="kimi"'),
+    'prefixed model id must emit model_provider config',
+  );
+
+  const plain = buildCodexExecArgs({ ...base, model_id: 'deepseek-flash' });
+  assert.equal(plain[plain.indexOf('--model') + 1], 'deepseek-flash');
+  assert.equal(
+    plain.some((a) => a.startsWith('model_provider=')),
+    false,
+    'plain model id must not emit model_provider',
+  );
+
+  const override = buildCodexExecArgs(base, { provider: 'deepseek' });
+  assert.equal(
+    override.filter((a) => a.startsWith('model_provider=')).length,
+    1,
+    'explicit provider option wins over prefix',
+  );
+  assert.ok(override.includes('model_provider="deepseek"'));
+
+  const resumeArgs = buildCodexExecResumeArgs('thread-42', base);
+  assert.equal(resumeArgs[resumeArgs.indexOf('--model') + 1], 'k3.1-pro');
+  assert.ok(resumeArgs.includes('model_provider="kimi"'));
+});
+
 test('CodexExecutorAdapter executes exec, resume, app-server --stdio, and recovers JSONL session in reconcile()', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-codex-test-'));
   const wsDir = path.join(tmpDir, 'ws');
@@ -274,6 +321,7 @@ test('Regression: CodexExecutorAdapter app-server enforces reviewer read-only, h
       role: 'reviewer',
       workspace_root: wsDir,
       sandbox_mode: 'workspace-write',
+      model_id: 'kimi/k3.1-pro',
       prompt: 'Review changes',
       knowledge_snapshot_refs: [],
       skill_dirs: [],
@@ -292,6 +340,8 @@ test('Regression: CodexExecutorAdapter app-server enforces reviewer read-only, h
   const threadStart = appLogs.find((l) => l.kind === 'app_server_thread_start');
   assert.equal(threadStart?.params?.sandbox, 'read-only');
   assert.equal('sandboxMode' in (threadStart?.params ?? {}), false);
+  assert.equal(threadStart?.params?.model, 'k3.1-pro');
+  assert.equal(threadStart?.params?.modelProvider, 'kimi');
 
   // 2. Abrupt app-server exit mid-turn settles promptly as 'failed' with EXECUTOR_FAILED (no hang)
   const crashAdapter = new CodexExecutorAdapter({
@@ -415,7 +465,7 @@ test('Regression (Iter 3): app-server thread/resume, pre-aborted signal, and RPC
       role: 'reviewer',
       workspace_root: wsDir,
       sandbox_mode: 'workspace-write',
-      model_id: 'gpt-5-codex',
+      model_id: 'kimi/k3.1-pro',
       resume_session_ref: 'existing-thread-99',
       prompt: 'Resume and review',
       knowledge_snapshot_refs: [],
@@ -443,7 +493,8 @@ test('Regression (Iter 3): app-server thread/resume, pre-aborted signal, and RPC
     threadId: 'existing-thread-99',
     cwd: wsDir,
     sandbox: 'read-only',
-    model: 'gpt-5-codex',
+    model: 'k3.1-pro',
+    modelProvider: 'kimi',
   });
 
   // 2. Pre-aborted AbortSignal returns cancelled immediately without spawning app-server

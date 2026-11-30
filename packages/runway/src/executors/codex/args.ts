@@ -10,6 +10,12 @@ export interface CodexArgsOptions {
   readonly shellHome?: string;
 }
 
+export function splitProviderModel(modelId: string): { model: string; provider?: string } {
+  const idx = modelId.indexOf('/');
+  if (idx <= 0 || idx === modelId.length - 1) return { model: modelId };
+  return { provider: modelId.slice(0, idx), model: modelId.slice(idx + 1) };
+}
+
 export function quoteTomlString(value: string): string {
   return JSON.stringify(value);
 }
@@ -102,7 +108,11 @@ export function buildCodexExecArgs(
   }
 
   if (req.model_id) {
-    args.push('--model', req.model_id);
+    const pm = splitProviderModel(req.model_id);
+    args.push('--model', pm.model);
+    if (pm.provider && !options.provider) {
+      args.push('--config', `model_provider=${quoteTomlString(pm.provider)}`);
+    }
   }
 
   if (options.provider) {
@@ -160,7 +170,11 @@ export function buildCodexExecResumeArgs(
   }
 
   if (req.model_id) {
-    args.push('--model', req.model_id);
+    const pm = splitProviderModel(req.model_id);
+    args.push('--model', pm.model);
+    if (pm.provider && !options.provider) {
+      args.push('--config', `model_provider=${quoteTomlString(pm.provider)}`);
+    }
   }
 
   if (options.provider) {
