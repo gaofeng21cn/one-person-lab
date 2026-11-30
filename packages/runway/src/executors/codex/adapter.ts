@@ -19,6 +19,7 @@ import {
   buildCodexExecArgs,
   buildCodexExecResumeArgs,
   effectiveSandboxMode,
+  splitProviderModel,
 } from './args.ts';
 import { resolveCodexBinary } from './binary.ts';
 import type { CodexTokenUsage } from './events.ts';
@@ -501,6 +502,13 @@ export class CodexExecutorAdapter implements ExecutorAdapter {
 
       const sandbox = effectiveSandboxMode(req);
       const perRunConfig = appServerMcpConfig(req.mcp_servers);
+      const model = req.model_id ? splitProviderModel(req.model_id) : undefined;
+      const modelParams = model
+        ? {
+            model: model.model,
+            ...(model.provider ? { modelProvider: model.provider } : {}),
+          }
+        : {};
       if (threadId) {
         if (!settled) {
           const resumed = await client.request('thread/resume', {
@@ -508,7 +516,7 @@ export class CodexExecutorAdapter implements ExecutorAdapter {
             cwd: req.workspace_root,
             sandbox,
             ...perRunConfig,
-            ...(req.model_id ? { model: req.model_id } : {}),
+            ...modelParams,
           });
           if (isRecord(resumed) && typeof resumed.threadId === 'string') {
             threadId = resumed.threadId;
@@ -521,7 +529,7 @@ export class CodexExecutorAdapter implements ExecutorAdapter {
           cwd: req.workspace_root,
           sandbox,
           ...perRunConfig,
-          ...(req.model_id ? { model: req.model_id } : {}),
+          ...modelParams,
         });
         if (isRecord(started) && typeof started.threadId === 'string') {
           threadId = started.threadId;

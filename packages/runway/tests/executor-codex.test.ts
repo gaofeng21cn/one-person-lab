@@ -321,6 +321,7 @@ test('Regression: CodexExecutorAdapter app-server enforces reviewer read-only, h
       role: 'reviewer',
       workspace_root: wsDir,
       sandbox_mode: 'workspace-write',
+      model_id: 'kimi/k3.1-pro',
       prompt: 'Review changes',
       knowledge_snapshot_refs: [],
       skill_dirs: [],
@@ -339,6 +340,8 @@ test('Regression: CodexExecutorAdapter app-server enforces reviewer read-only, h
   const threadStart = appLogs.find((l) => l.kind === 'app_server_thread_start');
   assert.equal(threadStart?.params?.sandbox, 'read-only');
   assert.equal('sandboxMode' in (threadStart?.params ?? {}), false);
+  assert.equal(threadStart?.params?.model, 'k3.1-pro');
+  assert.equal(threadStart?.params?.modelProvider, 'kimi');
 
   // 2. Abrupt app-server exit mid-turn settles promptly as 'failed' with EXECUTOR_FAILED (no hang)
   const crashAdapter = new CodexExecutorAdapter({
@@ -462,7 +465,7 @@ test('Regression (Iter 3): app-server thread/resume, pre-aborted signal, and RPC
       role: 'reviewer',
       workspace_root: wsDir,
       sandbox_mode: 'workspace-write',
-      model_id: 'gpt-5-codex',
+      model_id: 'kimi/k3.1-pro',
       resume_session_ref: 'existing-thread-99',
       prompt: 'Resume and review',
       knowledge_snapshot_refs: [],
@@ -490,7 +493,8 @@ test('Regression (Iter 3): app-server thread/resume, pre-aborted signal, and RPC
     threadId: 'existing-thread-99',
     cwd: wsDir,
     sandbox: 'read-only',
-    model: 'gpt-5-codex',
+    model: 'k3.1-pro',
+    modelProvider: 'kimi',
   });
 
   // 2. Pre-aborted AbortSignal returns cancelled immediately without spawning app-server
