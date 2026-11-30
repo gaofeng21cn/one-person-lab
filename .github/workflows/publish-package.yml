@@ -102,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: gaofeng21cn/one-person-lab
+          repository: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}/one-person-lab
           ref: main
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -113,6 +113,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLICATION_INPUTS: ${{ toJSON(inputs) }}
+          OPL_FAMILY_OWNER: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}
         run: node scripts/package-publication-authority.mjs
 
   publish-package:
@@ -133,14 +134,14 @@ jobs:
       EXPECTED_LATEST_STABLE_PREDECESSOR: ${{ inputs.expected_latest_stable_predecessor }}
       PUBLICATION_REQUEST_ID: ${{ inputs.publication_request_id }}
       PACKAGES_OWNER: ${{ github.repository_owner }}
-      FRAMEWORK_REPOSITORY: gaofeng21cn/one-person-lab
+      FRAMEWORK_REPOSITORY: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}/one-person-lab
       PUBLICATION_ENVIRONMENT: ${{ needs.publication-authority.outputs.environment }}
       AUTOMATION_SOURCE_RUN_ID: ${{ inputs.automation_source_run_id }}
     steps:
       - name: Checkout exact Framework source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: gaofeng21cn/one-person-lab
+          repository: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}/one-person-lab
           ref: ${{ inputs.expected_framework_source_commit }}
           fetch-depth: 1
 
@@ -148,7 +149,7 @@ jobs:
         if: inputs.expected_catalog_source_commit != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: gaofeng21cn/opl-catalog
+          repository: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}/opl-catalog
           ref: ${{ inputs.expected_catalog_source_commit }}
           path: .opl-catalog
           persist-credentials: false
@@ -419,6 +420,7 @@ jobs:
           OWNER_REPO: ${{ steps.package-source.outputs.owner_repo }}
           COSIGN_PRIVATE_KEY: ${{ secrets.PRIVATE_PACKAGE_SIGNING_KEY }}
           COSIGN_PASSWORD: ${{ secrets.PRIVATE_PACKAGE_SIGNING_PASSWORD }}
+          OPL_FAMILY_OWNER: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}
         run: |
           set -euo pipefail
           inspect_package_visibility() {
@@ -575,6 +577,7 @@ jobs:
             --arg owner_commit "$EXPECTED_OWNER_SOURCE_COMMIT" \
             --arg framework_commit "$EXPECTED_FRAMEWORK_SOURCE_COMMIT" \
             --arg catalog_commit "$EXPECTED_CATALOG_SOURCE_COMMIT" \
+            --arg catalog_uri "https://github.com/$OPL_FAMILY_OWNER/opl-catalog" \
             --arg request_id "$PUBLICATION_REQUEST_ID" \
             --arg owner_source_url "$OWNER_SOURCE_URL" \
             --arg repository "$FRAMEWORK_REPOSITORY" \
@@ -591,7 +594,7 @@ jobs:
               runDetails:{builder:{id:$workflow_ref},metadata:{invocationId:$invocation_id}}}
               | if $catalog_commit == "" then . else
                 .buildDefinition.resolvedDependencies += [
-                  {uri:"https://github.com/gaofeng21cn/opl-catalog",digest:{gitCommit:$catalog_commit}}] end' \
+                  {uri:$catalog_uri,digest:{gitCommit:$catalog_commit}}] end' \
             > "$provenance"
           jq -n \
             --arg package_id "$PACKAGE_ID" \

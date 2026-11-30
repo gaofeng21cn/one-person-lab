@@ -46,7 +46,7 @@ jobs:
       - name: Checkout Studio
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: gaofeng21cn/opl-studio
+          repository: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}/opl-studio
           ref: ${{ inputs.studio_ref || 'main' }}
           path: opl-studio
           persist-credentials: false
@@ -54,7 +54,7 @@ jobs:
       - name: Checkout App
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: gaofeng21cn/one-person-lab-app
+          repository: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}/one-person-lab-app
           ref: ${{ inputs.app_ref || 'main' }}
           path: one-person-lab-app
           persist-credentials: false

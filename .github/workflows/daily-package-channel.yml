@@ -92,9 +92,11 @@ jobs:
           PACKAGE_RELEASE_APP_PRIVATE_KEY: ${{ secrets.PACKAGE_RELEASE_APP_PRIVATE_KEY }}
           PACKAGE_RELEASE_APP_OWNER: ${{ github.repository_owner }}
           SELECTED_PACKAGE: ${{ inputs.package_id }}
+          OPL_FAMILY_OWNER: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}
         run: |
           set -euo pipefail
-          gh repo clone gaofeng21cn/opl-catalog "$RUNNER_TEMP/opl-catalog" -- --depth=1 --quiet
+          export OPL_CATALOG_REPOSITORY="$OPL_FAMILY_OWNER/opl-catalog"
+          gh repo clone "$OPL_CATALOG_REPOSITORY" "$RUNNER_TEMP/opl-catalog" -- --depth=1 --quiet
           args=()
           if [ -n "$SELECTED_PACKAGE" ]; then args+=(--package-id "$SELECTED_PACKAGE"); fi
           python3 scripts/package-daily-release.py \
@@ -129,11 +131,13 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.sync-publisher-token.outputs.token || github.token }}
           SELECTED_PACKAGE: ${{ inputs.package_id }}
+          OPL_FAMILY_OWNER: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}
         run: |
           set -euo pipefail
           args=()
           if [ -n "$SELECTED_PACKAGE" ]; then args+=(--package-id "$SELECTED_PACKAGE"); fi
           python3 scripts/package-channel-detection.py \
+            --repository "$OPL_FAMILY_OWNER/one-person-lab" \
             --framework-root "$GITHUB_WORKSPACE" \
             --controller-source-commit "$GITHUB_SHA" \
             --catalog-root "$RUNNER_TEMP/opl-catalog" \
@@ -150,7 +154,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: gaofeng21cn/opl-release
+          repository: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}/opl-release
           ref: v1
           path: .opl-release
           persist-credentials: false

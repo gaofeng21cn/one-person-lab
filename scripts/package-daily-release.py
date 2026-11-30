@@ -66,7 +66,7 @@ def prepare(args):
         raise ReleaseError('v2 Package publication requires an official Catalog checkout')
     paths = PackageProjection(framework, catalog)
     controller = Path(__file__).resolve().parents[1]
-    projection_repo = CATALOG_REPOSITORY
+    projection_repo = os.environ.get('OPL_CATALOG_REPOSITORY') or CATALOG_REPOSITORY
     framework_commit = git(framework, 'rev-parse', 'HEAD')
     projection_commit = git(catalog, 'rev-parse', 'HEAD')
     os.environ['OPL_FRAMEWORK_ROOT'] = str(framework)
@@ -75,7 +75,7 @@ def prepare(args):
         if git(catalog, 'status', '--porcelain'):
             raise ReleaseError('Catalog checkout must be clean')
         origin = git(catalog, 'remote', 'get-url', 'origin').removesuffix('.git')
-        if origin.lower() not in (f'https://github.com/{CATALOG_REPOSITORY}', f'git@github.com:{CATALOG_REPOSITORY}'):
+        if origin.lower() not in (f'https://github.com/{projection_repo}', f'git@github.com:{projection_repo}'):
             raise ReleaseError('Catalog origin must select the official Catalog')
         git(catalog, 'fetch', 'origin', 'main', '--quiet')
         if git(catalog, 'rev-parse', 'origin/main') != projection_commit:

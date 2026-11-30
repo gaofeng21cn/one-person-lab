@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { oplFamilyOwner } from './opl-family-owner.mjs';
 
-const frameworkRepository = 'gaofeng21cn/one-person-lab';
-const catalogRepository = 'gaofeng21cn/opl-catalog';
+const familyOwner = oplFamilyOwner();
+const frameworkRepository = `${familyOwner}/one-person-lab`;
+const catalogRepository = `${familyOwner}/opl-catalog`;
 const commitPattern = /^[a-f0-9]{40}$/;
 
 function selectedRelease(manifest, inputs) {
