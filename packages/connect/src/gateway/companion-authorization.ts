@@ -4,6 +4,7 @@ import { isRecord } from '@opl/core';
 import { ConnectError } from '../errors.ts';
 
 export const OPL_LINK_RELAY_ORIGIN = 'https://link.medopl.com';
+const OPL_LINK_GRANT_URL = 'https://cloud.medopl.com/api/v2/client/service-grant';
 
 export type CompanionHostDevice = {
   deviceId: string;
@@ -60,21 +61,51 @@ function relayOrigin(): string {
   return OPL_LINK_RELAY_ORIGIN;
 }
 
-export async function exchangeCompanionCredentials(device: CompanionHostDevice, accessToken: string) {
+export async function exchangeCompanionCredentials(device: CompanionHostDevice, accessToken: string, accountId: string | null) {
   const origin = relayOrigin();
+  const grant = await requestCompanionJson(OPL_LINK_GRANT_URL, accessToken, {
+    service: 'link_relay', scope: 'device:enroll',
+  });
+  if (!isRecord(grant) || grant.service !== 'link_relay' || grant.enabled !== true
+    || !accountId || grant.actor_id !== accountId || grant.origin !== origin
+    || typeof grant.grant_token !== 'string' || !/^[A-Za-z0-9_.-]{16,4096}$/.test(grant.grant_token)
+    || typeof grant.expires_at !== 'string' || !(Date.parse(grant.expires_at) > Date.now())) {
+    throw failure('companion_response_invalid', 'The OPL Cloud grant did not match this account or Link service.');
+  }
+  const result = await requestCompanionJson(`${origin}/api/v1/devices/register`, grant.grant_token, { v: 1, device });
+  const now = Date.now();
+  if (!isRecord(result) || result.serverUrl !== origin
+    || typeof result.accountScope !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(result.accountScope)
+    || Buffer.from(result.accountScope, 'base64url').toString('base64url') !== result.accountScope
+    || !['accessToken', 'refreshToken'].every(key => typeof result[key] === 'string'
+      && Buffer.byteLength(result[key]) >= 16 && Buffer.byteLength(result[key]) <= 4096)
+    || !['accessTokenExpiresAt', 'refreshTokenExpiresAt'].every(key => Number.isSafeInteger(result[key])
+      && Number(result[key]) > now && Number(result[key]) <= now + 31 * 86400_000)
+    || Number(result.accessTokenExpiresAt) >= Number(result.refreshTokenExpiresAt)) {
+    throw failure('companion_response_invalid', 'Phone access returned invalid credentials.');
+  }
+  return {
+    schema: 'opl_link_remote_credentials.v1', serverUrl: origin, accountScope: result.accountScope,
+    deviceId: device.deviceId, identityKey: device.identityKey, role: 'host',
+    accessToken: result.accessToken as string, accessTokenExpiresAt: result.accessTokenExpiresAt as number,
+    refreshToken: result.refreshToken as string, refreshTokenExpiresAt: result.refreshTokenExpiresAt as number,
+  };
+}
+
+async function requestCompanionJson(url: string, token: string, body: object): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(`${origin}/api/v1/devices/register`, {
+    response = await fetch(url, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${accessToken}` },
-      body: JSON.stringify({ v: 1, device }),
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
     });
   } catch {
     throw failure('companion_service_unavailable', 'Phone access could not connect. Try again in the App.');
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    const reason = response.status === 401 ? 'reauth_required'
+    const reason = response.status === 401 && url === OPL_LINK_GRANT_URL ? 'reauth_required'
       : response.status === 403 ? 'companion_access_denied'
         : response.status === 429 ? 'companion_capacity_limited' : 'companion_service_unavailable';
     throw failure(reason, 'Phone access authorization did not complete.');
@@ -97,27 +128,9 @@ export async function exchangeCompanionCredentials(device: CompanionHostDevice, 
     await reader.cancel().catch(() => {});
     throw failure('companion_response_invalid', 'Phone access returned an invalid response.');
   } finally { reader.releaseLock(); }
-  let result: unknown;
-  try { result = JSON.parse(raw); } catch {
+  try { return JSON.parse(raw); } catch {
     throw failure('companion_response_invalid', 'Phone access returned an invalid response.');
   }
-  const now = Date.now();
-  if (!isRecord(result) || result.serverUrl !== origin
-    || typeof result.accountScope !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(result.accountScope)
-    || Buffer.from(result.accountScope, 'base64url').toString('base64url') !== result.accountScope
-    || !['accessToken', 'refreshToken'].every(key => typeof result[key] === 'string'
-      && Buffer.byteLength(result[key]) >= 16 && Buffer.byteLength(result[key]) <= 4096)
-    || !['accessTokenExpiresAt', 'refreshTokenExpiresAt'].every(key => Number.isSafeInteger(result[key])
-      && Number(result[key]) > now && Number(result[key]) <= now + 31 * 86400_000)
-    || Number(result.accessTokenExpiresAt) >= Number(result.refreshTokenExpiresAt)) {
-    throw failure('companion_response_invalid', 'Phone access returned invalid credentials.');
-  }
-  return {
-    schema: 'opl_link_remote_credentials.v1', serverUrl: origin, accountScope: result.accountScope,
-    deviceId: device.deviceId, identityKey: device.identityKey, role: 'host',
-    accessToken: result.accessToken as string, accessTokenExpiresAt: result.accessTokenExpiresAt as number,
-    refreshToken: result.refreshToken as string, refreshTokenExpiresAt: result.refreshTokenExpiresAt as number,
-  };
 }
 
 /** Keep credentials out of CLI output and validate the private destination before rotating an account session. */

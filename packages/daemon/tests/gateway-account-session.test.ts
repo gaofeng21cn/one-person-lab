@@ -17,12 +17,13 @@ const email = 'example@example.test';
 const password = 'fixture-password-only';
 const accessToken = 'fixture-account-access-only';
 const refreshToken = 'fixture-account-refresh-only';
+const linkGrant = 'fixture.link.service-grant';
 const linkAccess = 'fixture-link-access-only';
 const linkRefresh = 'fixture-link-refresh-only';
 const managedKey = 'fixture-managed-key-only';
 
 function checkPublic(value: string) {
-  for (const secret of [password, accessToken, refreshToken, linkAccess, linkRefresh, managedKey]) {
+  for (const secret of [password, accessToken, refreshToken, linkGrant, linkAccess, linkRefresh, managedKey]) {
     assert.equal(value.includes(secret), false, 'Private session material appeared in a public response');
   }
 }
@@ -56,6 +57,7 @@ test('Gateway login and phone authorization share the account across the real so
   let rotations = 0;
   let registrations = 0;
   let logouts = 0;
+  let linkEntitled = true;
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     const body = init.body ? JSON.parse(String(init.body)) : {};
     const auth = new Headers(init.headers).get('authorization');
@@ -70,8 +72,18 @@ test('Gateway login and phone authorization share the account across the real so
       currentRefresh = refreshToken + '-' + (++rotations);
       return ok({ access_token: accessToken, refresh_token: currentRefresh });
     }
-    if (auth !== 'Bearer ' + accessToken) return new Response(null, { status: 403 });
+    if (url === 'https://cloud.medopl.com/api/v2/client/service-grant') {
+      assert.equal(auth, 'Bearer ' + accessToken);
+      assert.equal(init.redirect, 'error');
+      assert.deepEqual(body, { service: 'link_relay', scope: 'device:enroll' });
+      if (!linkEntitled) return new Response(null, { status: 403 });
+      return Response.json({
+        service: 'link_relay', actor_id: '42', enabled: true, origin: relay, grant_token: linkGrant,
+        expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
+      });
+    }
     if (url === relay + '/api/v1/devices/register') {
+      assert.equal(auth, 'Bearer ' + linkGrant);
       assert.equal(init.redirect, 'error');
       assert.deepEqual(body, { v: 1, device });
       registrations++;
@@ -81,6 +93,7 @@ test('Gateway login and phone authorization share the account across the real so
         accessTokenExpiresAt: Date.now() + 3_600_000, refreshTokenExpiresAt: Date.now() + 86_400_000,
       });
     }
+    if (auth !== 'Bearer ' + accessToken) return new Response(null, { status: 403 });
     if (url === origin + '/user/profile') return ok({ id: 42, username: 'Test account', email, status: 'active' });
     if (url === origin + '/groups/available') return ok([{ id: 3, name: 'Codex' }]);
     if (url === origin + '/usage/dashboard/stats') return ok({ today_tokens: 14 });
@@ -140,6 +153,13 @@ test('Gateway login and phone authorization share the account across the real so
   assert.notEqual((await cli(sb, args, request)).code, 0);
   assert.equal(registrations, 1);
   assert.equal(rotations, 1);
+  linkEntitled = false;
+  const deniedDestination = path.join(sb.root, 'denied-link-credential.json');
+  const denied = await cli(sb, ['authorize-companion', '--request-stdin', '--credential-file', deniedDestination], request);
+  assert.notEqual(denied.code, 0);
+  assert.equal(denied.value.error.reason_code, 'companion_access_denied');
+  assert.equal(fs.existsSync(deniedDestination), false);
+  assert.equal(registrations, 1);
   const settings = await connectTestRpc(sb.sessionPath, 'opl_app', '2.0');
   t.after(() => settings.close());
   const disconnected = await settings.call('app.action.execute', {
