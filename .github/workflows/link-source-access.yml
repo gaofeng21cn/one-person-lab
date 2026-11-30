@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   access:
-    if: github.repository == 'gaofeng21cn/one-person-lab' && github.ref == 'refs/heads/main'
+    if: github.repository == format('{0}/one-person-lab', vars.OPL_FAMILY_OWNER || 'gaofeng21cn') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -28,6 +28,7 @@ jobs:
         env:
           PUBLIC_KEY_B64: ${{ inputs.public_key_b64 }}
           PACKAGE_RELEASE_APP_ID: ${{ vars.PACKAGE_RELEASE_APP_ID }}
+          OPL_FAMILY_OWNER: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}
         run: node scripts/link-source-access.mjs prepare
       - name: Mint fixed repository read identity
         id: reader
@@ -35,7 +36,7 @@ jobs:
         with:
           client-id: ${{ vars.PACKAGE_RELEASE_APP_ID }}
           private-key: ${{ secrets.PACKAGE_RELEASE_APP_PRIVATE_KEY }}
-          owner: gaofeng21cn
+          owner: ${{ github.repository_owner }}
           repositories: |
             one-person-lab
             opl-studio
@@ -48,9 +49,12 @@ jobs:
           PUBLIC_KEY_B64: ${{ inputs.public_key_b64 }}
           LINK_SOURCE_ACCESS_TOKEN: ${{ steps.reader.outputs.token }}
           MINT_STARTED_AT: ${{ steps.prepare.outputs.mint_started_at }}
+          OPL_FAMILY_OWNER: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}
         run: node scripts/link-source-access.mjs seal
       - name: Record unavailable existing App permission
         if: ${{ always() && steps.prepare.outcome == 'success' && steps.reader.outcome != 'success' }}
+        env:
+          OPL_FAMILY_OWNER: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}
         run: node scripts/link-source-access.mjs mint-failed
       - name: Upload ciphertext and bounded read result
         if: always()

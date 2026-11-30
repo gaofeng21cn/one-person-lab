@@ -10,10 +10,10 @@ test('whitepaper publication deploys one complete family artifact and closes wit
   const reusable = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'reusable-whitepaper.yml'), 'utf8');
   const entry = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'whitepaper.yml'), 'utf8');
   assert.match(entry, /schedule:/);
-  assert.match(entry, /repository: gaofeng21cn\/one-person-lab-app/);
-  assert.match(entry, /repository: gaofeng21cn\/one-person-lab-cloud/);
-  assert.match(entry, /repository: gaofeng21cn\/med-autoscience/);
-  assert.match(entry, /repository: gaofeng21cn\/opl-flow/);
+  const familyOwner = '${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}';
+  for (const repo of ['one-person-lab-app', 'one-person-lab-cloud', 'med-autoscience', 'opl-flow']) {
+    assert.ok(entry.includes(`repository: ${familyOwner}/${repo}`));
+  }
   assert.match(entry, /npm run docs:whitepapers:family/);
   assert.match(entry, /stage-family-whitepaper-artifact\.ts/);
   assert.match(entry, /environment: whitepaper-production/);

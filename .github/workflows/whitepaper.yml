@@ -29,28 +29,28 @@ jobs:
       - name: Checkout App whitepaper source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: gaofeng21cn/one-person-lab-app
+          repository: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}/one-person-lab-app
           ref: main
           path: one-person-lab-app
 
       - name: Checkout Cloud whitepaper source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: gaofeng21cn/one-person-lab-cloud
+          repository: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}/one-person-lab-cloud
           ref: main
           path: one-person-lab-cloud
 
       - name: Checkout Flow whitepaper source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: gaofeng21cn/opl-flow
+          repository: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}/opl-flow
           ref: main
           path: opl-flow
 
       - name: Checkout MAS whitepaper source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: gaofeng21cn/med-autoscience
+          repository: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}/med-autoscience
           ref: main
           path: med-autoscience
 
@@ -85,7 +85,7 @@ jobs:
       contents: write
     environment: whitepaper-production
     concurrency:
-      group: whitepaper-family-publish-gaofeng21cn-one-person-lab
+      group: whitepaper-family-publish-${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}-one-person-lab
       cancel-in-progress: false
     steps:
       - name: Checkout current branded site with history

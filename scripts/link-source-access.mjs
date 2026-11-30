@@ -2,10 +2,15 @@ import { constants, createCipheriv, createDecipheriv, createHash, createPublicKe
 import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { oplFamilyOwner } from './opl-family-owner.mjs';
+
+const familyOwner = oplFamilyOwner();
+const frameworkRepository = `${familyOwner}/one-person-lab`;
+const linkRepository = `${familyOwner}/opl-link`;
 
 export const LINK_ACCESS = Object.freeze({
   schema: 'opl_link_source_access_encrypted.v1', payloadSchema: 'opl_link_source_access.v1', resultSchema: 'opl_link_source_access_result.v1',
-  appId: '5752885', repository: 'gaofeng21cn/one-person-lab', repositories: Object.freeze(['gaofeng21cn/one-person-lab', 'gaofeng21cn/opl-studio', 'gaofeng21cn/opl-link']),
+  appId: '5752885', repository: frameworkRepository, repositories: Object.freeze([frameworkRepository, `${familyOwner}/opl-studio`, linkRepository]),
   permissions: Object.freeze({ contents: 'read', actions: 'read' }),
   sourceSha: '565fc1b1feb882c7793566abc1b1179df7847c0d', sourceRunId: '43691263878',
   maxLifetimeSeconds: 3600, useWindowSeconds: 3000,
@@ -88,9 +93,9 @@ export async function verifyLinkSourceReads(token, { fetchImpl = fetch } = {}) {
     const entry = await api(`/repos/${repo}/contents/package.json?ref=${repo.endsWith('/opl-link') ? LINK_ACCESS.sourceSha : 'main'}`, LINK_ACCESS_ERROR.SOURCE);
     if (entry.type !== 'file' || entry.path !== 'package.json' || !sha.test(entry.sha)) fail(LINK_ACCESS_ERROR.SOURCE);
   }
-  const run = await api(`/repos/gaofeng21cn/opl-link/actions/runs/${LINK_ACCESS.sourceRunId}`, LINK_ACCESS_ERROR.ACTIONS);
+  const run = await api(`/repos/${linkRepository}/actions/runs/${LINK_ACCESS.sourceRunId}`, LINK_ACCESS_ERROR.ACTIONS);
   if (run.id !== Number(LINK_ACCESS.sourceRunId) || run.head_sha !== LINK_ACCESS.sourceSha || run.head_branch !== 'main' || run.status !== 'completed' || run.conclusion !== 'success' || run.path !== '.github/workflows/link-service.yml') fail(LINK_ACCESS_ERROR.ACTIONS);
-  const artifacts = await api(`/repos/gaofeng21cn/opl-link/actions/runs/${LINK_ACCESS.sourceRunId}/artifacts?per_page=100`, LINK_ACCESS_ERROR.ACTIONS);
+  const artifacts = await api(`/repos/${linkRepository}/actions/runs/${LINK_ACCESS.sourceRunId}/artifacts?per_page=100`, LINK_ACCESS_ERROR.ACTIONS);
   if (!artifacts.artifacts?.some((a) => a.name === 'link-service-image' && a.expired === false)) fail(LINK_ACCESS_ERROR.ACTIONS);
   return { repositoryScope: true, privateSources: true, buildArtifact: true };
 }

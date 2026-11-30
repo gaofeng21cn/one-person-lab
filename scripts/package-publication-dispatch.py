@@ -27,7 +27,7 @@ def dispatch(plan, source_run):
         raise RuntimeError('Dispatch plan requires an exact Catalog commit')
     for entry in plan['packages']:
         private = entry.get('visibility') == 'authorized_only'
-        repo = entry['owner_repository'] if private else 'gaofeng21cn/one-person-lab'
+        repo = entry['owner_repository'] if private else (os.environ.get('GITHUB_REPOSITORY') or 'gaofeng21cn/one-person-lab')
         try:
             if entry.get('expected_catalog_source_commit') != catalog_commit:
                 raise RuntimeError('Package entry belongs to a different Catalog revision')
