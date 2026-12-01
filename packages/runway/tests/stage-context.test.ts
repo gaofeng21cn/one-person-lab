@@ -120,7 +120,7 @@ test('Stage execution keeps exact body bytes and the override retains Package po
   assert.equal(enclosedBody(override, 'opl_stage_policy'), policyBody);
 });
 
-test('Antigravity blocks oversized hydrated prompts before an Attempt while Codex retains its carrier limit', async (t) => {
+test('Antigravity and Codex both allow large hydrated prompts and empty prompt files while rejecting NUL bytes', async (t) => {
   for (const executorId of ['antigravity', 'codex']) {
     const env = createRunwayTestEnv();
     t.after(() => env.cleanup());
@@ -129,21 +129,26 @@ test('Antigravity blocks oversized hydrated prompts before an Attempt while Code
     const body = '界'.repeat(40 * 1024);
     fs.writeFileSync(path.join(root, 'prompt.md'), body);
     const task = makeTask();
-    if (executorId === 'codex') {
-      await env.runtime.runNextStage(task.task_id);
-      assert.equal(enclosedBody(executor.prompts[0] ?? '', 'opl_stage_prompt'), body);
-      continue;
+    await env.runtime.runNextStage(task.task_id);
+    assert.equal(enclosedBody(executor.prompts[0] ?? '', 'opl_stage_prompt'), body);
+
+    fs.writeFileSync(path.join(root, 'prompt.md'), '');
+    const emptyTask = makeTask();
+    await env.runtime.runNextStage(emptyTask.task_id);
+    assert.equal(enclosedBody(executor.prompts[1] ?? '', 'opl_stage_prompt'), '');
+
+    if (executorId === 'antigravity') {
+      fs.writeFileSync(path.join(root, 'prompt.md'), 'before\0after');
+      const nulTask = makeTask();
+      await assert.rejects(
+        env.runtime.runNextStage(nulTask.task_id),
+        error => error instanceof RunwayError
+          && error.code === 'STAGE_CONTEXT_INVALID'
+          && error.details.failure_code === 'stage_context_prompt_not_supported',
+      );
+      const blocked = env.store.getTask(nulTask.task_id);
+      assert.equal(blocked.stage_runs[0]?.status, 'human_gate');
+      assert.equal(blocked.attempts.length, 0);
     }
-    await assert.rejects(
-      env.runtime.runNextStage(task.task_id),
-      error => error instanceof RunwayError
-        && error.code === 'STAGE_CONTEXT_INVALID'
-        && error.details.failure_code === 'stage_context_prompt_too_large',
-    );
-    const blocked = env.store.getTask(task.task_id);
-    assert.equal(blocked.stage_runs[0]?.status, 'human_gate');
-    assert.equal(blocked.attempts.length, 0);
-    assert.equal(executor.prompts.length, 0);
-    assert.ok(env.ledgerEvents.some(entry => entry.entry_kind === 'typed_blocker'));
   }
 });

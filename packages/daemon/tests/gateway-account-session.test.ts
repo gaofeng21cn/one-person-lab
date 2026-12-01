@@ -76,6 +76,7 @@ test('Gateway login and phone authorization share the account across the real so
       assert.equal(auth, 'Bearer ' + accessToken);
       assert.equal(init.redirect, 'error');
       assert.deepEqual(body, { service: 'link_relay', scope: 'device:enroll' });
+      if (linkGrantStatus === -1) throw new Error('timeout');
       if (linkGrantStatus === 404) return Response.json({ error: 'unknown_service' }, { status: 404 });
       if (linkGrantStatus !== 200) return new Response(null, { status: linkGrantStatus });
       return Response.json({
@@ -84,7 +85,7 @@ test('Gateway login and phone authorization share the account across the real so
       });
     }
     if (url === relay + '/api/v1/devices/register') {
-      assert.equal(auth, 'Bearer ' + (linkGrantStatus === 404 ? accessToken : linkGrant));
+      assert.equal(auth, 'Bearer ' + (linkGrantStatus === 404 || linkGrantStatus === 503 || linkGrantStatus === -1 ? accessToken : linkGrant));
       assert.equal(init.redirect, 'error');
       assert.deepEqual(body, { v: 1, device });
       registrations++;
@@ -166,6 +167,16 @@ test('Gateway login and phone authorization share the account across the real so
     path.join(sb.root, 'transition-link-credential.json')], request);
   assert.equal(transition.value.companion_authorization?.credential_written, true);
   assert.equal(registrations, 2);
+  linkGrantStatus = 503;
+  const transient503 = await cli(sb, ['authorize-companion', '--request-stdin', '--credential-file',
+    path.join(sb.root, 'transient-503-link-credential.json')], request);
+  assert.equal(transient503.value.companion_authorization?.credential_written, true);
+  assert.equal(registrations, 3);
+  linkGrantStatus = -1;
+  const transientTimeout = await cli(sb, ['authorize-companion', '--request-stdin', '--credential-file',
+    path.join(sb.root, 'transient-timeout-link-credential.json')], request);
+  assert.equal(transientTimeout.value.companion_authorization?.credential_written, true);
+  assert.equal(registrations, 4);
   const settings = await connectTestRpc(sb.sessionPath, 'opl_app', '2.0');
   t.after(() => settings.close());
   const disconnected = await settings.call('app.action.execute', {

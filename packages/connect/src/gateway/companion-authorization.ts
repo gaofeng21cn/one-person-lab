@@ -63,9 +63,17 @@ function relayOrigin(): string {
 
 export async function exchangeCompanionCredentials(device: CompanionHostDevice, accessToken: string, accountId: string | null) {
   const origin = relayOrigin();
-  const grant = await requestCompanionJson(OPL_LINK_GRANT_URL, accessToken, {
-    service: 'link_relay', scope: 'device:enroll',
-  });
+  let grant: unknown = null;
+  try {
+    grant = await requestCompanionJson(OPL_LINK_GRANT_URL, accessToken, {
+      service: 'link_relay', scope: 'device:enroll',
+    });
+  } catch (error) {
+    if (error instanceof ConnectError
+      && (error.reason_code === 'reauth_required' || error.reason_code === 'companion_access_denied')) {
+      throw error;
+    }
+  }
   if (grant !== null && (!isRecord(grant) || grant.service !== 'link_relay' || grant.enabled !== true
     || !accountId || grant.actor_id !== accountId || grant.origin !== origin
     || typeof grant.grant_token !== 'string' || !/^[A-Za-z0-9_.-]{16,4096}$/.test(grant.grant_token)

@@ -279,13 +279,15 @@ export function readManagedCodexSkillDirectory(marketplaceRoot: string, pkg: Ins
     if (manifest?.name !== name || manifest.version !== pkg.version || manifest.skills !== './skills/') return undefined;
 
     const directory = resolveSafePackagePath(pluginDirectory, 'skills');
-    const declared = new Set(skills.map(skill => skill.id));
-    const entries = fs.readdirSync(directory, { withFileTypes: true });
-    const present = new Set(entries.map(entry => entry.name));
-    if (skills.some(skill => skill.exposure !== 'opt_in' && !present.has(skill.id))) return undefined;
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !declared.has(entry.name)) return undefined;
-      const instructions = resolveSafePackagePath(directory, `${entry.name}/SKILL.md`);
+    const entries = new Map(fs.readdirSync(directory, { withFileTypes: true }).map(entry => [entry.name, entry]));
+    for (const skill of skills) {
+      const entry = entries.get(skill.id);
+      if (!entry) {
+        if (skill.exposure !== 'opt_in') return undefined;
+        continue;
+      }
+      if (!entry.isDirectory()) return undefined;
+      const instructions = resolveSafePackagePath(directory, `${skill.id}/SKILL.md`);
       if (!fs.statSync(instructions).isFile()) return undefined;
       fs.accessSync(instructions, fs.constants.R_OK);
     }

@@ -69,7 +69,9 @@ test('fast App state exposes default Agent presets and honors shortcut visibilit
     fs.rmSync(path.join(carrier, 'optional'), { recursive: true });
     assert.equal((await readPackage(true))?.codex_skill_directory, fs.realpathSync(carrier));
     fs.writeFileSync(path.join(carrier, 'undeclared.md'), 'Unrelated Markdown');
-    assert.equal((await readPackage(true))?.codex_skill_directory, undefined);
+    fs.writeFileSync(path.join(carrier, '.DS_Store'), 'finder-noise');
+    assert.equal((await readPackage(true))?.codex_skill_directory, fs.realpathSync(carrier));
+    fs.rmSync(path.join(carrier, '.DS_Store'));
     fs.rmSync(path.join(carrier, 'undeclared.md'));
     const pluginManifestPath = path.join(carrier, '..', '.codex-plugin', 'plugin.json');
     const pluginManifest = JSON.parse(fs.readFileSync(pluginManifestPath, 'utf8'));
