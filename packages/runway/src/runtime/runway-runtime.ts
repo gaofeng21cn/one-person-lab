@@ -663,6 +663,10 @@ export class RunwayRuntime {
     const skillDirs = [...new Set([...packet.skill_dirs, ...(options.extra_skill_dirs ?? [])])];
     const mcpServers = [...packet.mcp_servers, ...(options.extra_mcp_servers ?? [])];
 
+    const metadata = packet.stage_context && initialStage.executor_id === 'codex'
+      ? { ...options.metadata, prompt_via_stdin: true }
+      : options.metadata;
+
     const req: StageExecutionRequest = {
       attempt_id: attempt.attempt_id,
       task_id: taskBundle.task_id,
@@ -680,7 +684,7 @@ export class RunwayRuntime {
       ...(options.resume_session_ref ? { resume_session_ref: options.resume_session_ref } : {}),
       ...(options.timeout_ms !== undefined ? { timeout_ms: options.timeout_ms } : {}),
       ...(options.json_schema !== undefined ? { json_schema: options.json_schema } : {}),
-      ...(options.metadata ? { metadata: options.metadata } : {}),
+      ...(metadata ? { metadata } : {}),
     };
 
     const emit = (ev: ExecutorEvent): void => {

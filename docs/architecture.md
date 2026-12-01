@@ -48,4 +48,4 @@ Studio 从 `app.state.get` 读取软件、工作区、连接和任务。普通�
 
 Runway 将工作任务拆成 StageRun 和 Attempt，在 SQLite 中保存运行状态，并通过执行器适配器调用 Codex 或 Antigravity。服务重启时依据持久状态与租约协调恢复；等待人工决定的工作保留原状态。Ledger 把过程证据关联到同一任务。执行器结束后，读者可以分别查到运行结果、产物引用和专业审查结论。[运行实现](../packages/runway/src/runtime/) · [调度器](../packages/runway/src/scheduler/) · [任务账本](../packages/ledger/src/)
 
-已安装 Agent 的 Stage manifest 是 Stage prompt 和 policy 的声明来源。Runway 在创建 Attempt 前读取并校验声明的正文，保留原始 UTF-8 字节和 SHA-256 身份。缺失、越界、损坏或超过执行器传输边界的正文会进入可回读的 human gate 和 typed blocker，避免留下没有 Attempt 的 queued Stage。显式 prompt override 仍可替换 Stage prompt，声明的 Stage policy 会继续附加并参与同一传输边界检查。
+已安装 Agent 的 Stage manifest 是 Stage prompt 和 policy 的声明来源。Runway 在创建 Attempt 前读取并校验声明的正文，保留原始 UTF-8 字节和 SHA-256 身份。缺失、越界、损坏或超过执行器传输边界的正文会进入可回读的 human gate 和 typed blocker，避免留下没有 Attempt 的 queued Stage。显式 prompt override 可以替换 Stage prompt，声明的 Stage policy 会继续附加。Codex exec 通过 stdin 接收装载后的指令，Antigravity 在启动前检查命令行参数大小。

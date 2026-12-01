@@ -19,7 +19,7 @@ test('a background Stage start exposes a missing declared policy before any Atte
     extraManifest: { provides: { agent: { stages_ref: 'stages.json' } } },
   });
   fs.writeFileSync(path.join(packageDir, 'stages.json'), JSON.stringify({
-    stages: [{ stage_id: 'intake', policy_ref: 'intake-policy.md' }],
+    stages: [{ id: 'intake', executor: 'codex', model: 'gpt-5-codex', policy_ref: 'intake-policy.md' }],
   }));
   await rpc.call('pack.link', { dir: packageDir });
   const created = await rpc.call('runway.task.create', {
@@ -27,7 +27,10 @@ test('a background Stage start exposes a missing declared policy before any Atte
     agent_id: 'stage-agent',
     title: 'Test admission',
     goal_prompt: 'Exercise the Stage admission path',
-  }) as { task_id: string };
+  }) as { task_id: string; stage_runs: { stage_id: string; executor_id: string; model_id: string }[] };
+  assert.equal(created.stage_runs[0]?.stage_id, 'intake');
+  assert.equal(created.stage_runs[0]?.executor_id, 'codex');
+  assert.equal(created.stage_runs[0]?.model_id, 'gpt-5-codex');
   const accepted = await rpc.call('runway.stage.start', {
     task_id: created.task_id, stage_id: 'intake',
   }) as { started: boolean; stage_run_id: string };
@@ -48,10 +51,31 @@ test('a background Stage start exposes a missing declared policy before any Atte
   assert.equal(ledger.entries[0]?.attempt_id, null);
   assert.equal(ledger.entries[0]?.payload.code, 'stage_context_ref_missing');
 
-  fs.writeFileSync(path.join(packageDir, 'intake-policy.md'), 'Reply using the intake policy.\n');
+  const policyMarker = 'Reply using the intake policy.';
+  fs.writeFileSync(path.join(packageDir, 'intake-policy.md'), `${policyMarker}\n${'x'.repeat(128 * 1024)}`);
   await rpc.call('runway.humanGate.resolve', { stage_run_id: accepted.stage_run_id, decision: 'retry_stage' });
   const resumed = await rpc.call('runway.stage.start', {
     stage_run_id: accepted.stage_run_id, await_completion: true,
   }) as { stage_run: { status: string } };
   assert.equal(resumed.stage_run.status, 'completed');
+
+  const plain = await rpc.call('runway.task.create', {
+    workspace_id: workspace.workspace_id,
+    title: 'Plain Stage',
+    goal_prompt: 'Exercise default transport',
+    stages: [{ stage_id: 'plain', executor_id: 'codex' }],
+  }) as { task_id: string };
+  await rpc.call('runway.stage.start', {
+    task_id: plain.task_id, stage_id: 'plain', await_completion: true,
+  });
+
+  const invocations = fs.readFileSync(path.join(sandbox.stubLogDir, 'codex.jsonl'), 'utf8').trim().split('\n')
+    .map(line => JSON.parse(line) as { event: string; subcommand: string; argv: string[]; usedStdin: boolean; stdin_preview: string })
+    .filter(entry => entry.event === 'invocation' && entry.subcommand === 'exec');
+  assert.equal(invocations.length, 2);
+  assert.equal(invocations[0]?.argv.at(-1), '-');
+  assert.equal(invocations[0]?.usedStdin, true);
+  assert.match(invocations[0]?.stdin_preview ?? '', /Goal: Exercise the Stage admission path/);
+  assert.equal(invocations[1]?.usedStdin, false);
+  assert.match(invocations[1]?.argv.at(-1) ?? '', /Goal: Exercise default transport/);
 });
