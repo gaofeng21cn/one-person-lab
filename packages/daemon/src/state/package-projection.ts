@@ -61,12 +61,16 @@ function projectHomeShortcuts(pkg: InstalledPackageRecord, prefs: AppPreferences
         }
       : undefined;
     return {
-      shortcut_id: shortcut.id,
-      label_i18n: shortcut.label,
-      default_visible: shortcut.default_visible ?? false,
-      user_configurable: true,
-      sort_order: preference?.sort_order ?? index,
-      ...(route ? { route } : {}),
+      visible: preference?.visible ?? shortcut.default_visible ?? false,
+      skill: route ? skill : undefined,
+      shortcut: {
+        shortcut_id: shortcut.id,
+        label_i18n: shortcut.label,
+        default_visible: shortcut.default_visible ?? false,
+        user_configurable: true,
+        sort_order: preference?.sort_order ?? index,
+        ...(route ? { route } : {}),
+      },
     };
   });
 }
@@ -99,7 +103,8 @@ export function projectPackageDirectory(
     const { identity, ui } = pkg.manifest;
     const appEnabled = prefs.enabled.get(pkg.package_id) ?? true;
     const enabled = pkg.enabled && appEnabled;
-    const home = projectHomeShortcuts(pkg, prefs, enabled);
+    const resolvedShortcuts = projectHomeShortcuts(pkg, prefs, enabled);
+    const home = resolvedShortcuts.map(({ shortcut }) => shortcut);
     const apps = ui?.mcp_apps ?? [];
     const miniApp = enabled && apps.length === 1
       ? { resource_uri: apps[0]!.resource_uri, arguments: {} }
@@ -136,6 +141,15 @@ export function projectPackageDirectory(
       || pkg.manifest.ui?.mcp_apps?.length || pkg.manifest.ui?.dsh_client
       || (pkg.carrier_synced && (pkg.manifest.provides?.skills?.length || pkg.origin === 'external')),
     );
+    // DSH consumes the first visible Agent route for each Package.
+    const presetSkill = resolvedShortcuts.find(({ skill, visible }) => visible && skill)?.skill;
+    const codexVisible = pkg.intent === 'agent' && presetSkill !== undefined && presetSkill.exposure !== 'opt_in';
+    const presetReady = codexVisible && callable;
+    const skills = pkg.manifest.provides?.skills ?? [];
+    const homeShortcutPreferences = home.flatMap(shortcut => {
+      const preference = prefs.shortcuts.get(pkg.package_id)?.get(shortcut.shortcut_id);
+      return preference ? [{ shortcut_id: shortcut.shortcut_id, ...preference }] : [];
+    });
     if (currentness.update) availableActions.push(currentness.update);
     const repairAction = managed ? rowAction(repair, 'repair', { package_id: pkg.package_id }) : undefined;
     if (repairAction) availableActions.push(repairAction);
@@ -173,13 +187,19 @@ export function projectPackageDirectory(
         visibility: 'public', status: 'unknown', discover_allowed: true, download_allowed: false,
       },
       ...((identity.icon || catalogEntry?.icon_ref) && { icon_ref: identity.icon ?? catalogEntry?.icon_ref }),
-      readiness: enabled ? { status: 'installed' } : { status: 'disabled', launch_allowed: false },
+      readiness: enabled
+        ? { status: 'installed', ...(presetReady && { launch_allowed: true, operational_ready: true }) }
+        : { status: 'disabled', launch_allowed: false },
+      ...(pkg.intent === 'agent' && {
+        codex_visible: codexVisible,
+        capability_metadata: {
+          required_skill_ids: skills.filter(skill => skill.exposure !== 'opt_in').map(skill => skill.id),
+          optional_skill_refs: skills.filter(skill => skill.exposure === 'opt_in').map(skill => skill.id),
+        },
+      }),
       codex_surface_state: pkg.carrier_synced ? 'synced' : 'not_synced',
       home_shortcuts: home,
-      home_shortcut_preferences: home.flatMap(shortcut => {
-        const preference = prefs.shortcuts.get(pkg.package_id)?.get(shortcut.shortcut_id);
-        return preference ? [{ shortcut_id: shortcut.shortcut_id, ...preference }] : [];
-      }),
+      home_shortcut_preferences: homeShortcutPreferences,
       ...(miniApp ? { miniapp_entry: miniApp } : {}),
       available_actions: availableActions,
     };
@@ -199,6 +219,7 @@ export function projectPackageDirectory(
         package_id: entry.package_id,
         installed: true,
         enabled: entry.activated,
+        home_shortcut_preferences: entry.home_shortcut_preferences,
       }])),
     },
   };
