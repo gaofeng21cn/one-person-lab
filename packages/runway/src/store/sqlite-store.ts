@@ -619,6 +619,18 @@ export class SqliteRunwayStore implements RunwayStore {
         );
       }
 
+      if (input.expected_task_revision !== undefined) {
+        const task = this.#db.prepare('SELECT revision FROM tasks WHERE task_id = ?')
+          .get(sr.task_id) as { revision: number };
+        if (task.revision !== input.expected_task_revision) {
+          throw new RunwayError('REVISION_CONFLICT', `Task '${sr.task_id}' changed before its Stage could be updated.`, {
+            task_id: sr.task_id,
+            expected_revision: input.expected_task_revision,
+            actual_revision: task.revision,
+          });
+        }
+      }
+
       const nextHumanGateJson =
         input.human_gate_json !== undefined
           ? input.human_gate_json

@@ -270,3 +270,10 @@ export {
   listPrivatePackageSources,
 } from './distribution/private-package-sources.ts';
 export { initializePrivatePackageSourceStore, readConfiguredPrivatePackageHandle } from './distribution/private-package-source-store.ts';
+
+export {
+  readAgentStageManifest,
+  type AgentStageDescriptor,
+  type AgentStageReadFailure,
+  type AgentStageReadResult,
+} from './agent/stage-manifest.ts';

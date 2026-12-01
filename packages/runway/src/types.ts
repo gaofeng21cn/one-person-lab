@@ -176,6 +176,7 @@ export interface AttemptUpdatePayload {
 export interface CommitStageTransitionInput {
   readonly stage_run_id: string;
   readonly expected_revision: number;
+  readonly expected_task_revision?: number;
   readonly next_stage_status: StageRunStatus;
   readonly human_gate_json?: string | null;
   readonly task_status?: TaskStatus;

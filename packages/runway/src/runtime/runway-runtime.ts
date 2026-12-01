@@ -31,6 +31,13 @@ import type {
 } from '../executors/spi.ts';
 import type { RunwayStore } from '../store/spi.ts';
 import { recordCapabilityCall, taskCapabilityCalls } from '../store/capability-call-receipts.ts';
+import {
+  validateStagePromptTransport,
+  renderStageContextSections,
+  resolveStageContext,
+  StageContextError,
+  type StageContextBundle,
+} from './stage-context.ts';
 import type {
   AttemptRole,
   CancelTaskInput,
@@ -100,6 +107,7 @@ export interface StageHandoffPacket {
   readonly skill_dirs: readonly string[];
   readonly mcp_servers: readonly StageMcpServerConfig[];
   readonly consumer_bind_token?: string;
+  readonly stage_context?: StageContextBundle;
   readonly prior_artifacts: readonly LedgerEntry<'artifact_ref'>[];
   readonly open_debts: readonly QualityDebtRecord[];
   readonly prior_receipts: readonly LedgerEntry<'owner_receipt'>[];
@@ -304,10 +312,20 @@ export class RunwayRuntime {
     const skillDirs: string[] = [];
     const mcpServers: StageMcpServerConfig[] = [];
     let consumerBindToken: string | undefined;
+    let stageContext: StageContextBundle | null = null;
 
     if (task.agent_id && this.#packStore) {
       const pkg = this.#packStore.getInstalledPackage(task.agent_id);
       if (pkg && pkg.enabled) {
+        const stagesRef = pkg.manifest.provides?.agent?.stages_ref;
+        if (stagesRef) {
+          stageContext = resolveStageContext({
+            installPath: pkg.install_path,
+            stagesRef,
+            stageId: stageRun.stage_id,
+            allowSymlinks: pkg.install_mode === 'dev_link',
+          });
+        }
         for (const skill of pkg.manifest.provides?.skills ?? []) {
           try {
             const absSkillDir = resolveSafePackagePath(pkg.install_path, skill.path);
@@ -355,6 +373,7 @@ export class RunwayRuntime {
       skill_dirs: skillDirs,
       mcp_servers: mcpServers,
       ...(consumerBindToken ? { consumer_bind_token: consumerBindToken } : {}),
+      ...(stageContext ? { stage_context: stageContext } : {}),
       prior_artifacts: priorArtifacts,
       open_debts: openDebts,
       prior_receipts: priorReceipts,
@@ -366,12 +385,20 @@ export class RunwayRuntime {
     task: TaskRow,
     stageRun: StageRunRow,
     packet: StageHandoffPacket,
+    promptOverride?: string,
   ): string {
+    if (promptOverride !== undefined) {
+      const policy = packet.stage_context ? renderStageContextSections(packet.stage_context, false) : [];
+      return policy.length ? [promptOverride, ...policy].join('\n\n') : promptOverride;
+    }
     const lines: string[] = [
       `Goal: ${task.goal_prompt}`,
       `Stage: ${stageRun.stage_id} (seq=${stageRun.seq_no}, executor=${stageRun.executor_id})`,
-      `Workspace: ${packet.workspace_root}`,
     ];
+    if (packet.stage_context) {
+      lines.push(...renderStageContextSections(packet.stage_context));
+    }
+    lines.push(`Workspace: ${packet.workspace_root}`);
     if (packet.knowledge_snapshot_refs.length > 0) {
       lines.push(`Knowledge snapshots: ${packet.knowledge_snapshot_refs.join(', ')}`);
     }
@@ -393,6 +420,39 @@ export class RunwayRuntime {
       lines.push(`Prior owner receipts: ${packet.prior_receipts.length}`);
     }
     return lines.join('\n');
+  }
+
+  #recordStageContextBlocker(task: TaskRow, stageRun: StageRunRow, error: StageContextError): void {
+    const message = sanitizeLedgerSummary(error.message, 'Stage instructions cannot be loaded.');
+    const code = sanitizeLedgerCode(error.failure_code, 'stage_context_invalid');
+    const humanGateJson = JSON.stringify({
+      kind: 'stage_context_blocker',
+      question: `${code}: ${message}`,
+      options: ['retry_stage', 'cancel'],
+      stage_id: stageRun.stage_id,
+      failure_code: error.failure_code,
+    });
+    this.#store.commitStageTransitionAtomic({
+      stage_run_id: stageRun.stage_run_id,
+      expected_revision: stageRun.revision,
+      expected_task_revision: task.revision,
+      next_stage_status: 'human_gate',
+      human_gate_json: humanGateJson,
+      task_status: 'awaiting_human',
+      ledger_entries: [{
+        task_id: task.task_id,
+        stage_run_id: stageRun.stage_run_id,
+        entry_kind: 'typed_blocker',
+        owner_id: 'opl.runway',
+        payload: {
+          code,
+          summary: message,
+          retryable: true,
+          next_safe_action: 'correct_package_and_retry',
+        },
+        created_at: nowIso(),
+      }],
+    });
   }
 
   #snapshotWorkspaceFiles(workspaceRoot: string, maxFiles = 2000): Map<string, string> {
@@ -549,7 +609,30 @@ export class RunwayRuntime {
       }
     }
 
-    const packet = await this.buildStageHandoffPacket(taskBundle.task, initialStage);
+    let packet: StageHandoffPacket;
+    let prompt: string;
+    try {
+      packet = await this.buildStageHandoffPacket(taskBundle.task, initialStage);
+      prompt = this.formatStageHandoffPrompt(taskBundle.task, initialStage, packet, options.prompt_override);
+      if (role === 'reviewer') {
+        prompt += '\n' + this.#capabilityReviewContext(taskBundle.task_id, reviewTarget?.attempt_id);
+      }
+      if (packet.stage_context) {
+        validateStagePromptTransport(initialStage.executor_id, prompt);
+      }
+    } catch (error) {
+      if (!(error instanceof StageContextError)) throw error;
+      if (taskBundle.task.status === 'active' && initialStage.status === 'queued') {
+        this.#recordStageContextBlocker(taskBundle.task, initialStage, error);
+      }
+      throw new RunwayError('STAGE_CONTEXT_INVALID', error.message, {
+        ...error.details,
+        failure_code: error.failure_code,
+        task_id: taskBundle.task_id,
+        stage_run_id: initialStage.stage_run_id,
+        stage_id: initialStage.stage_id,
+      });
+    }
     const created = this.#store.createAttempt({
       stage_run_id: initialStage.stage_run_id,
       expected_stage_revision: initialStage.revision,
@@ -577,11 +660,6 @@ export class RunwayRuntime {
     if (preWorkspaceFiles) {
       this.#persistPreSnapshot(attempt.attempt_id, preWorkspaceFiles);
     }
-    let prompt = options.prompt_override ?? this.formatStageHandoffPrompt(taskBundle.task, runningStage, packet);
-    if (role === 'reviewer') {
-      prompt += '\n' + this.#capabilityReviewContext(taskBundle.task_id, reviewTarget?.attempt_id);
-    }
-
     const skillDirs = [...new Set([...packet.skill_dirs, ...(options.extra_skill_dirs ?? [])])];
     const mcpServers = [...packet.mcp_servers, ...(options.extra_mcp_servers ?? [])];
 
