@@ -425,20 +425,22 @@ export class RunwayRuntime {
   #recordStageContextBlocker(task: TaskRow, stageRun: StageRunRow, error: StageContextError): void {
     const message = sanitizeLedgerSummary(error.message, 'Stage instructions cannot be loaded.');
     const code = sanitizeLedgerCode(error.failure_code, 'stage_context_invalid');
-    const humanGateJson = JSON.stringify({
-      kind: 'stage_context_blocker',
-      question: `${code}: ${message}`,
-      options: ['retry_stage', 'cancel'],
-      stage_id: stageRun.stage_id,
-      failure_code: error.failure_code,
-    });
+    const queueBlocked = stageRun.status === 'queued';
     this.#store.commitStageTransitionAtomic({
       stage_run_id: stageRun.stage_run_id,
       expected_revision: stageRun.revision,
       expected_task_revision: task.revision,
-      next_stage_status: 'human_gate',
-      human_gate_json: humanGateJson,
-      task_status: 'awaiting_human',
+      next_stage_status: queueBlocked ? 'human_gate' : stageRun.status,
+      ...(queueBlocked ? {
+        human_gate_json: JSON.stringify({
+          kind: 'stage_context_blocker',
+          question: `${code}: ${message}`,
+          options: ['retry_stage', 'cancel'],
+          stage_id: stageRun.stage_id,
+          failure_code: error.failure_code,
+        }),
+        task_status: 'awaiting_human',
+      } : { human_gate_json: stageRun.human_gate_json }),
       ledger_entries: [{
         task_id: task.task_id,
         stage_run_id: stageRun.stage_run_id,
@@ -622,7 +624,9 @@ export class RunwayRuntime {
       }
     } catch (error) {
       if (!(error instanceof StageContextError)) throw error;
-      if (taskBundle.task.status === 'active' && initialStage.status === 'queued') {
+      const isAwaitingReview = initialStage.status === 'awaiting_review' && role === 'reviewer';
+      if (taskBundle.task.status === 'active'
+        && (initialStage.status === 'queued' || initialStage.status === 'repair_required' || isAwaitingReview)) {
         this.#recordStageContextBlocker(taskBundle.task, initialStage, error);
       }
       throw new RunwayError('STAGE_CONTEXT_INVALID', error.message, {
