@@ -53,6 +53,29 @@ test('fast App state exposes default Agent presets and honors shortcut visibilit
     assert.equal(eligible.entry.home_shortcuts[1]?.route?.codex_visible_entry, 'skill-agent:primary');
     assert.deepEqual(eligible.status?.home_shortcut_preferences, []);
 
+    const readPackage = async (includeCodexSkillDirectory = false) => {
+      const listed = await client.call('pack.list', {
+        intent: 'agent', enabled_only: true, include_codex_skill_directory: includeCodexSkillDirectory,
+      }) as {
+        codex_skill_directory_supported?: true;
+        packages: Array<{ package_id: string; codex_skill_directory?: string }>;
+      };
+      assert.equal(listed.codex_skill_directory_supported, includeCodexSkillDirectory ? true : undefined);
+      return listed.packages.find(pkg => pkg.package_id === packageId);
+    };
+    assert.equal((await readPackage())?.codex_skill_directory, undefined);
+    const carrier = path.join(sandbox.marketplaceDir, 'plugins', packageId, 'skills');
+    assert.equal((await readPackage(true))?.codex_skill_directory, fs.realpathSync(carrier));
+    fs.rmSync(path.join(carrier, 'optional'), { recursive: true });
+    assert.equal((await readPackage(true))?.codex_skill_directory, fs.realpathSync(carrier));
+    fs.writeFileSync(path.join(carrier, 'undeclared.md'), 'Unrelated Markdown');
+    assert.equal((await readPackage(true))?.codex_skill_directory, undefined);
+    fs.rmSync(path.join(carrier, 'undeclared.md'));
+    const pluginManifestPath = path.join(carrier, '..', '.codex-plugin', 'plugin.json');
+    const pluginManifest = JSON.parse(fs.readFileSync(pluginManifestPath, 'utf8'));
+    fs.writeFileSync(pluginManifestPath, JSON.stringify({ ...pluginManifest, version: '0.9.0' }));
+    assert.equal((await readPackage(true))?.codex_skill_directory, undefined);
+
     await client.call('app.action.execute', {
       action_id: 'agent_package_preferences_set',
       payload: { package_id: packageId, shortcut_id: 'optional', visible: true },
