@@ -32,6 +32,7 @@ import {
   initializePrivatePackageSourceStore,
   PackError,
   prunePackStateArtifacts,
+  readAgentStageManifest,
   readPackageManifestFromDir,
   resolveCodexPluginName,
   resolveConfiguredCodexHome,
@@ -387,53 +388,10 @@ export class DaemonRuntime {
     const pkg = this.packService.inspect(agentId);
     const stagesRef = pkg?.manifest.provides?.agent?.stages_ref;
     if (!pkg || !stagesRef) return [];
-    try {
-      const realRoot = fs.realpathSync(pkg.install_path);
-      const candidate = path.resolve(realRoot, stagesRef);
-      const realStages = fs.realpathSync(candidate);
-      if (realStages !== realRoot && !realStages.startsWith(`${realRoot}${path.sep}`)) {
-        return [];
-      }
-      const parsed = JSON.parse(fs.readFileSync(realStages, 'utf8')) as unknown;
-      const rawStages = Array.isArray(parsed)
-        ? parsed
-        : parsed && typeof parsed === 'object' && Array.isArray((parsed as { stages?: unknown }).stages)
-          ? (parsed as { stages: unknown[] }).stages
-          : [];
-      const out: Array<{
-        readonly stage_id: string;
-        readonly executor_id?: string;
-        readonly model_id?: string | null;
-        readonly role?: AttemptRole;
-      }> = [];
-      for (const item of rawStages) {
-        if (typeof item === 'string' && item.trim()) {
-          out.push({ stage_id: item.trim() });
-        } else if (item && typeof item === 'object') {
-          const rec = item as Record<string, unknown>;
-          const sid = typeof rec.stage_id === 'string' ? rec.stage_id.trim() : typeof rec.id === 'string' ? rec.id.trim() : '';
-          if (!sid) continue;
-          const execId = typeof rec.executor_id === 'string' ? rec.executor_id.trim() : typeof rec.executor === 'string' ? rec.executor.trim() : undefined;
-          const modId = typeof rec.model_id === 'string' ? rec.model_id.trim() : typeof rec.model === 'string' ? rec.model.trim() : undefined;
-          const rawRole = typeof rec.role === 'string' ? rec.role.trim() : undefined;
-          const role: AttemptRole | undefined =
-            rawRole === 'producer' || rawRole === 'reviewer' || rawRole === 'repairer'
-              ? rawRole
-              : rawRole === 're_reviewer'
-                ? 'reviewer'
-                : undefined;
-          out.push({
-            stage_id: sid,
-            ...(execId ? { executor_id: execId } : {}),
-            ...(modId ? { model_id: modId } : {}),
-            ...(role ? { role } : {}),
-          });
-        }
-      }
-      return out;
-    } catch {
-      return [];
-    }
+    const manifest = readAgentStageManifest(pkg.install_path, stagesRef, {
+      allowSymlinks: pkg.install_mode === 'dev_link',
+    });
+    return manifest.ok ? [...manifest.stages] : [];
   }
 
   prepareDynamicStageForStart(input: {
