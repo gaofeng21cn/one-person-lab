@@ -177,6 +177,8 @@ Codex carrier 的实例动作复用已有 Package 生命周期：先核对已装
 
 主状态收敛为“未安装、已安装、可更新、需处理、待检查”。已安装不等于已确认最新；更新必须来自 owner 的明确 currentness。未知安装状态显示待检查，未选择安装的可选软件显示未安装而不是故障。权限、调用就绪和领域资格在详情保留各自事实及处理入口，不为简化主状态而丢失证据。
 
+标准智能体的 `codex_visible` 根据当前 Codex 载体与实际可见的首页入口投影。DSH 采用每个 Package 的第一条有效可见入口，只有该入口指向默认 Skill 时才注册预设；桌面 App 仍可按显式入口调用 `opt_in` Skill。Framework 在确认默认入口、包文件和必需依赖可用时返回 `readiness.launch_allowed: true` 与 `readiness.operational_ready: true`，并通过 `capability_metadata` 区分默认和可选 Skills。`status_index.packages` 透传同一份首页偏好。Stage 文件与运行条件由 Runway 在执行时确认。
+
 ## 版本与更新
 
 目录主列使用“已装版本”和“可用版本”。已装版本来自当前载体实际安装读回；可用版本来自当前所选软件源的精确安装目标（暂缺来源目标用“—”，详情区分尚未发布、访问失败和外部平台负责更新）。发布者为可获取目标声明默认选择；主列展示精确版本，不以“多个渠道”代替版本。
