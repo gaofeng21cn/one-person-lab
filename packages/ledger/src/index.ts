@@ -58,4 +58,5 @@ export {
   recordReviewWithDb,
   verifyTaskLineage,
   type LedgerStoreOptions,
+  type LineageVerificationOptions,
 } from './store.ts';

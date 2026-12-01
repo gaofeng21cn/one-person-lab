@@ -254,6 +254,7 @@ export class DaemonRuntime {
       }),
       daemonSessionId: this.#daemonSessionId,
       preSnapshotDir: path.join(this.paths.state_dir, 'runway', 'pre-snapshots'),
+      attemptArtifactDir: this.attemptArtifactDir(),
       onRunwayChanged: (ev) => {
         emitPush('event.runway.changed', { ...ev });
       },
@@ -807,12 +808,22 @@ export class DaemonRuntime {
     }
   }
 
+  /**
+   * Framework-managed per-Attempt artifact store. Ledger artifact refs keep
+   * pointing at the bytes an Attempt produced even after the workspace path is
+   * overwritten by a later Attempt.
+   */
+  attemptArtifactDir(): string {
+    return path.join(this.paths.state_dir, 'runway', 'attempt-artifacts');
+  }
+
   verifyLedgerTask(taskId: string, checkFileHashes = true): ReturnType<typeof verifyTaskLineage> {
     const task = this.runwayRuntime.getTask(taskId);
     const ws = this.workspaceService.getWorkspace(task.task.workspace_id);
     return verifyTaskLineage(this.db, taskId, {
       workspace_root: ws.root_path,
       check_file_hashes: checkFileHashes,
+      attempt_artifact_root: this.attemptArtifactDir(),
     });
   }
 

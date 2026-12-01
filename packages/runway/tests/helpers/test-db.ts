@@ -17,6 +17,7 @@ export interface RunwayTestEnv {
   readonly tmpDir: string;
   readonly dbPath: string;
   readonly workspaceDir: string;
+  readonly attemptArtifactDir: string;
   readonly db: SqliteDb;
   readonly workspaceService: WorkspaceService;
   readonly ledgerStore: LedgerStore;
@@ -40,6 +41,7 @@ export function createRunwayTestEnv(options: {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-runway-test-'));
   const dbPath = path.join(tmpDir, 'opl.db');
   const workspaceDir = path.join(tmpDir, 'workspace');
+  const attemptArtifactDir = path.join(tmpDir, 'runway', 'attempt-artifacts');
   fs.mkdirSync(workspaceDir, { recursive: true });
 
   const db = openSqliteStore(dbPath);
@@ -80,6 +82,7 @@ export function createRunwayTestEnv(options: {
     registry,
     workspaceService,
     packStore,
+    attemptArtifactDir,
     heartbeatIntervalMs: options.heartbeatIntervalMs ?? 50,
     leaseTtlMs: options.leaseTtlMs ?? 200,
     expirySweepIntervalMs: options.expirySweepIntervalMs ?? 50,
@@ -100,6 +103,7 @@ export function createRunwayTestEnv(options: {
     store,
     registry,
     runtime,
+    attemptArtifactDir,
     workspaceId: ws.workspace_id,
     events,
     ledgerEvents,

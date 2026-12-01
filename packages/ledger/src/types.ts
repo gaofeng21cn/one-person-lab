@@ -58,6 +58,12 @@ export class LedgerError extends Error {
 export interface ArtifactRefPayload {
   readonly path: string;
   readonly sha256?: string;
+  /**
+   * Framework-managed stored copy of this Attempt's bytes. Relative to the
+   * Attempt artifact store root; present for entries captured after the store
+   * existed. Historical entries without it are verified against the workspace.
+   */
+  readonly attempt_artifact_ref?: string;
   readonly artifact_id?: string;
   readonly media_type?: string;
   readonly size_bytes?: number;
@@ -262,6 +268,8 @@ export interface ArtifactHashMismatch {
   readonly entry_id: string;
   readonly path: string;
   readonly reason: 'missing' | 'hash_mismatch' | 'path_escape' | 'not_a_file';
+  /** Which bytes were checked: this Attempt's stored copy, or the live workspace. */
+  readonly basis?: 'workspace' | 'attempt_artifact';
   readonly expected_sha256?: string;
   readonly actual_sha256?: string;
 }
