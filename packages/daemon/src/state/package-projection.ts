@@ -1,8 +1,16 @@
 import { sharedPanelEntry } from '@opl/mcp-app-shared/bridge';
 import fs from 'node:fs';
 import semver from 'semver';
-import { assertRequiredPackageDependency, resolveCodexPluginName, verifyManifestPathsExist, type InstalledPackageRecord, type PackStore } from '@opl/pack';
+import {
+  assertRequiredPackageDependency,
+  resolveCodexPluginName,
+  shouldSyncToCodex,
+  verifyManifestPathsExist,
+  type InstalledPackageRecord,
+  type PackStore,
+} from '@opl/pack';
 
+import { readAgentStageManifest, type AgentStageReadResult } from './agent-stage-readiness.ts';
 import { isOfficialCatalogPackage, projectCatalogEntries, type SoftwareCatalogSnapshot } from './package-catalog.ts';
 import type { readAppPackagePreferences } from './app-package-preferences.ts';
 
@@ -90,6 +98,14 @@ function filesPresent(pkg: InstalledPackageRecord) {
   }
 }
 
+function installRootPresent(pkg: InstalledPackageRecord) {
+  try {
+    return fs.statSync(pkg.install_path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 export function projectPackageDirectory(
   installed: readonly InstalledPackageRecord[], prefs: AppPreferences, catalog: SoftwareCatalogSnapshot,
   store: Pick<PackStore, 'getInstallSource'>,
@@ -129,13 +145,45 @@ export function projectPackageDirectory(
         return [requirement.id];
       }
     });
-    const files = enabled && filesPresent(pkg);
+    const installRootOk = installRootPresent(pkg);
+    const filesIntact = installRootOk && filesPresent(pkg);
+    const files = enabled && filesIntact;
     const callable = files && missingDependencies.length === 0 && Boolean(
       pkg.manifest.provides?.contribution_handler || pkg.manifest.provides?.cli_extensions?.length
       || pkg.manifest.provides?.cli_bin?.length
       || pkg.manifest.ui?.mcp_apps?.length || pkg.manifest.ui?.dsh_client
       || (pkg.carrier_synced && (pkg.manifest.provides?.skills?.length || pkg.origin === 'external')),
     );
+    // Readiness is derived from the installed package itself. `presence.callable`
+    // only states that a callable surface exists; it cannot stand in for launch
+    // readiness because it ignores Agent stages, carrier sync, and skill carriers.
+    const stageReadback: AgentStageReadResult | null = pkg.intent === 'agent'
+      ? readAgentStageManifest(pkg.install_path, pkg.manifest.provides?.agent?.stages_ref)
+      : null;
+    const carrierRequired = shouldSyncToCodex(pkg.manifest);
+    const skills = pkg.manifest.provides?.skills ?? [];
+    const requiredSkillIds = skills.filter(skill => skill.exposure !== 'opt_in').map(skill => skill.id);
+    const optionalSkillIds = skills.filter(skill => skill.exposure === 'opt_in').map(skill => skill.id);
+    // `codex_visible` is only an installation-level Codex entry eligibility flag:
+    // it says an enabled, carrier-synced Agent shortcut resolves to a default
+    // Skill. It deliberately does not evaluate package_role, the user's shortcut
+    // visibility preference, or any App UI surface state; consumers decide those
+    // separately (OPL-DSH checks role and the effective shortcut visibility).
+    const codexVisible = home.some(shortcut => shortcut.route !== undefined);
+    const readinessFailure: string | null =
+      !enabled ? 'package_disabled'
+        : !installRootOk ? 'package_files_unavailable'
+        : stageReadback && !stageReadback.ok ? stageReadback.reason
+        : !filesIntact ? 'package_files_unavailable'
+        : missingDependencies.length ? 'dependency_missing'
+        : carrierRequired && !pkg.carrier_synced ? 'carrier_not_synced'
+        : !callable ? 'package_surface_unavailable'
+        : null;
+    const operationalReady = readinessFailure === null;
+    const homeShortcutPreferences = home.flatMap(shortcut => {
+      const preference = prefs.shortcuts.get(pkg.package_id)?.get(shortcut.shortcut_id);
+      return preference ? [{ shortcut_id: shortcut.shortcut_id, ...preference }] : [];
+    });
     if (currentness.update) availableActions.push(currentness.update);
     const repairAction = managed ? rowAction(repair, 'repair', { package_id: pkg.package_id }) : undefined;
     if (repairAction) availableActions.push(repairAction);
@@ -173,13 +221,24 @@ export function projectPackageDirectory(
         visibility: 'public', status: 'unknown', discover_allowed: true, download_allowed: false,
       },
       ...((identity.icon || catalogEntry?.icon_ref) && { icon_ref: identity.icon ?? catalogEntry?.icon_ref }),
-      readiness: enabled ? { status: 'installed' } : { status: 'disabled', launch_allowed: false },
+      codex_visible: codexVisible,
+      readiness: {
+        // Keep the documented V2 wire value set (`installed`/`disabled`) stable;
+        // launch readiness is expressed by the dedicated fields below.
+        status: enabled ? 'installed' : 'disabled',
+        launch_allowed: operationalReady,
+        operational_ready: operationalReady,
+        reason: readinessFailure,
+      },
       codex_surface_state: pkg.carrier_synced ? 'synced' : 'not_synced',
-      home_shortcuts: home,
-      home_shortcut_preferences: home.flatMap(shortcut => {
-        const preference = prefs.shortcuts.get(pkg.package_id)?.get(shortcut.shortcut_id);
-        return preference ? [{ shortcut_id: shortcut.shortcut_id, ...preference }] : [];
+      ...(skills.length && {
+        capability_metadata: {
+          required_skill_ids: requiredSkillIds,
+          optional_skill_refs: optionalSkillIds,
+        },
       }),
+      home_shortcuts: home,
+      home_shortcut_preferences: homeShortcutPreferences,
       ...(miniApp ? { miniapp_entry: miniApp } : {}),
       available_actions: availableActions,
     };
@@ -199,6 +258,11 @@ export function projectPackageDirectory(
         package_id: entry.package_id,
         installed: true,
         enabled: entry.activated,
+        launch_state: entry.readiness.operational_ready ? 'ready' : 'blocked',
+        launch_allowed: entry.readiness.launch_allowed,
+        operational_ready: entry.readiness.operational_ready,
+        reason: entry.readiness.reason,
+        home_shortcut_preferences: entry.home_shortcut_preferences,
       }])),
     },
   };
