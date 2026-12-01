@@ -31,6 +31,12 @@ import type {
 } from '../executors/spi.ts';
 import type { RunwayStore } from '../store/spi.ts';
 import { recordCapabilityCall, taskCapabilityCalls } from '../store/capability-call-receipts.ts';
+import {
+  resolveStageContext,
+  renderStageContextSections,
+  StageContextError,
+  type StageContextBundle,
+} from './stage-context.ts';
 import type {
   AttemptRole,
   CancelTaskInput,
@@ -100,6 +106,12 @@ export interface StageHandoffPacket {
   readonly skill_dirs: readonly string[];
   readonly mcp_servers: readonly StageMcpServerConfig[];
   readonly consumer_bind_token?: string;
+  /**
+   * Prompt and policy bodies declared by the installed Agent package manifest.
+   * `null` when the installed package does not declare this Stage or the Stage
+   * declares no prompt/policy refs.
+   */
+  readonly stage_context: StageContextBundle | null;
   readonly prior_artifacts: readonly LedgerEntry<'artifact_ref'>[];
   readonly open_debts: readonly QualityDebtRecord[];
   readonly prior_receipts: readonly LedgerEntry<'owner_receipt'>[];
@@ -304,6 +316,7 @@ export class RunwayRuntime {
     const skillDirs: string[] = [];
     const mcpServers: StageMcpServerConfig[] = [];
     let consumerBindToken: string | undefined;
+    let stageContext: StageContextBundle | null = null;
 
     if (task.agent_id && this.#packStore) {
       const pkg = this.#packStore.getInstalledPackage(task.agent_id);
@@ -342,6 +355,34 @@ export class RunwayRuntime {
             // Optional bind token issuance; do not block stages without connect grants
           }
         }
+
+        const stagesRef = pkg.manifest.provides?.agent?.stages_ref;
+        if (stagesRef) {
+          try {
+            stageContext = resolveStageContext({
+              installPath: pkg.install_path,
+              stagesRef,
+              stageId: stageRun.stage_id,
+            });
+          } catch (error) {
+            if (error instanceof StageContextError) {
+              throw new RunwayError(
+                'STAGE_CONTEXT_INVALID',
+                `Stage '${stageRun.stage_id}' declared content could not be hydrated from installed Agent package '${pkg.package_id}@${pkg.version}': ${error.message}`,
+                {
+                  failure_code: error.failure_code,
+                  task_id: task.task_id,
+                  stage_run_id: stageRun.stage_run_id,
+                  stage_id: stageRun.stage_id,
+                  agent_id: pkg.package_id,
+                  agent_version: pkg.version,
+                  ...error.details,
+                },
+              );
+            }
+            throw error;
+          }
+        }
       }
     }
 
@@ -355,6 +396,7 @@ export class RunwayRuntime {
       skill_dirs: skillDirs,
       mcp_servers: mcpServers,
       ...(consumerBindToken ? { consumer_bind_token: consumerBindToken } : {}),
+      stage_context: stageContext,
       prior_artifacts: priorArtifacts,
       open_debts: openDebts,
       prior_receipts: priorReceipts,
@@ -370,8 +412,11 @@ export class RunwayRuntime {
     const lines: string[] = [
       `Goal: ${task.goal_prompt}`,
       `Stage: ${stageRun.stage_id} (seq=${stageRun.seq_no}, executor=${stageRun.executor_id})`,
-      `Workspace: ${packet.workspace_root}`,
     ];
+    if (packet.stage_context) {
+      lines.push(...renderStageContextSections(packet.stage_context));
+    }
+    lines.push(`Workspace: ${packet.workspace_root}`);
     if (packet.knowledge_snapshot_refs.length > 0) {
       lines.push(`Knowledge snapshots: ${packet.knowledge_snapshot_refs.join(', ')}`);
     }

@@ -165,6 +165,19 @@ export {
 } from './runtime/runway-runtime.ts';
 
 export {
+  STAGE_CONTEXT_MAX_BUNDLE_BYTES,
+  STAGE_CONTEXT_MAX_FILE_BYTES,
+  StageContextError,
+  renderStageContextSections,
+  resolveStageContext,
+  type StageContextBundle,
+  type StageContextEntry,
+  type StageContextFailureCode,
+  type StageContextIntegrity,
+  type StageContextPurpose,
+} from './runtime/stage-context.ts';
+
+export {
   computeNextCronTime,
   parseCronExpr,
   validateCronTimezone,
