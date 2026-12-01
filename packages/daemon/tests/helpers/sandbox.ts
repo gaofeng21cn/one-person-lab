@@ -34,6 +34,7 @@ export interface DaemonSandbox {
   readonly homeDir: string;
   readonly oplHome: string;
   readonly stateDir: string;
+  readonly marketplaceDir: string;
   readonly runDir: string;
   readonly configDir: string;
   readonly codexHome: string;
@@ -58,6 +59,7 @@ export function createDaemonSandbox(extraEnv: NodeJS.ProcessEnv = {}): DaemonSan
   const homeDir = path.join(root, 'h');
   const oplHome = path.join(homeDir, '.opl');
   const stateDir = path.join(root, 's');
+  const marketplaceDir = path.join(oplHome, 'carriers', 'codex-marketplace');
   const runDir = path.join(stateDir, 'run');
   const configDir = path.join(root, 'c');
   const codexHome = path.join(root, 'cx');
@@ -65,7 +67,7 @@ export function createDaemonSandbox(extraEnv: NodeJS.ProcessEnv = {}): DaemonSan
   const stubLogDir = path.join(root, 'logs');
   const stubsBinDir = path.dirname(E2E_CODEX_STUB);
 
-  for (const d of [homeDir, oplHome, stateDir, runDir, configDir, codexHome, workspaceDir, stubLogDir]) {
+  for (const d of [homeDir, oplHome, stateDir, marketplaceDir, runDir, configDir, codexHome, workspaceDir, stubLogDir]) {
     fs.mkdirSync(d, { recursive: true });
   }
 
@@ -86,6 +88,7 @@ export function createDaemonSandbox(extraEnv: NodeJS.ProcessEnv = {}): DaemonSan
     USERPROFILE: homeDir,
     OPL_HOME: oplHome,
     OPL_STATE_DIR: stateDir,
+    OPL_CODEX_MARKETPLACE_DIR: marketplaceDir,
     OPL_CONFIG_DIR: configDir,
     CODEX_HOME: codexHome,
     OPL_STUB_LOG_DIR: stubLogDir,
@@ -117,6 +120,10 @@ export function createDaemonSandbox(extraEnv: NodeJS.ProcessEnv = {}): DaemonSan
   }
 
   function applyProcessEnv(): void {
+    // The in-process daemon reads process.env directly. A host shell that
+    // exports a real OPL_* path must not survive into the fixture projection,
+    // so clear every key this sandbox manages before installing its own values.
+    for (const key of savedEnv.keys()) delete process.env[key];
     for (const [k, v] of Object.entries(env)) {
       if (v !== undefined) process.env[k] = v;
     }
@@ -155,6 +162,7 @@ export function createDaemonSandbox(extraEnv: NodeJS.ProcessEnv = {}): DaemonSan
     homeDir,
     oplHome,
     stateDir,
+    marketplaceDir,
     runDir,
     configDir,
     codexHome,
