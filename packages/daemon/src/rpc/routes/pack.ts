@@ -6,6 +6,7 @@ import {
   listPrivatePackageSources,
   ensurePackage,
   ExactPackageReleaseSchema,
+  readManagedCodexSkillDirectory,
   readPackageManifestFromDir,
   verifyReleaseLock,
   type InstallSourceSpec,
@@ -38,6 +39,7 @@ export function registerPackRoutes(handlers: Map<string, RpcHandler>, runtime: D
     const origin = pickString(params, 'origin') as PackageOrigin | undefined;
     const query = pickString(params, 'query');
     const enabledOnly = pickBoolean(params, 'enabled_only', 'enabledOnly');
+    const includeCodexSkillDirectory = pickBoolean(params, 'include_codex_skill_directory') === true;
     const packages = runtime.packService
       .list({
         ...(intent ? { intent } : {}),
@@ -45,7 +47,13 @@ export function registerPackRoutes(handlers: Map<string, RpcHandler>, runtime: D
         ...(query ? { query } : {}),
         ...(enabledOnly !== undefined ? { enabledOnly } : {}),
       })
-      .map(toProjectedPackageSummary);
+      .map(pkg => {
+        const summary = toProjectedPackageSummary(pkg);
+        const directory = includeCodexSkillDirectory && pkg.intent === 'agent'
+          ? readManagedCodexSkillDirectory(runtime.marketplaceRoot, pkg)
+          : undefined;
+        return directory ? { ...summary, codex_skill_directory: directory } : summary;
+      });
     return { packages };
   };
   handlers.set('pack.list', handlePackList);

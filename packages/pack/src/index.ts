@@ -153,6 +153,7 @@ export {
   deriveCodexCapabilities,
   getCodexMarketplacePaths,
   projectPackageToCodexMarketplace,
+  readManagedCodexSkillDirectory,
   removeCodexMarketplaceProjection,
   resolveCodexMarketplaceRoot,
   resolveCodexPluginName,

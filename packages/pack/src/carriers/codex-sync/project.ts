@@ -4,6 +4,7 @@ import path from 'node:path';
 import { resolveStatePaths } from '@opl/core';
 import { PackError } from '../../errors.ts';
 import { CODEX_PLUGIN_NAME_REGEX, type OplPackageManifestV2 } from '../../manifest/schema.ts';
+import type { InstalledPackageRecord } from '../../types.ts';
 import {
   isWithinDirectory,
   normalizeRelativePosixPath,
@@ -255,6 +256,43 @@ function readMarketplaceDoc(filePath: string): MarketplaceDocument {
       interface: { displayName: 'OPL Local Plugins' },
       plugins: [],
     };
+  }
+}
+
+/** Read a managed Package's existing marketplace Skill projection without changing the carrier. */
+export function readManagedCodexSkillDirectory(marketplaceRoot: string, pkg: InstalledPackageRecord): string | undefined {
+  const skills = pkg.manifest.provides?.skills;
+  if (pkg.origin === 'external' || !pkg.enabled || !pkg.carrier_synced || !skills?.length) return undefined;
+
+  try {
+    const name = resolveCodexPluginName(pkg.manifest);
+    const paths = getCodexMarketplacePaths(marketplaceRoot);
+    const marketplaceFile = resolveSafePackagePath(paths.marketplace_root, '.agents/plugins/marketplace.json');
+    const marketplace = readMarketplaceDoc(marketplaceFile);
+    const plugin = marketplace.plugins.find(entry => entry?.name === name);
+    if (marketplace.name !== OPL_LOCAL_MARKETPLACE_NAME || plugin?.opl_package_id !== pkg.package_id
+      || plugin.version !== pkg.version || plugin.source?.source !== 'local' || plugin.source.path !== `./plugins/${name}`) return undefined;
+
+    const pluginDirectory = resolveSafePackagePath(paths.marketplace_root, `plugins/${name}`);
+    const manifestPath = resolveSafePackagePath(pluginDirectory, '.codex-plugin/plugin.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    if (manifest?.name !== name || manifest.version !== pkg.version || manifest.skills !== './skills/') return undefined;
+
+    const directory = resolveSafePackagePath(pluginDirectory, 'skills');
+    const declared = new Set(skills.map(skill => skill.id));
+    const entries = fs.readdirSync(directory, { withFileTypes: true });
+    const present = new Set(entries.map(entry => entry.name));
+    if (skills.some(skill => skill.exposure !== 'opt_in' && !present.has(skill.id))) return undefined;
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !declared.has(entry.name)) return undefined;
+      const instructions = resolveSafePackagePath(directory, `${entry.name}/SKILL.md`);
+      if (!fs.statSync(instructions).isFile()) return undefined;
+      fs.accessSync(instructions, fs.constants.R_OK);
+    }
+    return directory;
+  } catch {
+    // The local carrier can be missing or changing while the Package list is read.
+    return undefined;
   }
 }
 

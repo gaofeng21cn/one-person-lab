@@ -179,6 +179,8 @@ Codex carrier 的实例动作复用已有 Package 生命周期：先核对已装
 
 标准智能体的 `codex_visible` 根据当前 Codex 载体与实际可见的首页入口投影。DSH 采用每个 Package 的第一条有效可见入口，只有该入口指向默认 Skill 时才注册预设；桌面 App 仍可按显式入口调用 `opt_in` Skill。Framework 在确认默认入口、包文件和必需依赖可用时返回 `readiness.launch_allowed: true` 与 `readiness.operational_ready: true`，并通过 `capability_metadata` 区分默认和可选 Skills。`status_index.packages` 透传同一份首页偏好。Stage 文件与运行条件由 Runway 在执行时确认。
 
+本机 DSH 通过 `pack.list` 请求 `include_codex_skill_directory: true`。Framework 为当前已启用且同步的自管 Agent 核对 marketplace 登记、插件版本和声明的 Skill 目录，成功时在同一安装记录返回 `codex_skill_directory`。官方 DSH Skill 插件读取这个目录，默认 Skill 和可选 Skill 的入口语义沿用 `capability_metadata`。
+
 ## 版本与更新
 
 目录主列使用“已装版本”和“可用版本”。已装版本来自当前载体实际安装读回；可用版本来自当前所选软件源的精确安装目标（暂缺来源目标用“—”，详情区分尚未发布、访问失败和外部平台负责更新）。发布者为可获取目标声明默认选择；主列展示精确版本，不以“多个渠道”代替版本。
