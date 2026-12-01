@@ -56,7 +56,11 @@ test('fast App state exposes default Agent presets and honors shortcut visibilit
     const readPackage = async (includeCodexSkillDirectory = false) => {
       const listed = await client.call('pack.list', {
         intent: 'agent', enabled_only: true, include_codex_skill_directory: includeCodexSkillDirectory,
-      }) as { packages: Array<{package_id: string; codex_skill_directory?: string}> };
+      }) as {
+        codex_skill_directory_supported?: true;
+        packages: Array<{ package_id: string; codex_skill_directory?: string }>;
+      };
+      assert.equal(listed.codex_skill_directory_supported, includeCodexSkillDirectory ? true : undefined);
       return listed.packages.find(pkg => pkg.package_id === packageId);
     };
     assert.equal((await readPackage())?.codex_skill_directory, undefined);

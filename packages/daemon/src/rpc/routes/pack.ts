@@ -54,7 +54,7 @@ export function registerPackRoutes(handlers: Map<string, RpcHandler>, runtime: D
           : undefined;
         return directory ? { ...summary, codex_skill_directory: directory } : summary;
       });
-    return { packages };
+    return includeCodexSkillDirectory ? { packages, codex_skill_directory_supported: true } : { packages };
   };
   handlers.set('pack.list', handlePackList);
   handlers.set('pack.catalog.list', handlePackList);
