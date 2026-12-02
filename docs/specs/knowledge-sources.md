@@ -56,7 +56,7 @@ App／Studio 的“设置 → 资料与连接 → 资料库”读取 `app_state.
 
 条目使用 `scope: {kind, id}`、`content_kind`、`body_ref`、`applicability`、接受状态与复核时间。包内正文使用 `repo_path`；私有正文使用 `source_path`，由 `source_id` 找到已绑定来源，再以相对 `ref` 和 `sha256` 核验已接受版本。Blueprint 的 `memory_policy.knowledge_requirements` 描述语义需求；如需将语义 owner 绑定到精确条目，使用控制面提供的 `requirement_bindings: [{requirement_id, semantic_owner_ref, owner_id, knowledge_ids}]`，不把 Blueprint 逻辑引用当作来源授权。
 
-`source_id` 标识来源，`knowledge_id` 标识知识对象，`scope.id` 标识所属用户、主题或项目，domain 标识消费者。来源授权同时核对工作区、domain，以及声明的项目与 scope 限制。工作区 binding 不自动扩大 registry grant。项目身份从 `workspace_index.projects` 解析；未知项目不能通过目录命名获得项目知识。
+`source_id` 标识来源，`knowledge_id` 标识知识对象，`scope.id` 标识所属用户、主题或项目，domain 标识消费者。来源授权同时核对工作区、domain，以及声明的项目与 scope 限制。工作区 binding 不自动扩大 registry grant。项目范围通过显式的 scope 绑定选择，目录名不授予项目知识访问权。
 
 来源的 `include_globs` 和 `exclude_globs` 可进一步收窄可用正文路径；这些过滤由源 owner 维护，发现与已接受来源读取遵守相同路径边界。
 
@@ -94,14 +94,16 @@ App／Studio 的“设置 → 资料与连接 → 资料库”读取 `app_state.
 
 首次接入由有权维护者确认原文、归属、授权、适用任务与接受版本，并建立来源 registry 和工作区绑定。同一个 registry 可以被多个明确获授权的工作区引用，无需复制正文或接受记录。已有 Obsidian 和工作目录内的 Markdown 采用相同 schema；是否位于工作区内不影响 scope。
 
-已有业务项目目录通过 `opl workspace init`（结合 `--workspace <path> --project-id <id> --project-root <absolute-existing-path>`）在 `opld` / `WorkspaceService` 中登记；typed API 对应 `projectRoot`，App action 对应 `project_root`。该目录须是工作区内已存在的真实子目录，不能是工作区自身、符号链接或普通文件。Framework 维护 `workspace_index`，拒绝同一 ID 指向不同 root、同一 root 绑定不同 ID，以及覆盖非 OPL 项目元数据。登记建立控制信息，不移动或复制业务正文。
+使用 `opl workspace init <path> [--name <name>] [--domain <id>]` 登记工作区。域包通过域描述符中 `standard_agent_interface`（`opl_standard_agent_interface.v1`）的 `inventory_projection` 声明工作区内的业务清单，将清单记录映射为 `work_item_id` 和可选的 `work_item_root`。Framework 读取并投影清单，业务身份和记录由领域 owner 维护。
 
-项目 root 与知识来源 root 是两件事：项目在工作区内获得稳定执行身份，个人库原文仍可位于工作区外并通过来源绑定使用。知识需求的 `workspace` 来源模式包含 root 等于工作区或位于其内部的来源；外部个人库使用 `external`，产品包内正文使用 `product`。来源模式不替代 scope 或访问授权。
+业务工作项 root 与知识来源 root 是两件事：领域 inventory projection 可把工作项定位到工作区内的 `work_item_root`，个人库原文仍可位于工作区外并通过来源绑定使用。知识需求的 `workspace` 来源模式包含 root 等于工作区或位于其内部的来源；外部个人库使用 `external`，产品包内正文使用 `product`。来源模式不替代 scope 或访问授权。
 
 Framework v2 统一由 [`packages/workspace/src/`](../../packages/workspace/src/service.ts) 与 `opl workspace` / `opld` 本地 RPC 承载工作区初始化、来源查询、冻结快照与审阅写回（原 v1 `knowledge *` / `workspace adopt` 子命令已收敛）：
 
 ```text
-opl workspace init|list|inspect ... --json
+opl workspace init <path> [--name <name>] [--domain <id>] --json
+opl workspace list --json
+opl workspace inspect <workspace-id> --json
 opl workspace sources list --workspace <workspace> --json
 opl workspace snapshot --workspace <workspace> --stage-run <stage-run-id> [--source <source-id>] --json
 opl workspace writeback propose|commit ... --json

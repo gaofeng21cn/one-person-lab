@@ -134,6 +134,11 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
       version = true;
       continue;
     }
+    const workspaceCommand = positionals[0] === 'workspace';
+    if (workspaceCommand && arg.startsWith('-') && !arg.startsWith('--')) {
+      flags.set(arg, true);
+      continue;
+    }
     if (arg.startsWith('--')) {
       const eqIdx = arg.indexOf('=');
       if (eqIdx !== -1) {
@@ -145,7 +150,10 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
       }
       const sourcesCommand = positionals[0] === 'sources' || (positionals[0] === 'pack' && positionals[1] === 'sources');
       const valueFlag = VALUE_FLAGS.has(arg) || (sourcesCommand && (arg === '--source-id' || arg === '--provider-id'));
-      if (valueFlag && i + 1 < argv.length && !((RELEASE_FLAGS.has(arg) || sourcesCommand) && argv[i + 1]!.startsWith('--'))) {
+      const next = argv[i + 1];
+      const nextIsFlag = /^--[A-Za-z0-9]/.test(next ?? '')
+        || (workspaceCommand && (next === '-q' || next === '-h' || next === '-V'));
+      if (valueFlag && next !== undefined && !((RELEASE_FLAGS.has(arg) || sourcesCommand || workspaceCommand) && nextIsFlag)) {
         const value = argv[++i]!;
         flags.set(arg, value);
         if (arg === '--state-dir' && positionals.length < 2) extensionStateDir = value;
@@ -158,6 +166,25 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
   }
 
   return { positionals, flags, extensionStateDir, json, quiet, help, version };
+}
+
+function validateWorkspaceArgs(
+  flags: ReadonlyMap<string, string | boolean>,
+  args: readonly string[],
+  maxArgs: number,
+  allowedFlags: readonly string[] = [],
+): void {
+  for (const [name, value] of flags) {
+    if (name !== '--state-dir' && !allowedFlags.includes(name)) {
+      throw new DaemonRpcError(-32602, 'INVALID_INPUT', `Unknown workspace option '${name}'.`);
+    }
+    if (typeof value !== 'string' || !value.trim() || /^--[A-Za-z0-9]/.test(value)) {
+      throw new DaemonRpcError(-32602, 'INVALID_INPUT', `Flag '${name}' requires a value.`);
+    }
+  }
+  if (args.length > maxArgs) {
+    throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'Unexpected workspace positional argument.');
+  }
 }
 
 function getStringFlag(parsed: ParsedCliArgs, name: string): string | undefined {
@@ -343,7 +370,7 @@ const NAMESPACE_SUBCOMMANDS: Readonly<Record<string, readonly { name: string; us
     { name: 'pause', usage: 'pause <taskId> [--reason <r>]' },
     { name: 'resume', usage: 'resume <taskId> [--reason <r>]' },
     { name: 'cancel', usage: 'cancel <taskId> [--reason <r>]' },
-    { name: 'decide', usage: 'decide <stageRunId> --decision <d> [--expected-revision <n>]' },
+    { name: 'decide', usage: 'decide <stageRunId> --decision <d> [--expected-revision <n>] [--no-auto-start]' },
     { name: 'executors', usage: 'executors [health]' },
     { name: 'schedules', usage: 'schedules <create|list|toggle|delete> ...' },
   ],
@@ -588,6 +615,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           throw new DaemonRpcError(-32602, 'INVALID_INPUT', `Unknown workspace subcommand '${sub ?? ''}'.`);
         }
         if (sub === 'init') {
+          validateWorkspaceArgs(parsed.flags, rest, 1, ['--name', '--domain']);
           const targetPath = rest[0];
           if (!targetPath) {
             throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'opl workspace init requires <path>.');
@@ -601,10 +629,12 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           return 0;
         }
         if (sub === 'list') {
+          validateWorkspaceArgs(parsed.flags, rest, 0);
           emitOutput(await rpc('workspace.list', {}), parsed);
           return 0;
         }
         if (sub === 'inspect') {
+          validateWorkspaceArgs(parsed.flags, rest, 1);
           const wsId = rest[0];
           if (!wsId) {
             throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'opl workspace inspect requires <workspaceId>.');
@@ -615,6 +645,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         if (sub === 'sources') {
           const action = rest[0];
           if (action === 'add') {
+            validateWorkspaceArgs(parsed.flags, rest, 2, ['--workspace', '--scope', '--adapter']);
             const srcPath = rest[1];
             const wsId = getStringFlag(parsed, '--workspace');
             const scope = getStringFlag(parsed, '--scope') ?? 'project_local';
@@ -634,6 +665,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
             return 0;
           }
           if (action === 'list') {
+            validateWorkspaceArgs(parsed.flags, rest, 1, ['--workspace']);
             emitOutput(
               await rpc('workspace.knowledge.list', {
                 workspace_id: getStringFlag(parsed, '--workspace'),
@@ -643,6 +675,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
             return 0;
           }
           if (action === 'remove') {
+            validateWorkspaceArgs(parsed.flags, rest, 2, ['--workspace']);
             const sourceId = rest[1];
             if (!sourceId) {
               throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'opl workspace sources remove requires <sourceId>.');
@@ -659,6 +692,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           throw new DaemonRpcError(-32602, 'INVALID_INPUT', `Unknown workspace sources action '${action ?? ''}'.`);
         }
         if (sub === 'snapshot') {
+          validateWorkspaceArgs(parsed.flags, rest, 0, ['--workspace', '--stage-run', '--source']);
           const wsId = getStringFlag(parsed, '--workspace');
           const stageRunId = getStringFlag(parsed, '--stage-run');
           const sourceId = getStringFlag(parsed, '--source');
@@ -676,6 +710,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           return 0;
         }
         if (sub === 'writeback') {
+          validateWorkspaceArgs(parsed.flags, rest, 1, ['--workspace', '--source', '--target', '--content', '--revision']);
           const action = rest[0];
           const wsId = getStringFlag(parsed, '--workspace');
           const sourceId = getStringFlag(parsed, '--source');
@@ -1134,6 +1169,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
               decision,
               ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
               notes: getStringFlag(parsed, '--notes'),
+              ...(getBoolFlag(parsed, '--no-auto-start') ? { auto_start: false } : {}),
             }),
             parsed,
           );

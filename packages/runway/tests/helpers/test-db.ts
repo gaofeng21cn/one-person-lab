@@ -38,6 +38,7 @@ export function createRunwayTestEnv(options: {
   readonly expirySweepIntervalMs?: number;
   readonly gracefulInterruptMs?: number;
   readonly attemptArtifactDir?: string;
+  readonly maxWorkspaceSnapshotFiles?: number;
 } = {}): RunwayTestEnv {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-runway-test-'));
   const dbPath = path.join(tmpDir, 'opl.db');
@@ -85,6 +86,7 @@ export function createRunwayTestEnv(options: {
     registry,
     workspaceService,
     packStore,
+    maxWorkspaceSnapshotFiles: options.maxWorkspaceSnapshotFiles,
     heartbeatIntervalMs: options.heartbeatIntervalMs ?? 50,
     leaseTtlMs: options.leaseTtlMs ?? 200,
     expirySweepIntervalMs: options.expirySweepIntervalMs ?? 50,
