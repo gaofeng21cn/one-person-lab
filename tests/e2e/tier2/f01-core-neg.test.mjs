@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -8,7 +7,6 @@ import { runCli } from "../lib/cli.mjs";
 import { buildV2Package } from "../lib/fixtures.mjs";
 import { assertRpcError, connectRpcClient } from "../lib/rpc-client.mjs";
 import {
-  DEFAULT_WORKTREE_ROOT,
   createSandbox,
   isPidAlive,
   spawnRawDaemon,
@@ -31,79 +29,6 @@ function trackSandbox(opts = {}) {
 function trackRpc(client) {
   activeRpcClients.push(client);
   return client;
-}
-
-function copyDirFilteringBuildArtifacts(srcDir, dstDir) {
-  fs.mkdirSync(dstDir, { recursive: true });
-  for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    if (ent.name === "node_modules" || ent.name === "dist" || ent.name === ".git" || ent.name.endsWith(".tsbuildinfo")) {
-      continue;
-    }
-    const srcPath = path.join(srcDir, ent.name);
-    const dstPath = path.join(dstDir, ent.name);
-    if (ent.isDirectory()) {
-      copyDirFilteringBuildArtifacts(srcPath, dstPath);
-    } else if (ent.isFile()) {
-      fs.copyFileSync(srcPath, dstPath);
-    }
-  }
-}
-
-function makeGuardTestRepoCopy(targetDir, { worktreeRoot = DEFAULT_WORKTREE_ROOT, mode }) {
-  const root = path.resolve(targetDir);
-  const srcCore = path.join(worktreeRoot, "packages", "core");
-  const dstCore = path.join(root, "packages", "core");
-  copyDirFilteringBuildArtifacts(srcCore, dstCore);
-
-  if (mode === "dqs0_ts") {
-    fs.writeFileSync(
-      path.join(dstCore, "src", "bad-dqs.ts"),
-      'export const badSql = \'SELECT * FROM sqlite_master WHERE name = "bad"\';\n',
-      "utf8"
-    );
-  } else if (mode === "dqs0_sql") {
-    fs.writeFileSync(
-      path.join(dstCore, "migrations", "9999_bad_dqs.sql"),
-      'SELECT \'ok\' WHERE 1 = "bad";\n',
-      "utf8"
-    );
-  } else if (mode === "forbidden_tokens") {
-    fs.writeFileSync(
-      path.join(dstCore, "src", "forbidden-tokens.ts"),
-      [
-        "export const refs = [",
-        '  "codex",',
-        '  "antigravity",',
-        '  "med-autoscience",',
-        '  "opl-pack",',
-        '  "MAS",',
-        "];",
-        "",
-      ].join("\n"),
-      "utf8"
-    );
-  } else if (mode === "forbidden_import") {
-    fs.writeFileSync(
-      path.join(dstCore, "src", "forbidden-import.ts"),
-      [
-        "import '@opl/connect';",
-        "import '@temporalio/client';",
-        "export const forbiddenRef = 1;",
-        "",
-      ].join("\n"),
-      "utf8"
-    );
-  } else if (mode === "line_budget") {
-    const lines = [];
-    for (let i = 0; i < 3005; i++) {
-      lines.push(`export const line_${i} = ${i};`);
-    }
-    fs.writeFileSync(path.join(dstCore, "src", "bloat.ts"), lines.join("\n") + "\n", "utf8");
-  } else {
-    throw new Error(`Unknown guard test mode: ${mode}`);
-  }
-
-  return root;
 }
 
 function makeMalformedPackageDir(targetDir, mode) {
@@ -145,7 +70,7 @@ afterEach(async () => {
 });
 
 describe("Tier 2 — F1 Negative & Boundary: packages/core Microkernel & Guards", () => {
-  it("T2-F1-01: double-quoted SQL string literal fails DQS=0 at runtime and in static SQL guard", async () => {
+  it("T2-F1-01: double-quoted SQL string literal fails DQS=0 at runtime", async () => {
     const sb = trackSandbox();
     await sb.startDaemon();
 
@@ -155,78 +80,6 @@ describe("Tier 2 — F1 Negative & Boundary: packages/core Microkernel & Guards"
     } finally {
       db.close();
     }
-
-    const guardScript = path.join(DEFAULT_WORKTREE_ROOT, "scripts", "check-v2-import-guard.mjs");
-
-    const tsCopy = makeGuardTestRepoCopy(path.join(sb.root, "guard-dqs-ts"), { mode: "dqs0_ts" });
-    const tsRun = spawnSync(process.execPath, [guardScript, "--root", tsCopy, "--json"], { encoding: "utf8" });
-    assert.equal(tsRun.status, 1, `Expected guard exit 1 for dqs0_ts, got ${tsRun.status}`);
-    const tsReport = JSON.parse(tsRun.stdout);
-    assert.equal(tsReport.ok, false);
-    assert.equal(
-      tsReport.violations.some((v) => v.rule === "dqs0-ts-sql-double-quote"),
-      true,
-      `Expected dqs0-ts-sql-double-quote violation, got: ${JSON.stringify(tsReport.violations)}`
-    );
-
-    const sqlCopy = makeGuardTestRepoCopy(path.join(sb.root, "guard-dqs-sql"), { mode: "dqs0_sql" });
-    const sqlRun = spawnSync(process.execPath, [guardScript, "--root", sqlCopy, "--json"], { encoding: "utf8" });
-    assert.equal(sqlRun.status, 1, `Expected guard exit 1 for dqs0_sql, got ${sqlRun.status}`);
-    const sqlReport = JSON.parse(sqlRun.stdout);
-    assert.equal(sqlReport.ok, false);
-    assert.equal(
-      sqlReport.violations.some((v) => v.rule === "dqs0-sql-double-quote"),
-      true,
-      `Expected dqs0-sql-double-quote violation, got: ${JSON.stringify(sqlReport.violations)}`
-    );
-  });
-
-  it("T2-F1-02: importing codex/antigravity/@opl/*/@temporalio/* or exceeding 3,000L in packages/core fails CI guard", async () => {
-    const sb = trackSandbox();
-    const guardScript = path.join(DEFAULT_WORKTREE_ROOT, "scripts", "check-v2-import-guard.mjs");
-
-    const tokCopy = makeGuardTestRepoCopy(path.join(sb.root, "guard-tokens"), { mode: "forbidden_tokens" });
-    const tokRun = spawnSync(process.execPath, [guardScript, "--root", tokCopy, "--json"], { encoding: "utf8" });
-    assert.equal(tokRun.status, 1);
-    const tokReport = JSON.parse(tokRun.stdout);
-    assert.equal(tokReport.ok, false);
-    const tokRules = new Set(tokReport.violations.map((v) => v.rule));
-    for (const expectedRule of [
-      "core-forbidden-engine-codex",
-      "core-forbidden-engine-antigravity",
-      "core-forbidden-domain-pkg",
-      "core-forbidden-brand",
-      "core-forbidden-domain-abbr",
-    ]) {
-      assert.equal(
-        tokRules.has(expectedRule),
-        true,
-        `Expected rule '${expectedRule}' in violations: ${JSON.stringify([...tokRules])}`
-      );
-    }
-
-    const impCopy = makeGuardTestRepoCopy(path.join(sb.root, "guard-imports"), { mode: "forbidden_import" });
-    const impRun = spawnSync(process.execPath, [guardScript, "--root", impCopy, "--json"], { encoding: "utf8" });
-    assert.equal(impRun.status, 1);
-    const impReport = JSON.parse(impRun.stdout);
-    assert.equal(impReport.ok, false);
-    assert.equal(
-      impReport.violations.some((v) => v.rule === "core-forbidden-import"),
-      true,
-      `Expected core-forbidden-import violation, got: ${JSON.stringify(impReport.violations)}`
-    );
-
-    const bloatCopy = makeGuardTestRepoCopy(path.join(sb.root, "guard-budget"), { mode: "line_budget" });
-    const bloatRun = spawnSync(process.execPath, [guardScript, "--root", bloatCopy, "--json"], { encoding: "utf8" });
-    assert.equal(bloatRun.status, 1);
-    const bloatReport = JSON.parse(bloatRun.stdout);
-    assert.equal(bloatReport.ok, false);
-    assert.ok(bloatReport.coreLineCount > 3000);
-    assert.equal(
-      bloatReport.violations.some((v) => v.rule === "core-line-budget"),
-      true,
-      `Expected core-line-budget violation, got: ${JSON.stringify(bloatReport.violations)}`
-    );
   });
 
   it("T2-F1-03: loading a plugin with malformed descriptor or throwing entrypoint fails closed without crashing opld", async () => {

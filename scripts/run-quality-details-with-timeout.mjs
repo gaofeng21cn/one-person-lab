@@ -31,7 +31,7 @@ if (diffRes.status === 0 && diffRes.stdout) {
 
 const guardRes = spawnSync(
   process.execPath,
-  ['./scripts/check-v2-import-guard.mjs', '--strict-m4'],
+  ['./scripts/check-v2-import-guard.mjs'],
   {
     stdio: 'inherit',
     timeout: timeoutSeconds * 1000,

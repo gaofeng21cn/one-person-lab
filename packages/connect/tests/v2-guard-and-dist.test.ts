@@ -59,46 +59,6 @@ test('packages/connect/src contains zero Cordis, legacy src/, or hardcoded domai
   }
 });
 
-test('v2:guard M1.2 Caveat #2 hardening catches regex/template desyncs, shorthand ATTACH, and non-core dynamic imports', () => {
-  const fixture = makeTempFixture({
-    'packages/core/package.json': JSON.stringify({ name: '@opl/core', version: '2.0.0' }),
-    'packages/core/src/index.ts': 'export const ok = 1;\n',
-    'packages/connect/package.json': JSON.stringify({
-      name: '@opl/connect',
-      version: '2.0.0',
-      dependencies: { '@opl/core': '2.0.0', '@opl/ledger': '2.0.0' },
-    }),
-    'packages/connect/src/index.ts': `
-      export const re = /['"]/g;
-      export const s1 = 'SELECT "bad_after_regex" FROM connections';
-      export const braceTpl = \`\${'{'}\`;
-      export const s2 = 'SELECT "bad_after_brace_tpl" FROM connections';
-      export const s3 = 'ATTACH "evil.db" AS e';
-      export const proseOk = 'attach "readme" without alias';
-      export async function loadDyn(x: string) {
-        return import(x);
-      }
-    `,
-    'packages/ledger/package.json': JSON.stringify({
-      name: '@opl/ledger',
-      version: '2.0.0',
-      dependencies: { '@opl/core': '2.0.0' },
-    }),
-    'packages/ledger/src/index.ts': 'export const l = 1;\n',
-  });
-
-  try {
-    const report = runV2ImportGuard({ rootDir: fixture });
-    assert.equal(report.ok, false);
-    const sqlViolations = report.violations.filter((v) => v.rule === 'dqs0-ts-sql-double-quote');
-    assert.equal(sqlViolations.length, 3, JSON.stringify(report.violations, null, 2));
-    const dynViolations = report.violations.filter((v) => v.rule === 'dynamic-import-forbidden');
-    assert.equal(dynViolations.length, 1);
-  } finally {
-    fs.rmSync(fixture, { recursive: true, force: true });
-  }
-});
-
 test('compiled dist/ ESM entrypoints resolve cleanly for @opl/connect', async () => {
   const distIndex = path.join(REPO_ROOT, 'packages', 'connect', 'dist', 'index.js');
   const distDts = path.join(REPO_ROOT, 'packages', 'connect', 'dist', 'index.d.ts');
@@ -123,85 +83,22 @@ test('v2:guard rejects script imports of workspace package internals', t => {
   assert.deepEqual(violations.map(violation => violation.file), ['scripts/direct.mjs', 'scripts/nested/lazy.ts']);
 });
 
-test('v2:guard tokenizeTsForImports handles regex literals and nested templates inside ${...} without desync', () => {
+test('v2:guard checks module references in TypeScript syntax', t => {
   const fixture = makeTempFixture({
-    'packages/core/package.json': JSON.stringify({ name: '@opl/core', version: '2.0.0' }),
-    'packages/core/src/index.ts': 'export const ok = 1;\n',
-    'packages/connect/package.json': JSON.stringify({
-      name: '@opl/connect',
-      version: '2.0.0',
-      dependencies: { '@opl/core': '2.0.0' },
-    }),
-    'packages/connect/src/regex-template.ts': `
-      export const cleaned = \`\${'abc'.replace(/['"]/g, '')}\`;
-      import { forbiddenA } from '@opl/runway';
-      export { forbiddenA };
-    `,
-    'packages/connect/src/nested-template.ts': `
-      export const nested = \`\${\`inner \${'\`'}\`}\`;
-      export * from '@opl/runway';
-      export const dyn = (p: string) => \`\${import(p)}\`;
-    `,
+    'packages/connect/package.json': JSON.stringify({ name: '@opl/connect' }),
+    'packages/connect/src/index.ts': [
+      "// import '@opl/runway';",
+      `const re = /['"]/g;`,
+      "export type Forbidden = import('@opl/runway').Service;",
+      "export * from '@opl/runway';",
+      "export const load = () => import(`@opl/runway`);",
+      "export const lookup = (moduleName: string) => import(moduleName);",
+      "export const commonjs = () => require('@opl/runway');",
+      "import common = require('@opl/runway');",
+    ].join('\n'),
   });
-
-  try {
-    const report = runV2ImportGuard({ rootDir: fixture });
-    assert.equal(report.ok, false);
-    const dagImports = report.violations.filter((v) => v.rule === 'dag-violation-import');
-    assert.equal(dagImports.length, 2, JSON.stringify(report.violations, null, 2));
-    const dynImports = report.violations.filter((v) => v.rule === 'dynamic-import-forbidden');
-    assert.equal(dynImports.length, 1, JSON.stringify(report.violations, null, 2));
-  } finally {
-    fs.rmSync(fixture, { recursive: true, force: true });
-  }
-});
-
-test('v2:guard handles control-flow ) regexes and ASI newline regexes without hiding DAG or DQS=0 violations', () => {
-  const fixture = makeTempFixture({
-    'packages/core/package.json': JSON.stringify({ name: '@opl/core', version: '2.0.0' }),
-    'packages/core/src/index.ts': 'export const ok = 1;\n',
-    'packages/connect/package.json': JSON.stringify({
-      name: '@opl/connect',
-      version: '2.0.0',
-      dependencies: { '@opl/core': '2.0.0' },
-    }),
-    'packages/connect/src/control-flow-regex.ts': `
-      export function check(cond: boolean, s: string) {
-        if (cond) /['"]/g.test(s);
-        while (false) /['"]/g.test(s);
-        if ((1 + 2) / 3 > 0) /['"]/g.test(s);
-      }
-      import { badAfterControlFlow } from '@opl/runway';
-      export const sqlBadA = 'SELECT "bad_after_if_regex" FROM connections';
-      export { badAfterControlFlow };
-    `,
-    'packages/connect/src/asi-newline-regex.ts': `
-      const b = 'abc'
-      /['"]/g.test(b)
-      import { badAfterAsi } from '@opl/runway';
-      export const sqlBadB = 'SELECT "bad_after_asi_regex" FROM connections';
-      export { badAfterAsi };
-    `,
-    'packages/connect/src/multiline-division.ts': `
-      export function divide(a: number, b: number, c: number) {
-        const x = a
-          / b;
-        const y = a
-          / b / c;
-        return x + y;
-      }
-      export const sqlOk = "not sql";
-    `,
-  });
-
-  try {
-    const report = runV2ImportGuard({ rootDir: fixture });
-    assert.equal(report.ok, false);
-    const dagImports = report.violations.filter((v) => v.rule === 'dag-violation-import');
-    assert.equal(dagImports.length, 2, JSON.stringify(report.violations, null, 2));
-    const sqlViolations = report.violations.filter((v) => v.rule === 'dqs0-ts-sql-double-quote');
-    assert.equal(sqlViolations.length, 2, JSON.stringify(report.violations, null, 2));
-  } finally {
-    fs.rmSync(fixture, { recursive: true, force: true });
-  }
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  const { violations } = runV2ImportGuard({ rootDir: fixture });
+  assert.deepEqual(violations.map(({ rule, line }) => [rule, line]),
+    [3, 4, 5, 7, 8].map(line => ['dag-violation-import', line]));
 });

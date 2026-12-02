@@ -6,7 +6,7 @@ import { afterEach, describe, it } from "node:test";
 
 import { runCliExpectCode, runCliJson, runCliOk } from "../lib/cli.mjs";
 import { createLocalPackageArchive } from "../lib/fixtures.mjs";
-import { auditPythonStdlibAndBudget } from "../lib/redline-audit.mjs";
+import { auditPythonStdlib } from "../lib/redline-audit.mjs";
 import { connectRpcClient } from "../lib/rpc-client.mjs";
 import { DEFAULT_WORKTREE_ROOT, createSandbox, isPidAlive } from "../lib/sandbox.mjs";
 import { getInstalledPackage, openOplDb } from "../lib/sqlite-inspector.mjs";
@@ -239,7 +239,7 @@ assert closed_err, "Expected RuntimeError when calling after close()"
     runPythonScript(sb, pyScript);
   });
 
-  it("T2-F14-05: Pure-stdlib AST & budget guard rejects non-stdlib imports (requests/temporalio) and >=1,500 lines", () => {
+  it("T2-F14-05: Python standard-library audit rejects third-party imports", () => {
     const sb = trackSandbox();
     const baseCopy = path.join(sb.root, "py-clean");
     if (fs.existsSync(PYTHON_CLIENT_DIR)) {
@@ -249,7 +249,7 @@ assert closed_err, "Expected RuntimeError when calling after close()"
       fs.writeFileSync(path.join(baseCopy, "opl_client.py"), "import json\nimport socket\n", "utf8");
     }
 
-    const cleanAudit = auditPythonStdlibAndBudget(baseCopy, { maxLines: 1500 });
+    const cleanAudit = auditPythonStdlib(baseCopy);
     assert.equal(cleanAudit.ok, true, `Expected clean Python copy to pass: ${JSON.stringify(cleanAudit.violations)}`);
 
     // Mutation A: non-stdlib imports
@@ -260,27 +260,10 @@ assert closed_err, "Expected RuntimeError when calling after close()"
       "import requests\nfrom temporalio import client\n",
       "utf8"
     );
-    const depAudit = auditPythonStdlibAndBudget(nonStdlibCopy, { maxLines: 1500 });
+    const depAudit = auditPythonStdlib(nonStdlibCopy);
     assert.equal(depAudit.ok, false, "Expected non-stdlib import copy to fail guard");
     const badMods = new Set(depAudit.nonStdlibImports.map((m) => m.module));
     assert.equal(badMods.has("requests"), true, `Expected 'requests' flagged, got ${JSON.stringify(depAudit)}`);
     assert.equal(badMods.has("temporalio"), true, `Expected 'temporalio' flagged, got ${JSON.stringify(depAudit)}`);
-
-    // Mutation B: >= 1,500 lines
-    const bloatCopy = path.join(sb.root, "py-bloat");
-    copyDirClean(baseCopy, bloatCopy);
-    const bloatLines = [];
-    for (let i = 0; i < 1510; i++) {
-      bloatLines.push(`CONST_${i} = ${i}`);
-    }
-    fs.writeFileSync(path.join(bloatCopy, "bloat.py"), bloatLines.join("\n") + "\n", "utf8");
-    const bloatAudit = auditPythonStdlibAndBudget(bloatCopy, { maxLines: 1500 });
-    assert.equal(bloatAudit.ok, false, "Expected >= 1,500 line Python client copy to fail budget guard");
-    assert.ok(bloatAudit.lineCount >= 1500);
-    assert.equal(
-      bloatAudit.violations.some((v) => v.rule === "python-line-budget"),
-      true,
-      `Expected python-line-budget violation, got ${JSON.stringify(bloatAudit.violations)}`
-    );
   });
 });

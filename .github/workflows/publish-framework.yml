@@ -71,6 +71,14 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '26'
+      - name: Checkout shared OCI publication tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: gaofeng21cn/opl-release
+          ref: 080b170eea6c44a8087024dbf624532fb3d7d0aa
+          path: .opl-release-tools
+          persist-credentials: false
+
       - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
@@ -102,7 +110,7 @@ jobs:
             fi
           fi
           args=(--artifact-type application/vnd.onepersonlab.framework.v1 --source-url "https://github.com/$GITHUB_REPOSITORY" --layer "$archive=application/vnd.onepersonlab.framework.source.v1+gzip")
-          preflight="$(node scripts/oci-publication-preflight.mjs --ref "$image:$version" "${args[@]}")"
+          preflight="$(node .opl-release-tools/scripts/oci-publication-preflight.mjs --ref "$image:$version" "${args[@]}")"
           if [ "$(jq -r .action <<< "$preflight")" = reuse ]; then
             digest="$(jq -er .digest <<< "$preflight")"
           else
@@ -127,7 +135,7 @@ jobs:
           done
           oras manifest fetch "$image@$digest" | jq -e --arg version "$version" --arg commit "$GITHUB_SHA" \
             '.annotations["org.opencontainers.image.version"] == $version and .annotations["org.opencontainers.image.revision"] == $commit' >/dev/null
-          node scripts/oci-publication-preflight.mjs --ref "$image@$digest" "${args[@]}" --verify-only --expected-digest "$digest" --anonymous
+          node .opl-release-tools/scripts/oci-publication-preflight.mjs --ref "$image@$digest" "${args[@]}" --verify-only --expected-digest "$digest" --anonymous
           subject="$image@$digest"
           provenance="$RUNNER_TEMP/framework-provenance.json"
           sbom="$RUNNER_TEMP/framework-sbom.json"
@@ -159,7 +167,7 @@ jobs:
             rg -qi 'manifest unknown|not found|404' "$RUNNER_TEMP/framework-channel-error"
           fi
           oras tag "$image@$digest" latest-stable
-          node scripts/oci-publication-preflight.mjs --ref "$image:latest-stable" "${args[@]}" --verify-only --expected-digest "$digest" --anonymous
+          node .opl-release-tools/scripts/oci-publication-preflight.mjs --ref "$image:latest-stable" "${args[@]}" --verify-only --expected-digest "$digest" --anonymous
       - name: Attach prebuilt Framework tarball to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

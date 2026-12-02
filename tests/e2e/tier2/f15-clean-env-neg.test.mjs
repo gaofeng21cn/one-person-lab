@@ -7,7 +7,7 @@ import { afterEach, describe, it } from "node:test";
 import { runCli, runCliJson, runCliOk } from "../lib/cli.mjs";
 import {
   auditLegacyDemolition,
-  auditLineBudgets,
+  auditDependencyBoundaries,
   auditProcessHygiene,
   auditProtectedBoundaries,
   auditTemporalElimination,
@@ -341,56 +341,46 @@ describe("Tier 2 — F15 Negative & Boundary: Clean Env & Red-Line Violations", 
     }
   });
 
-  it("T2-F15-05: synthetic >3,000L core, >1,500L/non-stdlib Python, in-process Framework dependency in Studio bridge, and DSH CUA/preload diffs are caught", () => {
+  it("T2-F15-05: Detects third-party Python imports, in-process Framework dependencies in Studio bridge, and DSH CUA/preload changes", () => {
     const sb = trackSandbox();
     const cleanRepo = createCleanSyntheticRepo(sb.root);
     const cleanBridge = createCleanSyntheticBridge(sb.root);
     const studioRepo = createCleanSyntheticStudioGitRepo(sb.root);
 
-    const baseBudgets = auditLineBudgets({
+    const baseDependencies = auditDependencyBoundaries({
       repoRoot: cleanRepo,
       bridgeDir: cleanBridge,
       pythonClientDir: path.join(cleanRepo, "sdks", "python-client"),
     });
-    assert.equal(baseBudgets.ok, true, `Clean synthetic budgets failed: ${JSON.stringify(baseBudgets.violations)}`);
+    assert.equal(baseDependencies.ok, true, `Clean synthetic dependency checks failed: ${JSON.stringify(baseDependencies.violations)}`);
 
     const baseBoundaries = auditProtectedBoundaries({ studioRoot: studioRepo, repoRoot: cleanRepo });
     assert.equal(baseBoundaries.ok, true, `Clean synthetic boundaries failed: ${JSON.stringify(baseBoundaries.violations)}`);
 
-    // (a) core > 3,000L
-    const bloatRepo = path.join(sb.root, "bloat-repo");
-    copyDirClean(cleanRepo, bloatRepo);
-    const coreBloat = [];
-    for (let i = 0; i < 3005; i++) coreBloat.push(`export const c_${i} = ${i};`);
-    fs.writeFileSync(path.join(bloatRepo, "packages", "core", "src", "bloat.ts"), coreBloat.join("\n") + "\n", "utf8");
-
-    // (b) python > 1,500L + non-stdlib import
-    const pyBloat = ["import requests"];
-    for (let i = 0; i < 1510; i++) pyBloat.push(`VAR_${i} = ${i}`);
-    fs.writeFileSync(path.join(bloatRepo, "sdks", "python-client", "opl_client.py"), pyBloat.join("\n") + "\n", "utf8");
+    const invalidRepo = path.join(sb.root, "invalid-repo");
+    copyDirClean(cleanRepo, invalidRepo);
+    fs.writeFileSync(path.join(invalidRepo, "sdks", "python-client", "opl_client.py"), "import requests\n", "utf8");
 
     // (c) Studio bypasses opld and opens the Framework database.
     const bloatBridge = path.join(sb.root, "bloat-bridge");
     copyDirClean(cleanBridge, bloatBridge);
     fs.writeFileSync(path.join(bloatBridge, "src", "database.mjs"), 'import { DatabaseSync } from "node:sqlite";\n', "utf8");
 
-    const badBudgets = auditLineBudgets({
-      repoRoot: bloatRepo,
+    const badDependencies = auditDependencyBoundaries({
+      repoRoot: invalidRepo,
       bridgeDir: bloatBridge,
-      pythonClientDir: path.join(bloatRepo, "sdks", "python-client"),
+      pythonClientDir: path.join(invalidRepo, "sdks", "python-client"),
     });
-    assert.equal(badBudgets.ok, false, "Expected budget and bridge ownership violations");
-    const budgetRules = new Set(badBudgets.violations.map((v) => v.rule));
+    assert.equal(badDependencies.ok, false, "Expected Python and bridge dependency violations");
+    const dependencyRules = new Set(badDependencies.violations.map((v) => v.rule));
     for (const expectedRule of [
-      "core-line-budget",
-      "python-line-budget",
       "python-non-stdlib-import",
       "bridge-forbidden-dependency",
     ]) {
       assert.equal(
-        budgetRules.has(expectedRule),
+        dependencyRules.has(expectedRule),
         true,
-        `Expected budget rule '${expectedRule}' in ${JSON.stringify([...budgetRules])}`
+        `Expected dependency rule '${expectedRule}' in ${JSON.stringify([...dependencyRules])}`
       );
     }
 

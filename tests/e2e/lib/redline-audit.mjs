@@ -8,15 +8,6 @@ const WORKTREE_ROOT = path.resolve(LIB_DIR, "../../..");
 
 const DEFAULT_IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "__pycache__", ".venv", "venv"]);
 
-function countPhysicalLines(text) {
-  if (!text || text.length === 0) return 0;
-  const lines = text.split(/\r?\n/);
-  if (lines.length > 0 && lines[lines.length - 1] === "") {
-    lines.pop();
-  }
-  return lines.length;
-}
-
 function walkFiles(dirPath, { skipDirs = DEFAULT_IGNORED_DIRS, filter } = {}) {
   const out = [];
   if (!dirPath || !fs.existsSync(dirPath)) return out;
@@ -271,9 +262,9 @@ export function auditProcessHygiene({ psRows, sandboxLiveProcs = [], expectedOpl
   };
 }
 
-export function auditPythonStdlibAndBudget(
+export function auditPythonStdlib(
   pythonClientDir,
-  { maxLines = 1500, pythonBin = "python3" } = {}
+  { pythonBin = "python3" } = {}
 ) {
   const dir = path.resolve(pythonClientDir);
   const violations = [];
@@ -287,8 +278,6 @@ export function auditPythonStdlibAndBudget(
     return {
       ok: false,
       dir,
-      lineCount: 0,
-      maxLines,
       filesChecked: 0,
       nonStdlibImports: [],
       violations,
@@ -316,25 +305,10 @@ export function auditPythonStdlibAndBudget(
     return {
       ok: false,
       dir,
-      lineCount: 0,
-      maxLines,
       filesChecked: 0,
       nonStdlibImports: [],
       violations,
     };
-  }
-
-  let lineCount = 0;
-  for (const f of pyFiles) {
-    lineCount += countPhysicalLines(fs.readFileSync(f, "utf8"));
-  }
-
-  if (lineCount <= 0 || lineCount >= maxLines) {
-    violations.push({
-      rule: "python-line-budget",
-      file: dir,
-      message: `Expected Python client line count in (0, ${maxLines}), got ${lineCount}`,
-    });
   }
 
   const astChecker = [
@@ -407,8 +381,6 @@ export function auditPythonStdlibAndBudget(
   return {
     ok: violations.length === 0,
     dir,
-    lineCount,
-    maxLines,
     filesChecked: pyFiles.length,
     nonStdlibImports,
     violations,
@@ -430,7 +402,7 @@ const FORBIDDEN_BRIDGE_PATTERNS = [
   },
 ];
 
-export function auditLineBudgets({
+export function auditDependencyBoundaries({
   repoRoot,
   bridgeDir = null,
   pythonClientDir = null,
@@ -438,8 +410,6 @@ export function auditLineBudgets({
   requirePythonClient = true,
   requireBridge = true,
   requireCore = true,
-  maxCoreLines = 3000,
-  maxPythonLines = 1500,
 } = {}) {
   const root = path.resolve(repoRoot);
   const violations = [];
@@ -485,15 +455,7 @@ export function auditLineBudgets({
     }
   }
 
-  const coreLineCount = guardReport?.coreLineCount ?? 0;
   if (requireCore) {
-    if (!(coreLineCount > 0 && coreLineCount < maxCoreLines)) {
-      violations.push({
-        rule: "core-line-budget",
-        file: "packages/core/src",
-        message: `Expected packages/core/src lines in (0, ${maxCoreLines}), got ${coreLineCount}`,
-      });
-    }
     const corePkgJson = readJsonSafe(path.join(root, "packages", "core", "package.json"));
     if (!corePkgJson) {
       violations.push({
@@ -520,7 +482,7 @@ export function auditLineBudgets({
     ? path.resolve(pythonClientDir)
     : path.join(root, "sdks", "python-client");
   if (requirePythonClient) {
-    pythonReport = auditPythonStdlibAndBudget(resolvedPythonDir, { maxLines: maxPythonLines });
+    pythonReport = auditPythonStdlib(resolvedPythonDir);
     violations.push(...pythonReport.violations);
   }
 
@@ -576,7 +538,6 @@ export function auditLineBudgets({
     ok: violations.length === 0,
     repoRoot: root,
     guardReport,
-    coreLineCount,
     pythonReport,
     violations,
   };

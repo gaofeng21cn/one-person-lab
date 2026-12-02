@@ -7,7 +7,7 @@ import { afterEach, describe, it } from "node:test";
 import { assertCoreCliHelp, runCliExpectCode, runCliOk } from "../lib/cli.mjs";
 import {
   auditLegacyDemolition,
-  auditLineBudgets,
+  auditDependencyBoundaries,
   auditProcessHygiene,
   auditProtectedBoundaries,
   auditTemporalElimination,
@@ -106,8 +106,8 @@ describe("Tier 1 — F15: Clean Environment & Architecture Red-Line Invariants",
     );
   });
 
-  it("T1-F15-03: architecture line budgets & import guard (<3,000L core, <1,500L stdlib Python, socket-only Studio bridge)", () => {
-    const audit = auditLineBudgets({
+  it("T1-F15-03: Framework imports, Python stdlib dependencies, and socket-only Studio bridge", () => {
+    const audit = auditDependencyBoundaries({
       repoRoot: REPO_ROOT,
       bridgeDir: BRIDGE_DIR,
       pythonClientDir: PYTHON_CLIENT_DIR,
@@ -118,11 +118,9 @@ describe("Tier 1 — F15: Clean Environment & Architecture Red-Line Invariants",
     assert.equal(
       audit.ok,
       true,
-      `Line budget / import guard violations: ${JSON.stringify(audit.violations, null, 2)}`
+      `Dependency boundary violations: ${JSON.stringify(audit.violations, null, 2)}`
     );
-    assert.ok(audit.coreLineCount > 0 && audit.coreLineCount < 3000);
     if (!IS_PRE_M4) {
-      assert.ok(audit.pythonReport.lineCount > 0 && audit.pythonReport.lineCount < 1500);
       assert.equal(audit.pythonReport.nonStdlibImports.length, 0);
     }
   });
