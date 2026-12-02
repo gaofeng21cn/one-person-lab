@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { create as tarCreate, extract as tarExtract, list as tarList } from 'tar';
+import { createSync, extractSync, listSync } from 'tar';
 import { PackError } from '../errors.ts';
 
 export const MAX_PACKAGE_SOURCE_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
@@ -70,9 +70,8 @@ export function packageSourceArchiveDigest(archivePath: string): string {
 
 export function readPackageSourceArchiveEntries(archivePath: string): PackageSourceArchiveEntry[] {
   const entries: PackageSourceArchiveEntry[] = [];
-  tarList({
+  listSync({
     file: archivePath,
-    sync: true,
     strict: true,
     onReadEntry(entry) {
       if (entry.type !== 'File' && entry.type !== 'Directory') {
@@ -135,10 +134,9 @@ export function extractPackageSourceArchive(
     );
   }
   fs.mkdirSync(destination, { recursive: true });
-  tarExtract({
+  extractSync({
     file: archivePath,
     cwd: destination,
-    sync: true,
     strict: true,
     preservePaths: false,
     preserveOwner: false,
@@ -157,13 +155,12 @@ export function createPackageSourceArchive(
 ): string {
   const realSource = fs.realpathSync(sourceDir);
   fs.mkdirSync(path.dirname(archivePath), { recursive: true });
-  tarCreate(
+  createSync(
     {
       file: archivePath,
       cwd: realSource,
       gzip: true,
       portable: true,
-      sync: true,
       strict: true,
       follow: false,
       ...(options.mtime ? { mtime: options.mtime } : {}),
