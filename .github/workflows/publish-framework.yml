@@ -75,7 +75,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: gaofeng21cn/opl-release
-          ref: 080b170eea6c44a8087024dbf624532fb3d7d0aa
+          ref: 01b13ecf3f01b3e8dda7703a3cfa278e2d741417
           path: .opl-release-tools
           persist-credentials: false
 
