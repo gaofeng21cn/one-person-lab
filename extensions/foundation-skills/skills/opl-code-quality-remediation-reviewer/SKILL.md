@@ -1,25 +1,25 @@
 ---
 name: opl-code-quality-remediation-reviewer
-description: "Use when reviewing opl quality details --json, Sentrux output, or line-budget sidecars to decide whether code quality remediation is needed, how to make the smallest fix, and when findings stay advisory."
+description: "Use when reviewing opl quality details --json or line-budget sidecars to decide whether code quality remediation is needed, how to make the smallest fix, and when findings stay advisory."
 ---
 
 # OPL Code Quality Remediation Reviewer
 
-Use this skill to turn `opl quality details --json`, Sentrux output, line-budget sidecars, or related structure findings into an AI-first remediation brief.
+Use this skill to turn `opl quality details --json`, line-budget sidecars, or related structure findings into an AI-first remediation brief.
 
 ## Boundary
 
 This skill may:
 
-- inspect `opl quality details --json`, Sentrux gate/check output, line-budget reports, diffs, source refs, and focused test refs;
+- inspect `opl quality details --json`, line-budget reports, diffs, source refs, and focused test refs;
 - classify findings as `must_fix_regression`, `smallest_refactor`, `test_gap`, `advisory_only`, `baseline_or_rules_gap`, or `not_actionable`;
 - recommend the smallest source change, deletion, split, or test/readback needed for the owning lane.
 
 This skill must not:
 
-- create a quality score, Sentrux verdict, CI verdict, release verdict, owner receipt, typed blocker, or readiness claim;
+- create a quality score, CI verdict, release verdict, owner receipt, typed blocker, or readiness claim;
 - mutate runtime/provider/domain truth, queues, owner surfaces, quality baselines, or rules;
-- treat line budget, Sentrux output, docs, tests, or AI judgment as domain/product readiness.
+- treat line budget, docs, tests, or AI judgment as domain/product readiness.
 
 No-authority language: no owner receipts, no typed blockers, no human gates, no artifact authority, no quality verdict, no runtime mutation, no provider mutation, no readiness claims.
 
@@ -42,4 +42,4 @@ Return:
 - `smallest_remediation`;
 - `advisory_or_owner_route`;
 - `verification_command`;
-- `no_authority_caveat`: no quality score, no Sentrux verdict, no CI/release/readiness claim, no owner receipts, no typed blockers.
+- `no_authority_caveat`: no quality score, no CI/release/readiness claim, no owner receipts, no typed blockers.
