@@ -408,7 +408,7 @@ describe('contributions, workspace.read capability gate, workspace/runway/ledger
       decision: 'retry_stage',
       expected_revision: deferred.gatedWithAtt.stage_run.revision,
       auto_start: 'false',
-    }), { code: -32602, message: /auto_start must be a boolean/ });
+    }), { code: -32602, message: /auto_start\/autoStart must be a boolean/ });
     assert.equal(srv.runtime.runwayStore.getStageRun(deferred.srWithAtt.stage_run_id).status, 'human_gate');
 
     const retry = await sb.spawnCli([
@@ -420,6 +420,21 @@ describe('contributions, workspace.read capability gate, workspace/runway/ledger
     assert.equal(queued.stage_runs[0]?.status, 'queued');
     assert.equal(queued.stage_runs[0]?.revision, deferred.gatedWithAtt.stage_run.revision + 1);
     assert.equal(queued.attempts.length, 1);
+    assert.equal(launch.mock.callCount(), 0);
+
+    const camelCase = await seedGate('Retry Gate With Camel Case');
+    await rpc.call('app.action.execute', {
+      action_id: 'runway_human_gate_resolve',
+      payload: {
+        stageRunId: camelCase.srWithAtt.stage_run_id,
+        decision: 'retry_stage',
+        expectedRevision: camelCase.gatedWithAtt.stage_run.revision,
+        autoStart: false,
+      },
+    });
+    const camelQueued = srv.runtime.runwayStore.getTask(camelCase.taskWithAttempt.task_id);
+    assert.equal(camelQueued.stage_runs[0]?.status, 'queued');
+    assert.equal(camelQueued.attempts.length, 1);
     assert.equal(launch.mock.callCount(), 0);
 
     const automatic = await seedGate('Retry Gate With Automatic Start');

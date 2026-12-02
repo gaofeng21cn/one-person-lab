@@ -70,6 +70,44 @@ describe('pure v2 CLI, root bin/opl coexistence, exit codes 0..4, and dynamic cl
     assert.equal(created.domain_id, 'mas');
   });
 
+  it('accepts YAML frontmatter as workspace writeback content while requiring flag values', async () => {
+    const sb = trackSandbox();
+    await sb.startInProcess();
+    const rpc = await connectTestRpc(sb.sessionPath, 'opl_app', '2.0');
+    try {
+      const ws = await rpc.call('workspace.init', { root_path: sb.workspaceDir }) as { workspace_id: string };
+      const sourceRoot = path.join(sb.root, 'knowledge');
+      fs.mkdirSync(sourceRoot, { recursive: true });
+      fs.writeFileSync(path.join(sourceRoot, 'note.md'), '# Existing note\n', 'utf8');
+      const source = await rpc.call('workspace.sources.bind', {
+        workspace_id: ws.workspace_id,
+        scope: 'project_local',
+        adapter_kind: 'local_dir',
+        root_path: sourceRoot,
+      }) as { source_id: string; accepted_revision: string };
+
+      const content = '---\ntitle: Note\n---';
+      const proposed = await sb.spawnCli([
+        'workspace', 'writeback', 'propose',
+        '--workspace', ws.workspace_id,
+        '--source', source.source_id,
+        '--target', 'note.md',
+        '--content', content,
+        '--revision', source.accepted_revision,
+        '--json',
+      ]);
+      assert.equal(proposed.code, 0, proposed.stdout + proposed.stderr);
+      assert.equal((proposed.json as { content_sha256: string }).content_sha256.startsWith('sha256:'), true);
+
+      const missingValue = await sb.spawnCli([
+        'workspace', 'init', path.join(sb.root, 'missing-value'), '--name', '--domain', 'mas', '--json',
+      ]);
+      assert.equal(missingValue.code, 2, missingValue.stdout + missingValue.stderr);
+    } finally {
+      await rpc.close();
+    }
+  });
+
   it('manages one daemon software source through both bin/opl command paths', async () => {
     const sb = trackSandbox();
     const selected = sb.stateDir;

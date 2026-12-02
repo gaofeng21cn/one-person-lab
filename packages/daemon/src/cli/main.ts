@@ -151,7 +151,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
       const sourcesCommand = positionals[0] === 'sources' || (positionals[0] === 'pack' && positionals[1] === 'sources');
       const valueFlag = VALUE_FLAGS.has(arg) || (sourcesCommand && (arg === '--source-id' || arg === '--provider-id'));
       const next = argv[i + 1];
-      const nextIsFlag = next?.startsWith('--')
+      const nextIsFlag = /^--[A-Za-z0-9]/.test(next ?? '')
         || (workspaceCommand && (next === '-q' || next === '-h' || next === '-V'));
       if (valueFlag && next !== undefined && !((RELEASE_FLAGS.has(arg) || sourcesCommand || workspaceCommand) && nextIsFlag)) {
         const value = argv[++i]!;
@@ -178,7 +178,7 @@ function validateWorkspaceArgs(
     if (name !== '--state-dir' && !allowedFlags.includes(name)) {
       throw new DaemonRpcError(-32602, 'INVALID_INPUT', `Unknown workspace option '${name}'.`);
     }
-    if (typeof value !== 'string' || !value.trim() || value.startsWith('--')) {
+    if (typeof value !== 'string' || !value.trim() || /^--[A-Za-z0-9]/.test(value)) {
       throw new DaemonRpcError(-32602, 'INVALID_INPUT', `Flag '${name}' requires a value.`);
     }
   }

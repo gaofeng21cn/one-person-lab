@@ -299,9 +299,9 @@ export function registerRunwayRoutes(handlers: Map<string, RpcHandler>, runtime:
     const actorId = pickString(params, 'actor_id', 'actorId');
     const waivedDebtIds = pickStringArray(params, 'waived_debt_ids', 'waivedDebtIds');
     const notes = pickString(params, 'notes', 'reason');
-    const autoStart = params.auto_start;
+    const autoStart = params.auto_start ?? params.autoStart;
     if (autoStart !== undefined && typeof autoStart !== 'boolean') {
-      throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'auto_start must be a boolean.');
+      throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'auto_start/autoStart must be a boolean.');
     }
     const res = runtime.runwayRuntime.resolveHumanGate({
       stage_run_id: stageRunId,
