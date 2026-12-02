@@ -4,6 +4,7 @@
 # legacy OMX local state (kept ignored after offboarding)
 .omx/
 .codegraph/
+.sentrux/
 .opl-framework-installed-source-identity.json
 .worktrees/
 tmp/
