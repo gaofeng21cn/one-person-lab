@@ -471,7 +471,10 @@ function inspectArtifactFile(
     if (expectedSha256) {
       const expectedHex = expectedSha256.replace(/^sha256:/i, '').toLowerCase();
       const actualHex = sha256FileHex(realTarget);
-      if (!actualHex.startsWith(expectedHex)) {
+      const matches = expectedHex.length === 64
+        ? actualHex === expectedHex
+        : actualHex.startsWith(expectedHex);
+      if (!matches) {
         return { reason: 'hash_mismatch', ...expected, actual_sha256: `sha256:${actualHex}` };
       }
     }
@@ -533,8 +536,6 @@ export function verifyTaskLineage(
           entry_id: entry.entry_id,
           path: artifact.path,
           basis: storedRef ? 'attempt_artifact' : 'workspace',
-          // A digest mismatch leaves no verified Attempt copy available.
-          reason: storedRef && mismatch.reason === 'hash_mismatch' ? 'missing' : mismatch.reason,
         });
       }
     }

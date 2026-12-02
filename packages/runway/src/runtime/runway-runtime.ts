@@ -1002,7 +1002,7 @@ export class RunwayRuntime {
         attempt_id: attempt.attempt_id,
         status: attemptStatus,
         usage_json: usageJson,
-        error_json: outcome.error ? JSON.stringify(snapshotError ?? outcome.error) : null,
+        error_json: outcome.error ? JSON.stringify(outcome.error) : null,
       },
       ledger_entries: ledgerInputs,
     });

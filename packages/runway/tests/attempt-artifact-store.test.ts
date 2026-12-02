@@ -127,7 +127,7 @@ test('each Attempt retains its own bytes and legacy refs still use the workspace
     entry_id: firstEntry.entry_id,
     path: ARTIFACT_PATH,
     basis: 'attempt_artifact',
-    reason: 'missing',
+    reason: 'hash_mismatch',
     expected_sha256: firstEntry.payload.sha256,
     actual_sha256: sha256Prefixed('tampered copy'),
   }]);
@@ -180,6 +180,7 @@ test('normal closeout commits an execution blocker when the artifact store is un
   const stored = env.store.getTask(task.task_id);
   assert.equal(result.outcome.status, 'failed');
   assert.equal(result.outcome.error?.code, SNAPSHOT_FAILED);
+  assert.equal(result.outcome.error?.retryable, true);
   assert.deepEqual(result.outcome.artifact_refs, []);
   assert.equal(stored.status, 'awaiting_human');
   assert.equal(stored.stage_runs[0]!.status, 'human_gate');
@@ -190,7 +191,7 @@ test('normal closeout commits an execution blocker when the artifact store is un
   assert.equal(attempt.status, 'failed');
   assert.deepEqual(JSON.parse(attempt.usage_json), usage);
   assert.deepEqual(JSON.parse(attempt.error_json!), {
-    code: SNAPSHOT_FAILED, message: result.outcome.error!.message,
+    code: SNAPSHOT_FAILED, message: result.outcome.error!.message, retryable: true,
   });
   assert.equal(env.runtime.leaseManager.isTracked(attempt.attempt_id), false);
   assert.deepEqual(fs.readdirSync(path.join(env.tmpDir, 'pre-snapshots')), []);

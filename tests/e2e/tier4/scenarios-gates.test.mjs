@@ -1112,8 +1112,8 @@ describe("Tier 4 — Real-World Application Scenarios & Wave Gates", { concurren
     assert.equal(verifyTampered.json?.ok, false);
     assert.ok(
       verifyTampered.json?.artifact_hash_mismatches?.some((m) =>
-        m.entry_id === storedFigure.entry_id && m.basis === "attempt_artifact" && m.reason === "missing"),
-      `Expected an unavailable Attempt copy after artifact tamper, got: ${JSON.stringify(verifyTampered.json)}`
+        m.entry_id === storedFigure.entry_id && m.basis === "attempt_artifact" && m.reason === "hash_mismatch"),
+      `Expected hash_mismatch for the tampered Attempt copy, got: ${JSON.stringify(verifyTampered.json)}`
     );
   });
 
