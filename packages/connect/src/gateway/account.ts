@@ -13,6 +13,8 @@ import {
 import {
   bindGatewayKeyToCodex,
   gatewayKeyFingerprint,
+  isCanonicalOplGatewayBaseUrl,
+  isLegacyOplGatewayBaseUrl,
   readLocalCodexAccessState,
   readLocalCodexDefaultsIfAvailable,
   restoreCodexBinding,
@@ -161,6 +163,7 @@ async function reconcileAndCommit(input: {
   deviceLabel?: string;
   groupId?: string | null;
   preserveCredentials?: ReturnType<typeof readGatewayCredentials>;
+  repairLegacyLocalBinding?: boolean;
 }) {
   const installation = readOrCreateGatewayInstallation(input.deviceLabel);
   const current = readGatewayAccountState() ?? emptyAccountState(installation.canonical_key_name);
@@ -211,7 +214,11 @@ async function reconcileAndCommit(input: {
     transaction_stage: 'key_resolved',
   };
   writeGatewayAccountState(keyResolvedState);
-  if (current.codex_binding?.activated !== true) {
+  const legacyManualBindingNeedsRepair = input.repairLegacyLocalBinding === true
+    && current.codex_binding?.activated !== true
+    && readLocalCodexAccessState().model_access_source === 'opl_gateway'
+    && isLegacyOplGatewayBaseUrl(readLocalCodexDefaultsIfAvailable()?.provider_base_url);
+  if (current.codex_binding?.activated !== true && !legacyManualBindingNeedsRepair) {
     const connected = {
       ...stateWithSnapshot(current, remote, key, 'connected'),
       codex_binding: current.codex_binding,
@@ -221,15 +228,30 @@ async function reconcileAndCommit(input: {
   }
   let bindingResult: ReturnType<typeof bindGatewayKeyToCodex>;
   try {
-    const needsRebind = !current.codex_binding
-      || current.codex_binding.managed_key_fingerprint !== gatewayKeyFingerprint(key.key);
-    bindingResult = needsRebind
-      ? withClientCodexHome(path.dirname(current.codex_binding.config_path), () => bindGatewayKeyToCodex(key.key))
-      : {
-          binding: current.codex_binding,
-          previous_config: baseCredentials.previous_codex_config,
-          previous_config_existed: baseCredentials.previous_codex_config_existed,
-        };
+    if (legacyManualBindingNeedsRepair || current.codex_binding?.activated !== true) {
+      bindingResult = bindGatewayKeyToCodex(key.key);
+    } else {
+      const existingBinding = current.codex_binding;
+      const existingDefaults = withClientCodexHome(
+        path.dirname(existingBinding.config_path),
+        () => readLocalCodexDefaultsIfAvailable(),
+      );
+      const expectedFingerprint = gatewayKeyFingerprint(key.key);
+      const needsRebind = existingBinding.managed_key_fingerprint !== expectedFingerprint
+        || !existingDefaults
+        || isLegacyOplGatewayBaseUrl(existingDefaults.provider_base_url)
+        || (existingDefaults.model_provider === existingBinding.provider_id
+          && (!isCanonicalOplGatewayBaseUrl(existingDefaults.provider_base_url)
+            || !existingDefaults.provider_api_key
+            || gatewayKeyFingerprint(existingDefaults.provider_api_key) !== expectedFingerprint));
+      bindingResult = needsRebind
+        ? withClientCodexHome(path.dirname(existingBinding.config_path), () => bindGatewayKeyToCodex(key.key))
+        : {
+            binding: existingBinding,
+            previous_config: baseCredentials.previous_codex_config,
+            previous_config_existed: baseCredentials.previous_codex_config_existed,
+          };
+    }
   } catch (error) {
     if (resolved.mutation !== 'none') {
       try {
@@ -241,11 +263,15 @@ async function reconcileAndCommit(input: {
     writeGatewayAccountState({ ...keyResolvedState, status: 'attention_needed', last_error_code: 'gateway_codex_binding_failed' });
     throw gatewayError('gateway_codex_binding_failed', 'The managed key could not be bound to Codex safely.');
   }
+  const preserveActivationBaseline = current.codex_binding?.activated === true && Boolean(input.preserveCredentials);
   writeGatewayCredentials({
     ...baseCredentials,
-    previous_codex_config: input.preserveCredentials?.previous_codex_config ?? bindingResult.previous_config,
-    previous_codex_config_existed: input.preserveCredentials?.previous_codex_config_existed
-      ?? bindingResult.previous_config_existed,
+    previous_codex_config: preserveActivationBaseline
+      ? input.preserveCredentials!.previous_codex_config
+      : bindingResult.previous_config,
+    previous_codex_config_existed: preserveActivationBaseline
+      ? input.preserveCredentials!.previous_codex_config_existed
+      : bindingResult.previous_config_existed,
   });
   writeGatewayAccountState({ ...keyResolvedState, codex_binding: bindingResult.binding, transaction_stage: 'codex_bound' });
   const connected = {
@@ -353,6 +379,7 @@ export async function repairOplGatewayAccount(groupId?: string) {
       refreshToken: rotated.session.refresh_token,
       groupId,
       preserveCredentials: rotated.credentials,
+      repairLegacyLocalBinding: true,
     });
     return { gateway_account: readOplGatewayAccount() };
   });
@@ -389,6 +416,7 @@ export async function useOplGatewayForModelAccess() {
         && activeAccess.model_access_ready
         && activeAccess.model_access_source === 'opl_gateway'
         && activeDefaults?.model_provider === existingBinding.provider_id
+        && isCanonicalOplGatewayBaseUrl(activeDefaults.provider_base_url)
         && Boolean(activeDefaults.provider_api_key)
         && gatewayKeyFingerprint(activeDefaults.provider_api_key ?? '') === existingBinding.managed_key_fingerprint
       ) {

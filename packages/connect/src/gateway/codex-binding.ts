@@ -46,9 +46,24 @@ function atomicWrite(file: string, text: string, expected: string | null) {
   }
 }
 
-function gatewayUrl(url: unknown) {
-  const normalized = typeof url === 'string' && url.trim().replace(/\/+$/, '');
-  return normalized === OPL_GATEWAY_INFERENCE_BASE_URL || normalized === 'https://gflabtoken.cn/v1';
+const LEGACY_OPL_GATEWAY_INFERENCE_BASE_URLS = new Set([
+  'https://gflabtoken.cn/v1',
+]);
+
+function normalizeGatewayUrl(url: unknown): string {
+  return typeof url === 'string' ? url.trim().replace(/\/+$/, '') : '';
+}
+
+export function isCanonicalOplGatewayBaseUrl(url: unknown): boolean {
+  return normalizeGatewayUrl(url) === OPL_GATEWAY_INFERENCE_BASE_URL;
+}
+
+export function isLegacyOplGatewayBaseUrl(url: unknown): boolean {
+  return LEGACY_OPL_GATEWAY_INFERENCE_BASE_URLS.has(normalizeGatewayUrl(url));
+}
+
+function gatewayUrl(url: unknown): boolean {
+  return isCanonicalOplGatewayBaseUrl(url) || isLegacyOplGatewayBaseUrl(url);
 }
 
 function providers(config: Record<string, unknown>): Record<string, unknown> {
@@ -149,7 +164,7 @@ function renderProvider(before: string, apiKey: string, activate: boolean) {
   // Preserve the active model and reasoning settings independently of key choice.
   if (activate && config.model_provider !== id) text = setConfigValue(text, ['model_provider'], id);
   if (typeof previous.name !== 'string') text = setConfigValue(text, [...prefix, 'name'], 'OPL Gateway');
-  if (!gatewayUrl(previous.base_url)) text = setConfigValue(text, [...prefix, 'base_url'], OPL_GATEWAY_INFERENCE_BASE_URL);
+  if (!isCanonicalOplGatewayBaseUrl(previous.base_url)) text = setConfigValue(text, [...prefix, 'base_url'], OPL_GATEWAY_INFERENCE_BASE_URL);
   text = setConfigValue(text, [...prefix, 'experimental_bearer_token'], apiKey);
   return { id, text };
 }
@@ -164,7 +179,7 @@ export function configureGatewayCodexProvider(apiKey: string, options: { activat
   const after = readConfig(text);
   const selected = after.model_provider === id;
   const updated = provider(after, id);
-  if (!gatewayUrl(updated.base_url) || updated.experimental_bearer_token !== apiKey || (activate && !selected)) {
+  if (!isCanonicalOplGatewayBaseUrl(updated.base_url) || updated.experimental_bearer_token !== apiKey || (activate && !selected)) {
     throw new Error('Failed to configure the Gateway provider.');
   }
   if (text !== before) atomicWrite(file, text, before);

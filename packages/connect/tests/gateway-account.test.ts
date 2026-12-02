@@ -12,11 +12,13 @@ import {
   readGatewayAccountUserId,
   readOplGatewayAccount,
   refreshOplGatewayAccount,
+  repairOplGatewayAccount,
   selectOplGatewayManagedGroup,
   useOplGatewayForModelAccess,
   withGatewayStateDirectory,
   withOplGatewayAccessToken,
 } from '../src/gateway/account.ts';
+import { OPL_GATEWAY_INFERENCE_BASE_URL } from '../src/gateway/types.ts';
 
 function json(response: http.ServerResponse, value: unknown, status = 200) {
   response.writeHead(status, { 'content-type': 'application/json' });
@@ -188,6 +190,20 @@ test('gateway account login, refresh and disconnect keep secrets private and dis
     assert.match(fs.readFileSync(configPath, 'utf8'), /managed-api-secret/);
     assert.doesNotMatch(fs.readFileSync(configPath, 'utf8'), /other-gateway-key/);
 
+    const legacyBaseConfig = firstConfig.replace(OPL_GATEWAY_INFERENCE_BASE_URL, 'https://gflabtoken.cn/v1');
+    fs.writeFileSync(configPath, legacyBaseConfig, { mode: 0o600 });
+    assert.equal(readLocalCodexAccessState().model_access_source, 'opl_gateway');
+    const repairedAccount = await repairOplGatewayAccount();
+    assert.equal(repairedAccount.gateway_account.status, 'connected');
+    assert.equal(readLocalCodexAccessState().provider_base_url, OPL_GATEWAY_INFERENCE_BASE_URL);
+    assert.doesNotMatch(fs.readFileSync(configPath, 'utf8'), /gflabtoken\.cn/);
+
+    fs.writeFileSync(configPath, legacyBaseConfig, { mode: 0o600 });
+    const migratedUse = await useOplGatewayForModelAccess();
+    assert.equal(migratedUse.gateway_account.status, 'connected');
+    assert.equal(readLocalCodexAccessState().provider_base_url, OPL_GATEWAY_INFERENCE_BASE_URL);
+    assert.doesNotMatch(fs.readFileSync(configPath, 'utf8'), /gflabtoken\.cn/);
+
     assert.equal(readGatewayAccountUserId(), '42');
     const yielded = await withOplGatewayAccessToken(async (accessToken, acct) => {
       assert.match(accessToken, /^access-/);
@@ -230,6 +246,101 @@ test('gateway account login, refresh and disconnect keep secrets private and dis
     assert.equal(readGatewayAccountUserId(), null);
     await assert.rejects(withOplGatewayAccessToken(async () => 'never'), (error: unknown) =>
       error instanceof ConnectError && error.reason_code === 'reauth_required');
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      const envKey = key === 'state' ? 'OPL_STATE_DIR'
+        : key === 'codex' ? 'CODEX_HOME'
+          : key === 'home' ? 'HOME'
+            : key === 'control' ? 'OPL_GATEWAY_CONTROL_BASE_URL'
+              : 'NODE_ENV';
+      if (value === undefined) delete process.env[envKey];
+      else process.env[envKey] = value;
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('repair migrates pre-existing legacy gflabtoken config and preserves restore baseline', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-gateway-legacy-repair-'));
+  const stateDir = path.join(root, 'state');
+  const codexHome = path.join(root, 'codex');
+  fs.mkdirSync(codexHome, { recursive: true, mode: 0o700 });
+  const configPath = path.join(codexHome, 'config.toml');
+  const legacyConfig = [
+    'model = "gpt-5.4"',
+    'model_provider = "gflabtoken"',
+    '',
+    '[model_providers.gflabtoken]',
+    'name = "OPL Gateway"',
+    'base_url = "https://gflabtoken.cn/v1"',
+    'experimental_bearer_token = "legacy-manual-key"',
+    '',
+  ].join('\n');
+  fs.writeFileSync(configPath, legacyConfig, { mode: 0o600 });
+
+  let keyStatus = 'active';
+  let createdKeyName = '';
+  const server = http.createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const bodyText = Buffer.concat(chunks).toString('utf8');
+    const body = bodyText ? JSON.parse(bodyText) as Record<string, unknown> : {};
+    const route = request.url ?? '';
+    if (route === '/api/v1/settings/public') return json(response, { code: 0, data: { server_timezone: 'Asia/Shanghai' } });
+    if (route === '/api/v1/auth/login') return json(response, { code: 0, data: { access_token: 'access-1', refresh_token: 'refresh-1' } });
+    if (route === '/api/v1/auth/refresh') return json(response, { code: 0, data: { access_token: 'access-2', refresh_token: 'refresh-2' } });
+    if (route === '/api/v1/user/profile') {
+      return json(response, { code: 0, data: { id: 42, username: 'OPL User', email: 'user@example.test', status: 'active', balance: 10, currency: 'USD' } });
+    }
+    if (route === '/api/v1/usage/dashboard/stats') {
+      return json(response, { code: 0, data: { today_tokens: 0, total_tokens: 0, today_actual_cost: 0, total_actual_cost: 0, currency: 'USD' } });
+    }
+    if (route === '/api/v1/groups/available') return json(response, { code: 0, data: [{ id: 3, name: 'Codex' }] });
+    if (route.startsWith('/api/v1/keys?')) return json(response, { code: 0, data: { items: [] } });
+    if (route === '/api/v1/keys' && request.method === 'POST') {
+      createdKeyName = String(body.name ?? '');
+      return json(response, { code: 0, data: { id: 99, name: createdKeyName, key: 'managed-api-secret', status: keyStatus, group_id: 3, ip_whitelist: [], ip_blacklist: [] } });
+    }
+    if (route === '/api/v1/keys/99' && request.method === 'GET') {
+      return json(response, { code: 0, data: { id: 99, name: createdKeyName, key: 'managed-api-secret', status: keyStatus, group_id: 3, ip_whitelist: [], ip_blacklist: [] } });
+    }
+    if (route === '/api/v1/keys/99' && request.method === 'PUT') {
+      keyStatus = String(body.status);
+      return json(response, { code: 0, data: { id: 99, name: body.name, key: 'managed-api-secret', status: keyStatus, group_id: 3, ip_whitelist: [], ip_blacklist: [] } });
+    }
+    if (route === '/api/v1/auth/logout') return json(response, { code: 0, data: {} });
+    return json(response, { code: 404, message: 'not found' }, 404);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert(address && typeof address === 'object');
+
+  const previous = {
+    state: process.env.OPL_STATE_DIR,
+    codex: process.env.CODEX_HOME,
+    home: process.env.HOME,
+    control: process.env.OPL_GATEWAY_CONTROL_BASE_URL,
+    nodeEnv: process.env.NODE_ENV,
+  };
+  process.env.OPL_STATE_DIR = stateDir;
+  process.env.CODEX_HOME = codexHome;
+  process.env.HOME = root;
+  process.env.NODE_ENV = 'test';
+  process.env.OPL_GATEWAY_CONTROL_BASE_URL = `http://127.0.0.1:${address.port}/api/v1`;
+  try {
+    await loginOplGatewayAccount({ email: 'user@example.test', password: 'secret' });
+    assert.equal(fs.readFileSync(configPath, 'utf8'), legacyConfig);
+
+    const repaired = await repairOplGatewayAccount();
+    assert.equal(repaired.gateway_account.status, 'connected');
+    assert.equal(readLocalCodexAccessState().provider_base_url, OPL_GATEWAY_INFERENCE_BASE_URL);
+    assert.match(fs.readFileSync(configPath, 'utf8'), /managed-api-secret/);
+    assert.doesNotMatch(fs.readFileSync(configPath, 'utf8'), /gflabtoken\.cn/);
+
+    const disconnected = await disconnectOplGatewayAccount();
+    assert.equal(disconnected.codex_restore, 'restored_owned_fields');
+    assert.equal(fs.readFileSync(configPath, 'utf8'), legacyConfig);
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       const envKey = key === 'state' ? 'OPL_STATE_DIR'

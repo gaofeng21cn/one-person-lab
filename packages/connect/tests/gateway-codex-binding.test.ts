@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { bindGatewayKeyToCodex, readLocalCodexAccessState, restoreCodexBinding } from '../src/gateway/codex-binding.ts';
+import { OPL_GATEWAY_INFERENCE_BASE_URL } from '../src/gateway/types.ts';
 
 test('activating and disconnecting preserve custom routes, including edits made while connected', t => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-gateway-bind-'));
@@ -51,7 +52,7 @@ test('legacy inline providers can be activated and restored without discarding m
   fs.writeFileSync(file, previous, {mode: 0o600});
   const active = bindGatewayKeyToCodex('managed');
   assert.equal(active.binding.provider_id, 'gflabtoken');
-  assert.equal(readLocalCodexAccessState().provider_base_url, 'https://gflabtoken.cn/v1');
+  assert.equal(readLocalCodexAccessState().provider_base_url, OPL_GATEWAY_INFERENCE_BASE_URL);
   const managed = fs.readFileSync(file, 'utf8');
   fs.writeFileSync(file, managed.replace('managed', 'replacement'));
   assert.equal(restoreCodexBinding(active.binding, previous, true), 'manual_override_preserved');
