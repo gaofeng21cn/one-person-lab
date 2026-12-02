@@ -150,6 +150,8 @@ App Cask 消费 App 的发布结果，两者独立推进。
 
 ## 软件包的发布入口
 
+Framework 与 Package 的 OCI 工作流使用 `opl-release` 固定提交 `080b170eea6c44a8087024dbf624532fb3d7d0aa` 提供的预检与回读工具。
+
 Package 只有一套软件包发布机制：`publish-package.yml` 发布不可变版本并推进该
 Package 自己的 `latest-stable`；本地源码准备、Catalog v2 投影生成、手动派发审批与精确版本激活由 Framework 持有的 `scripts/package-release-cli.py`（`prepare-source` / `prepare` / `publish` / `activate`）和 `opl pack` 统一提供。用户通过 `opl pack ensure <package-id> --json` / `opl pack install <source> --json`
 安装，或在 OPL 的软件包界面选择安装；原生插件管理器负责实际载体生命周期。
@@ -174,7 +176,7 @@ annotated tag 仍用于绑定正式发布内容；版本说明直接使用仓库
 把同产品的原生界面、构建脚本等源码纳入变更检测。源码位置、Package
 身份、公开/私有访问策略和交付文件仍来自现有 descriptor、publication source 与内容锁。
 
-`.opl-release.json` 的 `package` lane 声明中央每日派发入口。接收端通过 `gaofeng21cn/opl-release/.github/actions/verify-dispatch@v1` 核对 Package Release GitHub App 的数字身份、`opl-release` 主线定时任务的首次运行及历史派发，再进入现有完整扫描，并在结束时上传 `opl.release-receipt.v1` 标准回执。中央派发验收后，将 Framework 仓库变量 `OPL_RELEASE_CENTRAL_DAILY` 设为 `true`，即可跳过本地定时运行。按包指定的手动恢复沿用同一工作流。
+`.opl-release.json` 的 `package` lane 声明中央每日派发入口。接收端通过 `gaofeng21cn/opl-release/.github/actions/verify-dispatch@080b170eea6c44a8087024dbf624532fb3d7d0aa` 核对 Package Release GitHub App 的数字身份、`opl-release` 主线定时任务的首次运行及历史派发，再进入现有完整扫描，并在结束时上传 `opl.release-receipt.v1` 标准回执。中央派发验收后，将 Framework 仓库变量 `OPL_RELEASE_CENTRAL_DAILY` 设为 `true`，即可跳过本地定时运行。按包指定的手动恢复沿用同一工作流。
 
 `publication_channel_admission=retired` 停止该 Package 的新发布、默认注册和安装来源，
 同时保留已有安装的身份、私有访问策略及原生 carrier 管理。退休元数据不形成新的
@@ -194,7 +196,7 @@ macOS 内部 build counter 保持递增。已有新版本也重新对齐已声�
 Framework 动态准入和 owner 配置选择发布对象，新 Package 无需重复配置安装范围。
 未声明 owner 配置、未知可见性和无权读取分别记录，不解释成缺版本或缺产物。
 
-Framework 随后使用 `v2_projection.prepare_v2_projection` 生成 `opl-catalog` v2 投影和目录索引，同一提交移除已失去最后一个目录引用的旧 v2 清单。兼容载荷仍可按当前引用读取，旧版发布可从精确 Catalog 提交追溯。Catalog CI 通过后合入。现有 `publish-package.yml` 消费该不可变 Catalog 快照。每日计划绑定工作流源码、Framework 工具 commit、Catalog 投影 commit、owner 源码、版本、前序 digest 和稳定发布请求 ID。发布器在进入自动环境前从 GitHub 回读同一主线任务及 artifact，逐字段校验，并对公开 Package 生成并上传标准 `opl.release-receipt.v1`；手动发布继续使用原受保护环境。私有包仍从私有 owner 的固定 Framework wrapper 执行并使用原有私有签名环境，公共调度只读状态与派发，不取得私有签名密钥。发布回执和签名证明同时记录 Framework、Catalog 和 owner 的准确提交。
+Framework 随后使用 `v2_projection.prepare_v2_projection` 生成 `opl-catalog` v2 投影和目录索引，同一提交移除已失去最后一个目录引用的旧 v2 清单。兼容载荷仍可按当前引用读取，旧版发布可从精确 Catalog 提交追溯。Catalog CI 通过后合入。现有 `publish-package.yml` 消费该不可变 Catalog 快照。每日计划绑定工作流源码、Framework 工具 commit、Catalog 投影 commit、owner 源码、版本、前序 digest 和稳定发布请求 ID。调度器读取计划并派发。公开自动发布使用 Package Release GitHub App 身份和已成功的 Framework 主线日跑提交进入自动环境。发布器将 Catalog 所选版本、源码、载荷摘要和分发权限绑定到当前目录，并为公开 Package 上传标准 `opl.release-receipt.v1`。手动发布使用受保护环境。私有包仍从私有 owner 的固定 Framework wrapper 执行并使用原有私有签名环境，公共调度只读状态与派发，不取得私有签名密钥。发布回执和签名证明同时记录 Framework、Catalog 和 owner 的准确提交。
 
 稳定请求 ID 由 Package、版本和源码提交组成，跨日回读相同身份的在途和成功运行，避免
 重复排队。已存在的准备分支按完整文件树核对；相同内容沿用原提交和 CI，不同内容保留并报告冲突。

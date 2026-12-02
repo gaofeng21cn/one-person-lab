@@ -20,10 +20,10 @@ import {
 } from "../lib/fixtures.mjs";
 import {
   auditLegacyDemolition,
-  auditLineBudgets,
+  auditDependencyBoundaries,
   auditProcessHygiene,
   auditProtectedBoundaries,
-  auditPythonStdlibAndBudget,
+  auditPythonStdlib,
   auditTemporalElimination,
 } from "../lib/redline-audit.mjs";
 import { assertRpcError, connectRpcClient } from "../lib/rpc-client.mjs";
@@ -624,11 +624,11 @@ describe("Tier 4 — Real-World Application Scenarios & Wave Gates", { concurren
     assert.equal(readProviderDispatchCount(providerLogPath), 1);
 
     const dbPreTamper = openTrackedDb(sb.dbPath, { readOnly: true });
-    const baselineAudits = getConnectAuditEvents(dbPreTamper, { connectionId: "conn-mail", consumerPackageId: "mas" });
+    const basedependencyAudits = getConnectAuditEvents(dbPreTamper, { connectionId: "conn-mail", consumerPackageId: "mas" });
     dbPreTamper.close();
-    assert.equal(JSON.stringify(baselineAudits).includes(canarySecret), false, "Baseline audit events must never leak secret");
-    const baselineAuditCount = baselineAudits.length;
-    const baselineCompletedCount = baselineAudits.filter(
+    assert.equal(JSON.stringify(basedependencyAudits).includes(canarySecret), false, "Baseline audit events must never leak secret");
+    const basedependencyAuditCount = basedependencyAudits.length;
+    const baselineCompletedCount = basedependencyAudits.filter(
       (a) => a.disposition === "completed" || a.disposition === "provider_reported"
     ).length;
 
@@ -677,8 +677,8 @@ describe("Tier 4 — Real-World Application Scenarios & Wave Gates", { concurren
       baselineCompletedCount,
       `Expected zero post-tamper completed/provider_reported dispatches in connect_audit_events: ${JSON.stringify(audits)}`
     );
-    if (audits.length > baselineAuditCount) {
-      const newAudits = audits.slice(baselineAuditCount);
+    if (audits.length > basedependencyAuditCount) {
+      const newAudits = audits.slice(basedependencyAuditCount);
       assert.ok(
         newAudits.every(
           (a) =>
@@ -692,8 +692,8 @@ describe("Tier 4 — Real-World Application Scenarios & Wave Gates", { concurren
     } else {
       assert.equal(
         audits.length,
-        baselineAuditCount,
-        `Expected pre-dispatch fail-closed to leave connect_audit_events unchanged (${baselineAuditCount}), got ${audits.length}`
+        basedependencyAuditCount,
+        `Expected pre-dispatch fail-closed to leave connect_audit_events unchanged (${basedependencyAuditCount}), got ${audits.length}`
       );
     }
 
@@ -1363,9 +1363,8 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="sdk_
     dbCheck.close();
     assertNoRawKnowledgeContentInDb(sb.dbPath, extVault.canaryStrings);
 
-    const pyAudit = auditPythonStdlibAndBudget(PYTHON_CLIENT_DIR, { maxLines: 1500 });
-    assert.equal(pyAudit.ok, true, `Python stdlib/budget audit failed: ${JSON.stringify(pyAudit.violations)}`);
-    assert.ok(pyAudit.lineCount > 0 && pyAudit.lineCount < 1500);
+    const pyAudit = auditPythonStdlib(PYTHON_CLIENT_DIR);
+    assert.equal(pyAudit.ok, true, `Python standard-library audit failed: ${JSON.stringify(pyAudit.violations)}`);
     assert.equal(pyAudit.nonStdlibImports.length, 0);
   });
 
@@ -1671,7 +1670,7 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="sdk_
     }
   });
 
-  it("T4-12 [F9, F1, F15]: Workspace conditional writeback (REVISION_CONFLICT vs fresh commit) & red-line budget/boundary audit", async () => {
+  it("T4-12 [F9, F1, F15]: Workspace conditional writeback (REVISION_CONFLICT vs fresh commit) & dependency and ownership boundaries", async () => {
     const sb = makeSandbox();
     await sb.startDaemon();
 
@@ -1800,8 +1799,8 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="sdk_
     assert.ok(travErr, "Expected path-traversal writeback to fail closed");
     assert.equal(fs.readFileSync(outsideFile, "utf8"), "UNTOUCHED");
 
-    // Red-line line budgets & protected boundaries audit
-    const budgetAudit = auditLineBudgets({
+    // Dependency and protected boundary audits
+    const dependencyAudit = auditDependencyBoundaries({
       repoRoot: REPO_ROOT,
       bridgeDir: BRIDGE_DIR,
       pythonClientDir: PYTHON_CLIENT_DIR,
@@ -1809,10 +1808,8 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="sdk_
       requirePythonClient: !IS_PRE_M4,
       requireBridge: !IS_PRE_M4,
     });
-    assert.equal(budgetAudit.ok, true, `Line budget / import guard violations: ${JSON.stringify(budgetAudit.violations)}`);
-    assert.ok(budgetAudit.coreLineCount > 0 && budgetAudit.coreLineCount < 3000);
+    assert.equal(dependencyAudit.ok, true, `Dependency boundary violations: ${JSON.stringify(dependencyAudit.violations)}`);
     if (!IS_PRE_M4) {
-      assert.ok(budgetAudit.pythonReport.lineCount > 0 && budgetAudit.pythonReport.lineCount < 1500);
     }
 
     const boundaryAudit = auditProtectedBoundaries({

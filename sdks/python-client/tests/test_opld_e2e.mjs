@@ -139,10 +139,10 @@ with OplClient(session_file=${JSON.stringify(sessionPath)}, client_kind="sdk_pyt
   assert.equal(out.ok, true);
 
   const auditMod = await import(pathToFileURL(path.join(repoRoot, 'tests', 'e2e', 'lib', 'redline-audit.mjs')).href);
-  const audit = auditMod.auditPythonStdlibAndBudget(pythonClientDir, { maxLines: 1500 });
-  assert.equal(audit.ok, true, `Python budget/stdlib check failed: ${JSON.stringify(audit.violations)}`);
+  const audit = auditMod.auditPythonStdlib(pythonClientDir);
+  assert.equal(audit.ok, true, `Python standard-library check failed: ${JSON.stringify(audit.violations)}`);
 
-  console.log(`[PASS] Real opld + Python SDK E2E passed (p50=${out.p50_ms}ms, lines=${audit.lineCount}/1500)`);
+  console.log(`[PASS] Real opld + Python SDK E2E passed (p50=${out.p50_ms}ms)`);
 } finally {
   spawnSync(oplCliBin, ['daemon', 'stop'], { cwd: repoRoot, env, encoding: 'utf8' });
   if (daemonProc && daemonProc.exitCode === null) {

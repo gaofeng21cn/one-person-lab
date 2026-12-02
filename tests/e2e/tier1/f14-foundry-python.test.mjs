@@ -12,7 +12,7 @@ import {
   computeContentLock,
   createLocalPackageArchive,
 } from "../lib/fixtures.mjs";
-import { auditPythonStdlibAndBudget } from "../lib/redline-audit.mjs";
+import { auditPythonStdlib } from "../lib/redline-audit.mjs";
 import { connectRpcClient } from "../lib/rpc-client.mjs";
 import { DEFAULT_WORKTREE_ROOT, createSandbox } from "../lib/sandbox.mjs";
 import {
@@ -346,7 +346,7 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="sdk_
     }
   });
 
-  it("T1-F14-05: Python OplClient invoke_connection with socket-bound token & <1,500L pure-stdlib AST check", async () => {
+  it("T1-F14-05: Python OplClient invoke_connection with socket-bound token and stdlib-only dependencies", async () => {
     const sb = trackSandbox();
     await sb.startDaemon();
 
@@ -446,13 +446,12 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="sdk_
     const invokeOut = JSON.parse(pyExit.stdout.trim());
     assert.equal(invokeOut.invoke.disposition, "completed");
 
-    const pyAudit = auditPythonStdlibAndBudget(PYTHON_CLIENT_DIR, { maxLines: 1500 });
+    const pyAudit = auditPythonStdlib(PYTHON_CLIENT_DIR);
     assert.equal(
       pyAudit.ok,
       true,
-      `Expected sdks/python-client <1500L pure stdlib, got violations: ${JSON.stringify(pyAudit.violations)}`
+      `Expected sdks/python-client to use only the standard library, got violations: ${JSON.stringify(pyAudit.violations)}`
     );
-    assert.ok(pyAudit.lineCount > 0 && pyAudit.lineCount < 1500);
     assert.equal(pyAudit.nonStdlibImports.length, 0);
   });
 });

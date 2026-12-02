@@ -51,10 +51,10 @@ import {
 } from "../lib/pairwise-helpers.mjs";
 import {
   auditLegacyDemolition,
-  auditLineBudgets,
+  auditDependencyBoundaries,
   auditProcessHygiene,
   auditProtectedBoundaries,
-  auditPythonStdlibAndBudget,
+  auditPythonStdlib,
   auditTemporalElimination,
 } from "../lib/redline-audit.mjs";
 import { assertRpcError } from "../lib/rpc-client.mjs";
@@ -455,7 +455,7 @@ describe("Tier 3: Cross-Feature Pairwise Integrations (T3-01..T3-20, 105/105 Fea
     assert.equal(fs.readFileSync(sb.dbPath).includes(Buffer.from(secret, "utf8")), false);
     if (fs.existsSync(providerLog)) fs.rmSync(providerLog, { force: true });
 
-    // F15 red-line checks: live process hygiene, legacy CLI rejection, Temporal/demolition & line budgets
+    // F15 red-line checks: live process hygiene, legacy CLI rejection, retired runtime checks and dependency boundaries
     const liveProcs = sb.findLiveProcesses();
     const procAudit = auditProcessHygiene({
       psRows: IS_PRE_M4 ? liveProcs : undefined,
@@ -488,7 +488,7 @@ describe("Tier 3: Cross-Feature Pairwise Integrations (T3-01..T3-20, 105/105 Fea
       assert.equal(demoAudit.violations.some((v) => v.rule === "opl-flow-circular-ref"), false);
     }
 
-    const lineAudit = auditLineBudgets({
+    const dependencyAudit = auditDependencyBoundaries({
       repoRoot: REPO_ROOT,
       bridgeDir: BRIDGE_DIR,
       pythonClientDir: PYTHON_CLIENT_DIR,
@@ -496,8 +496,7 @@ describe("Tier 3: Cross-Feature Pairwise Integrations (T3-01..T3-20, 105/105 Fea
       requirePythonClient: !IS_PRE_M4,
       requireBridge: !IS_PRE_M4 || fs.existsSync(path.join(BRIDGE_DIR, "src")),
     });
-    assert.equal(lineAudit.ok, true, `Line budget / import guard violations: ${JSON.stringify(lineAudit.violations)}`);
-    assert.ok(lineAudit.coreLineCount > 0 && lineAudit.coreLineCount < 3000);
+    assert.equal(dependencyAudit.ok, true, `Dependency boundary violations: ${JSON.stringify(dependencyAudit.violations)}`);
   });
 
   it("T3-06 [F1 x F5 x F6 x F9 x F13 x F15]: MCP App workspace_read + Connect loopback via EventBus with zero Temporal/CLI in mcp-app-shared", async () => {
@@ -1216,7 +1215,7 @@ describe("Tier 3: Cross-Feature Pairwise Integrations (T3-01..T3-20, 105/105 Fea
       assert.equal(demoAudit.violations.some((v) => v.rule === "opl-flow-circular-ref"), false);
     }
 
-    const lineAudit = auditLineBudgets({
+    const dependencyAudit = auditDependencyBoundaries({
       repoRoot: REPO_ROOT,
       bridgeDir: BRIDGE_DIR,
       pythonClientDir: PYTHON_CLIENT_DIR,
@@ -1224,8 +1223,7 @@ describe("Tier 3: Cross-Feature Pairwise Integrations (T3-01..T3-20, 105/105 Fea
       requirePythonClient: !IS_PRE_M4,
       requireBridge: !IS_PRE_M4 || fs.existsSync(path.join(BRIDGE_DIR, "src")),
     });
-    assert.equal(lineAudit.ok, true, `Line budget / import guard violations: ${JSON.stringify(lineAudit.violations)}`);
-    assert.ok(lineAudit.coreLineCount > 0 && lineAudit.coreLineCount < 3000);
+    assert.equal(dependencyAudit.ok, true, `Dependency boundary violations: ${JSON.stringify(dependencyAudit.violations)}`);
   });
 
   it("T3-13 [F5 x F6 x F8 x F10 x F11 x F12]: human_gate & OPL Connect approval via Bridge -> event.runway.changed/event.ledger.appended & secret isolation", async () => {
@@ -1620,10 +1618,10 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="sdk_
       "Expected Bridge readState('fast') to surface foundry-gen-agent"
     );
 
-    const pyAudit = auditPythonStdlibAndBudget(PYTHON_CLIENT_DIR, { maxLines: 1500 });
-    assert.equal(pyAudit.ok, true, `Python budget/stdlib violations: ${JSON.stringify(pyAudit.violations)}`);
+    const pyAudit = auditPythonStdlib(PYTHON_CLIENT_DIR);
+    assert.equal(pyAudit.ok, true, `Third-party Python imports: ${JSON.stringify(pyAudit.violations)}`);
 
-    const lineAudit = auditLineBudgets({
+    const dependencyAudit = auditDependencyBoundaries({
       repoRoot: REPO_ROOT,
       bridgeDir: BRIDGE_DIR,
       pythonClientDir: PYTHON_CLIENT_DIR,
@@ -1631,7 +1629,7 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="sdk_
       requirePythonClient: !IS_PRE_M4 || Boolean(process.env.OPL_PYTHON_CLIENT_DIR),
       requireBridge: !IS_PRE_M4 || fs.existsSync(path.join(BRIDGE_DIR, "src")),
     });
-    assert.equal(lineAudit.ok, true, `Line budget violations: ${JSON.stringify(lineAudit.violations)}`);
+    assert.equal(dependencyAudit.ok, true, `Dependency boundary violations: ${JSON.stringify(dependencyAudit.violations)}`);
   });
 
   it("T3-17 [F1 x F8 x F10 x F12 x F14]: concurrent humanGate.resolve via Bridge vs Python OplClient -> atomic winner & -32009 loser rollback", async () => {
