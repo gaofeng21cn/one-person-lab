@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { newId, nowIso } from '@opl/core';
 
-import { assertRefsOnlyPayload, assertSafeRefPath } from './refs-only.ts';
+import { MAX_LEDGER_REF_LENGTH, assertRefsOnlyPayload, assertSafeRefPath } from './refs-only.ts';
 import {
   LEDGER_ENTRY_KINDS,
   LedgerError,
@@ -13,7 +13,7 @@ import {
 } from './types.ts';
 
 const nonEmptyShortString = z.string().trim().min(1).max(128);
-const refString = z.string().trim().min(1).max(1_024);
+const refString = z.string().trim().min(1).max(MAX_LEDGER_REF_LENGTH);
 const optionalShortText = z.string().trim().min(1).max(2_048).optional();
 const sha256Pattern = /^(?:sha256:)?[a-fA-F0-9]{6,128}$/;
 
@@ -29,6 +29,16 @@ export const artifactRefPayloadSchema = z
         });
       }
     }),
+    attempt_artifact_ref: refString.superRefine((value, ctx) => {
+      try {
+        assertSafeRefPath(value, '$.attempt_artifact_ref');
+      } catch (err) {
+        ctx.addIssue({
+          code: 'custom',
+          message: err instanceof Error ? err.message : 'Invalid attempt artifact path',
+        });
+      }
+    }).optional(),
     sha256: z.string().trim().regex(sha256Pattern, 'Invalid sha256 hex digest').optional(),
     artifact_id: nonEmptyShortString.optional(),
     media_type: nonEmptyShortString.optional(),

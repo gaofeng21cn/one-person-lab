@@ -4,17 +4,20 @@ import path from 'node:path';
 import type { ConsumerBindTokenAuthority } from '@opl/connect';
 import { isProcessAlive, newId, nowIso, type ClientContext, type SqliteDb } from '@opl/core';
 import {
+  MAX_LEDGER_REF_LENGTH,
   queryArtifacts,
   queryDebts,
   queryReceipts,
   queryTimeline,
   type AppendLedgerEntryInput,
+  type ArtifactRefPayload,
   type LedgerEntry,
   type QualityDebtRecord,
 } from '@opl/ledger';
 import { resolveSafePackagePath, type PackStore } from '@opl/pack';
 import {
   resolveConfinedReadPath,
+  resolveConfinedWritePath,
   sha256Prefixed,
   type WorkspaceService,
 } from '@opl/workspace';
@@ -62,6 +65,10 @@ import { LeaseManager } from './lease-manager.ts';
 const MAX_LEDGER_SUMMARY_LENGTH = 1_800;
 const MAX_LEDGER_CODE_LENGTH = 128;
 
+function attemptArtifactSegment(id: string): string {
+  return /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : `~${sha256Prefixed(id).slice('sha256:'.length)}`;
+}
+
 function sanitizeLedgerSummary(raw: string | undefined, fallback: string, maxLen = MAX_LEDGER_SUMMARY_LENGTH): string {
   const redacted = (raw ?? '')
     .replace(/data:[^;\s]+(?:;[^;\s]+)*;base64,[A-Za-z0-9+/=]*/gi, '[REDACTED_DATA_URI]')
@@ -93,6 +100,7 @@ export interface RunwayRuntimeOptions {
   readonly expirySweepIntervalMs?: number;
   readonly gracefulInterruptMs?: number;
   readonly preSnapshotDir?: string;
+  readonly attemptArtifactDir?: string;
   readonly onRunwayChanged?: (event: RunwayChangedEvent) => void;
   readonly now?: () => Date;
 }
@@ -149,6 +157,7 @@ export class RunwayRuntime {
   readonly #daemonSessionId: string;
   readonly #leaseManager: LeaseManager;
   readonly #preSnapshotDir: string;
+  readonly #attemptArtifactDir?: string;
   readonly #onRunwayChanged?: (event: RunwayChangedEvent) => void;
   readonly #now: () => Date;
   readonly #reattachPromises = new Set<Promise<void>>();
@@ -164,6 +173,7 @@ export class RunwayRuntime {
     this.#daemonSessionId = options.daemonSessionId ?? newId('runway_sess');
     this.#preSnapshotDir =
       options.preSnapshotDir ?? path.join(os.tmpdir(), 'opl-runway-pre-snapshots');
+    this.#attemptArtifactDir = options.attemptArtifactDir;
     this.#onRunwayChanged = options.onRunwayChanged;
     this.#now = options.now ?? (() => new Date());
     this.#leaseManager =
@@ -473,7 +483,7 @@ export class RunwayRuntime {
       }
       for (const entry of entries) {
         if (result.size >= maxFiles) break;
-        if (entry.isSymbolicLink()) continue;
+        if (entry.name === '.DS_Store' || entry.isSymbolicLink()) continue;
         const rel = current.rel ? `${current.rel}/${entry.name}` : entry.name;
         const abs = path.join(current.dir, entry.name);
         if (entry.isDirectory()) {
@@ -506,6 +516,7 @@ export class RunwayRuntime {
     for (const item of rawArtifacts) {
       try {
         const resolved = resolveConfinedReadPath(workspaceRoot, item.path);
+        if (!fs.statSync(resolved.resolvedPath).isFile()) continue;
         const bytes = fs.readFileSync(resolved.resolvedPath);
         const sha = sha256Prefixed(bytes);
         if (seen.has(resolved.normalizedRelPath)) continue;
@@ -516,6 +527,56 @@ export class RunwayRuntime {
       }
     }
     return verified;
+  }
+
+  #persistAttemptArtifacts(
+    taskId: string,
+    attemptId: string,
+    workspaceRoot: string,
+    artifacts: ExecutionOutcome['artifact_refs'],
+  ): readonly ArtifactRefPayload[] {
+    const rootDir = this.#attemptArtifactDir;
+    if (!rootDir || artifacts.length === 0) return artifacts;
+
+    const attemptDir = `attempts/${attemptArtifactSegment(taskId)}/${attemptArtifactSegment(attemptId)}`;
+    return artifacts.map((artifact) => {
+      const mirroredRef = `${attemptDir}/files/${artifact.path}`;
+      const storedRef = mirroredRef.length <= MAX_LEDGER_REF_LENGTH && mirroredRef.trimEnd() === mirroredRef
+        ? mirroredRef
+        : `${attemptDir}/hashed/${sha256Prefixed(artifact.path).slice('sha256:'.length)}`;
+      let tempPath: string | undefined;
+      try {
+        const source = resolveConfinedReadPath(workspaceRoot, artifact.path);
+        const bytes = fs.readFileSync(source.resolvedPath);
+        if (sha256Prefixed(bytes) !== artifact.sha256) {
+          throw new Error('Workspace file changed during artifact capture.');
+        }
+
+        fs.mkdirSync(rootDir, { recursive: true, mode: 0o700 });
+        const firstPass = resolveConfinedWritePath(rootDir, storedRef);
+        fs.mkdirSync(path.dirname(firstPass.resolvedPath), { recursive: true, mode: 0o700 });
+        const { resolvedPath } = resolveConfinedWritePath(rootDir, storedRef);
+        tempPath = path.join(path.dirname(resolvedPath), newId('.snapshot'));
+        fs.writeFileSync(tempPath, bytes, { flag: 'wx', mode: 0o600 });
+        fs.renameSync(tempPath, resolvedPath);
+      } catch (error) {
+        if (tempPath) {
+          try {
+            fs.rmSync(tempPath, { force: true });
+          } catch {
+            // Preserve the snapshot failure if removing the temporary file also fails.
+          }
+        }
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new RunwayError(
+          'ARTIFACT_SNAPSHOT_FAILED',
+          `Could not preserve artifact '${artifact.path}' for Attempt '${attemptId}': ${reason}`,
+          { task_id: taskId, attempt_id: attemptId, path: artifact.path },
+          { cause: error },
+        );
+      }
+      return { ...artifact, attempt_artifact_ref: storedRef };
+    });
   }
 
   #computeNextTaskStatusAfterStage(
@@ -786,15 +847,38 @@ export class RunwayRuntime {
       ...diffArtifacts,
     ]);
 
+    let artifactPayloads: readonly ArtifactRefPayload[] = verifiedArtifacts;
+    let snapshotError: { code: string; message: string } | undefined;
+    if (outcome.status === 'succeeded' || outcome.status === 'human_gate') {
+      try {
+        artifactPayloads = this.#persistAttemptArtifacts(
+          taskBundle.task_id, attempt.attempt_id, packet.workspace_root, verifiedArtifacts,
+        );
+      } catch (error) {
+        if (!(error instanceof RunwayError) || error.code !== 'ARTIFACT_SNAPSHOT_FAILED') throw error;
+        snapshotError = {
+          code: error.code,
+          message: sanitizeLedgerSummary(error.message, 'Could not preserve Attempt artifacts.'),
+        };
+        outcome = {
+          ...outcome,
+          status: 'failed',
+          human_gate: undefined,
+          error: { ...snapshotError, retryable: true },
+        };
+        artifactPayloads = [];
+      }
+    }
+
     const ledgerInputs: AppendLedgerEntryInput[] = [];
-    for (const art of verifiedArtifacts) {
+    for (const payload of artifactPayloads) {
       ledgerInputs.push({
         task_id: taskBundle.task_id,
         stage_run_id: latestStage.stage_run_id,
         attempt_id: attempt.attempt_id,
         entry_kind: 'artifact_ref',
         owner_id: ownerId,
-        payload: { path: art.path, sha256: art.sha256 },
+        payload,
         created_at: ts,
       });
     }
@@ -918,7 +1002,7 @@ export class RunwayRuntime {
         attempt_id: attempt.attempt_id,
         status: attemptStatus,
         usage_json: usageJson,
-        error_json: outcome.error ? JSON.stringify(outcome.error) : null,
+        error_json: outcome.error ? JSON.stringify(snapshotError ?? outcome.error) : null,
       },
       ledger_entries: ledgerInputs,
     });
@@ -928,7 +1012,7 @@ export class RunwayRuntime {
       attempt_id: attempt.attempt_id,
       stage_run: committed.stage_run,
       task: committed.task,
-      outcome: { ...outcome, artifact_refs: verifiedArtifacts },
+      outcome: { ...outcome, artifact_refs: snapshotError ? [] : verifiedArtifacts },
       ledger_entries: committed.ledger_entries,
     };
   }
@@ -1274,7 +1358,7 @@ export class RunwayRuntime {
         continue;
       }
       for (const entry of entries) {
-        if (entry.isSymbolicLink()) continue;
+        if (entry.name === '.DS_Store' || entry.isSymbolicLink()) continue;
         const rel = current.rel ? `${current.rel}/${entry.name}` : entry.name;
         const abs = path.join(current.dir, entry.name);
         if (entry.isDirectory()) {
@@ -1340,20 +1424,42 @@ export class RunwayRuntime {
     const ts = nowIso();
     const ownerId = ctx.agent_id ?? 'opl.runway';
 
+    let artifactPayloads: readonly ArtifactRefPayload[] = [];
     if (recState === 'completed') {
+      if (this.#attemptArtifactDir && this.#store.getAttempt(ctx.attempt_id).status !== 'running') {
+        this.#removePreSnapshot(ctx.attempt_id);
+        return 'skipped_preserved';
+      }
       const diffArtifacts = this.#harvestWorkspaceDiffForReconcile(ctx);
       const verifiedArtifacts = this.#normalizeObservedArtifacts(ctx.workspace_root, [
         ...(recOutcome?.artifact_refs ?? []),
         ...extraArtifacts,
         ...diffArtifacts,
       ]);
-      const ledgerInputs: AppendLedgerEntryInput[] = verifiedArtifacts.map((art) => ({
+      try {
+        artifactPayloads = this.#persistAttemptArtifacts(
+          ctx.task_id, ctx.attempt_id, ctx.workspace_root, verifiedArtifacts,
+        );
+      } catch (error) {
+        if (!(error instanceof RunwayError) || error.code !== 'ARTIFACT_SNAPSHOT_FAILED') throw error;
+        recState = 'failed';
+        recOutcome = {
+          ...recOutcome,
+          status: 'failed',
+          artifact_refs: [],
+          error: { code: error.code, message: error.message, retryable: true },
+        };
+      }
+    }
+
+    if (recState === 'completed') {
+      const ledgerInputs: AppendLedgerEntryInput[] = artifactPayloads.map((payload) => ({
         task_id: ctx.task_id,
         stage_run_id: ctx.stage_run_id,
         attempt_id: ctx.attempt_id,
         entry_kind: 'artifact_ref',
         owner_id: ownerId,
-        payload: { path: art.path, sha256: art.sha256 },
+        payload,
         created_at: ts,
       }));
       ledgerInputs.push({

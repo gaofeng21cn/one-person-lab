@@ -1101,13 +1101,19 @@ describe("Tier 4 — Real-World Application Scenarios & Wave Gates", { concurren
     db.close();
     assertNoRawKnowledgeContentInDb(sb.dbPath, extVault.canaryStrings);
 
-    // 1-byte tamper in figures/fig1.svg -> opl ledger verify exits 1
     fs.appendFileSync(path.join(sb.workspaceDir, "figures/fig1.svg"), " ", "utf8");
+    await runCliJson(["ledger", "verify", taskId], { sandbox: sb });
+
+    const { artifacts } = await appRpc.call("ledger.artifacts", { task_id: taskId });
+    const storedFigure = artifacts.find(({ payload }) => payload.path === "figures/fig1.svg");
+    assert.ok(storedFigure?.payload.attempt_artifact_ref);
+    fs.appendFileSync(path.join(sb.stateDir, "runway", "attempt-artifacts", storedFigure.payload.attempt_artifact_ref), " ", "utf8");
     const verifyTampered = await runCliExpectCode(["ledger", "verify", taskId, "--json"], 1, { sandbox: sb });
     assert.equal(verifyTampered.json?.ok, false);
     assert.ok(
-      verifyTampered.json?.artifact_hash_mismatches?.some((m) => m.reason === "hash_mismatch"),
-      `Expected hash_mismatch after 1-byte artifact tamper, got: ${JSON.stringify(verifyTampered.json)}`
+      verifyTampered.json?.artifact_hash_mismatches?.some((m) =>
+        m.entry_id === storedFigure.entry_id && m.basis === "attempt_artifact" && m.reason === "missing"),
+      `Expected an unavailable Attempt copy after artifact tamper, got: ${JSON.stringify(verifyTampered.json)}`
     );
   });
 
