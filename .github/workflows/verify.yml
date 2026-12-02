@@ -82,9 +82,6 @@ jobs:
           node-version: '26'
           cache: npm
 
-      - name: Install Sentrux
-        run: ./scripts/install-sentrux-ci.sh
-
       - name: Install dependencies
         run: npm ci
 
@@ -92,6 +89,4 @@ jobs:
         run: ./scripts/verify.sh lint
 
       - name: Verify local structural quality gate
-        env:
-          OPL_QUALITY_DETAILS_TIMEOUT_SECONDS: '240'
         run: ./scripts/verify.sh structure

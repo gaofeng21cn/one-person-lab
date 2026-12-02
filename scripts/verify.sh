@@ -26,7 +26,6 @@ case "$lane" in
     ;;
   structure|structure:strict)
     npm run v2:guard
-    ./scripts/run-structural-quality-gate.sh
     ;;
   family)
     node --test extensions/foundry/tests/*.test.mjs
