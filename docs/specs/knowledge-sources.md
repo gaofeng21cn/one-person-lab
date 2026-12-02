@@ -96,7 +96,7 @@ App／Studio 的“设置 → 资料与连接 → 资料库”读取 `app_state.
 
 使用 `opl workspace init <path> [--name <name>] [--domain <id>]` 登记工作区。域包通过域描述符中 `standard_agent_interface`（`opl_standard_agent_interface.v1`）的 `inventory_projection` 声明工作区内的业务清单，将清单记录映射为 `work_item_id` 和可选的 `work_item_root`。Framework 读取并投影清单，业务身份和记录由领域 owner 维护。
 
-项目 root 与知识来源 root 是两件事：项目在工作区内获得稳定执行身份，个人库原文仍可位于工作区外并通过来源绑定使用。知识需求的 `workspace` 来源模式包含 root 等于工作区或位于其内部的来源；外部个人库使用 `external`，产品包内正文使用 `product`。来源模式不替代 scope 或访问授权。
+业务工作项 root 与知识来源 root 是两件事：领域 inventory projection 可把工作项定位到工作区内的 `work_item_root`，个人库原文仍可位于工作区外并通过来源绑定使用。知识需求的 `workspace` 来源模式包含 root 等于工作区或位于其内部的来源；外部个人库使用 `external`，产品包内正文使用 `product`。来源模式不替代 scope 或访问授权。
 
 Framework v2 统一由 [`packages/workspace/src/`](../../packages/workspace/src/service.ts) 与 `opl workspace` / `opld` 本地 RPC 承载工作区初始化、来源查询、冻结快照与审阅写回（原 v1 `knowledge *` / `workspace adopt` 子命令已收敛）：
 
