@@ -3,12 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PackError, readAgentStageManifest, resolveSafePackagePath, type AgentStageDescriptor } from '@opl/pack';
 
-// Antigravity passes prompts as one argv entry. Reserve space for the other
-// arguments and platform quoting within Linux and Windows process limits.
-const ANTIGRAVITY_MAX_PROMPT_BYTES = process.platform === 'win32' ? 12 * 1024 : 96 * 1024;
-const MAX_STAGE_BODY_BYTES = 256 * 1024;
-const MAX_STAGE_BUNDLE_BYTES = 1024 * 1024;
-
 export type StageContextPurpose = 'stage_prompt' | 'stage_policy';
 export type StageContextIntegrity = 'digest_verified' | 'unbound';
 
@@ -40,11 +34,7 @@ export type StageContextFailureCode =
   | 'stage_context_ref_missing'
   | 'stage_context_ref_not_regular_file'
   | 'stage_context_ref_unreadable'
-  | 'stage_context_ref_empty'
   | 'stage_context_ref_not_utf8'
-  | 'stage_context_ref_too_large'
-  | 'stage_context_bundle_too_large'
-  | 'stage_context_prompt_too_large'
   | 'stage_context_prompt_not_supported'
   | 'stage_context_digest_mismatch';
 
@@ -106,18 +96,11 @@ function readStageBody(
     if (!stats.isFile()) {
       fail('stage_context_ref_not_regular_file', 'Declared Stage content ref is not a regular file.', { ref });
     }
-    if (stats.size > MAX_STAGE_BODY_BYTES) {
-      fail('stage_context_ref_too_large', 'Declared Stage body exceeds the reader limit.', { ref });
-    }
     bytes = fs.readFileSync(resolvedPath);
   } catch (error) {
     if (error instanceof StageContextError) throw error;
     fail('stage_context_ref_unreadable', 'Declared Stage content ref could not be read.', { ref });
   }
-  if (bytes.length > MAX_STAGE_BODY_BYTES) {
-    fail('stage_context_ref_too_large', 'Declared Stage body exceeds the reader limit.', { ref });
-  }
-  if (bytes.length === 0) fail('stage_context_ref_empty', 'Declared Stage content ref is empty.', { ref });
   const content = bytes.toString('utf8');
   if (!Buffer.from(content, 'utf8').equals(bytes)) {
     fail('stage_context_ref_not_utf8', 'Declared Stage content ref is not valid UTF-8.', { ref });
@@ -171,17 +154,7 @@ export function resolveStageContext(input: {
   }
   const refs = declaredRefs(stage);
   if (!refs.length) return null;
-  let bundleBytes = 0;
-  const entries = refs.map(({ purpose, ref }) => {
-    const body = readStageBody(packageRoot, ref, purpose, input.allowSymlinks);
-    bundleBytes += body.size_bytes;
-    if (bundleBytes > MAX_STAGE_BUNDLE_BYTES) {
-      fail('stage_context_bundle_too_large', 'Declared Stage bodies exceed the combined reader limit.', {
-        stage_id: input.stageId, bytes: bundleBytes, max_bytes: MAX_STAGE_BUNDLE_BYTES,
-      });
-    }
-    return body;
-  });
+  const entries = refs.map(({ purpose, ref }) => readStageBody(packageRoot, ref, purpose, input.allowSymlinks));
   return {
     stage_id: input.stageId,
     source_manifest_ref: path.posix.normalize(input.stagesRef),
@@ -210,11 +183,5 @@ export function validateStagePromptTransport(executorId: string, prompt: string)
   if (executorId !== 'antigravity') return;
   if (prompt.includes('\0')) {
     fail('stage_context_prompt_not_supported', 'The Antigravity command line cannot carry a NUL character.');
-  }
-  const bytes = Buffer.byteLength(prompt, 'utf8');
-  if (bytes > ANTIGRAVITY_MAX_PROMPT_BYTES) {
-    fail('stage_context_prompt_too_large', 'Stage prompt exceeds the Antigravity command-line limit.', {
-      bytes, max_bytes: ANTIGRAVITY_MAX_PROMPT_BYTES,
-    });
   }
 }
