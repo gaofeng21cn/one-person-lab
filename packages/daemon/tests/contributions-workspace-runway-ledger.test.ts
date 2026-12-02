@@ -192,7 +192,45 @@ describe('contributions, workspace.read capability gate, workspace/runway/ledger
     }
   });
 
-  it('handles workspace writeback revision conflicts, atomic runway humanGate REVISION_CONFLICT, and ledger verify', async () => {
+
+  it('paginates artifact and receipt RPCs and rejects invalid bounds', async () => {
+    const sb = trackSandbox();
+    await sb.startInProcess();
+    const rpc = await connectTestRpc(sb.sessionPath, 'opl_app', '2.0');
+    try {
+      const ws = await rpc.call('workspace.init', { root_path: sb.workspaceDir }) as { workspace_id: string };
+      const { task_id } = await rpc.call('runway.task.create', {
+        workspace_id: ws.workspace_id,
+        title: 'Paginated Ledger',
+        goal_prompt: 'Read pages of artifacts and receipts',
+      }) as { task_id: string };
+      const sha256 = 'sha256:' + 'a'.repeat(64);
+      for (const [method, entryKind] of [['artifacts', 'artifact_ref'], ['receipts', 'owner_receipt']] as const) {
+        const entries = [];
+        for (let sequence = 0; sequence < 3; sequence += 1) {
+          entries.push(await rpc.call('ledger.append', {
+            task_id,
+            entry_kind: entryKind,
+            owner_id: 'mas',
+            payload: entryKind === 'artifact_ref' ? { path: 'out/' + sequence, sha256 } : { status: 'completed', seq: sequence },
+          }));
+        }
+        assert.deepEqual(await rpc.call('ledger.' + method, { task_id, limit: 1, offset: 1 }), {
+          task_id, [method]: [entries[1]], entries: [entries[1]],
+        });
+        for (const bounds of [{ limit: 0 }, { offset: -1 }]) {
+          await assert.rejects(
+            () => rpc.call('ledger.' + method, { task_id, ...bounds }),
+            { code: -32602, message: /INVALID_LEDGER_INPUT/ },
+          );
+        }
+      }
+    } finally {
+      await rpc.close();
+    }
+  });
+
+  it('handles workspace writeback revision conflicts, atomic runway humanGate REVISION_CONFLICT, and ledger verify', async (t) => {
     const sb = trackSandbox();
     const srv = await sb.startInProcess();
     const rpc = await connectTestRpc(sb.sessionPath, 'opl_app', '2.0');
@@ -315,31 +353,35 @@ describe('contributions, workspace.read capability gate, workspace/runway/ledger
     assert.equal(zeroAttTask.stage_runs[0]?.status, 'queued');
     assert.equal(zeroAttTask.stage_runs[0]?.revision, gated.stage_run.revision + 1);
 
-    // 2) attempts.length > 0: resolving human gate automatically resumes & executes stage
-    const taskWithAttempt = (await rpc.call('runway.task.create', {
-      workspace_id: ws.workspace_id,
-      agent_id: 'mas',
-      title: 'Auto-resume Gate Task',
-      goal_prompt: 'Auto-resume when attempts > 0',
-      stages: [{ stage_id: 's1', executor_id: 'codex', model_id: 'gpt-5-codex' }],
-    })) as { task_id: string; stage_runs: Array<{ stage_run_id: string; revision: number }> };
-    const srWithAtt = taskWithAttempt.stage_runs[0]!;
-    const attCreated = srv.runtime.runwayStore.createAttempt({
-      stage_run_id: srWithAtt.stage_run_id,
-      expected_stage_revision: srWithAtt.revision,
-      role: 'producer',
-      executor_id: 'codex',
-      lease_expires_at: new Date(Date.now() + 60_000).toISOString(),
-    });
-    const gatedWithAtt = srv.runtime.runwayStore.commitStageTransitionAtomic({
-      stage_run_id: srWithAtt.stage_run_id,
-      expected_revision: attCreated.stage_run.revision,
-      next_stage_status: 'human_gate',
-      human_gate_json: JSON.stringify({ question: 'Resume?' }),
-      task_status: 'awaiting_human',
-      attempt_update: { attempt_id: attCreated.attempt.attempt_id, status: 'interrupted' },
-      ledger_entries: [],
-    });
+    // 2) Resolving a gated Stage with a prior Attempt auto-starts by default.
+    const seedGate = async (title: string) => {
+      const taskWithAttempt = (await rpc.call('runway.task.create', {
+        workspace_id: ws.workspace_id,
+        agent_id: 'mas',
+        title,
+        goal_prompt: 'Auto-resume when attempts > 0',
+        stages: [{ stage_id: 's1', executor_id: 'codex', model_id: 'gpt-5-codex' }],
+      })) as { task_id: string; stage_runs: Array<{ stage_run_id: string; revision: number }> };
+      const srWithAtt = taskWithAttempt.stage_runs[0]!;
+      const attCreated = srv.runtime.runwayStore.createAttempt({
+        stage_run_id: srWithAtt.stage_run_id,
+        expected_stage_revision: srWithAtt.revision,
+        role: 'producer',
+        executor_id: 'codex',
+        lease_expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+      const gatedWithAtt = srv.runtime.runwayStore.commitStageTransitionAtomic({
+        stage_run_id: srWithAtt.stage_run_id,
+        expected_revision: attCreated.stage_run.revision,
+        next_stage_status: 'human_gate',
+        human_gate_json: JSON.stringify({ question: 'Resume?' }),
+        task_status: 'awaiting_human',
+        attempt_update: { attempt_id: attCreated.attempt.attempt_id, status: 'interrupted' },
+        ledger_entries: [],
+      });
+      return { taskWithAttempt, srWithAtt, gatedWithAtt };
+    };
+    const { taskWithAttempt, srWithAtt, gatedWithAtt } = await seedGate('Auto-resume Gate Task');
     await rpc.call('runway.humanGate.resolve', {
       stage_run_id: srWithAtt.stage_run_id,
       decision: 'approve',
@@ -358,6 +400,40 @@ describe('contributions, workspace.read capability gate, workspace/runway/ledger
       await new Promise((r) => setTimeout(r, 30));
     }
     assert.equal(completedAfterResolve, true, 'Stage with prior attempt must auto-resume after resolveHumanGate');
+
+    const deferred = await seedGate('Retry Gate With Manual Start');
+    const launch = t.mock.method(srv.runtime, 'launchNextStageInBackground');
+    await assert.rejects(() => rpc.call('runway.stage.decide', {
+      stage_run_id: deferred.srWithAtt.stage_run_id,
+      decision: 'retry_stage',
+      expected_revision: deferred.gatedWithAtt.stage_run.revision,
+      auto_start: 'false',
+    }), { code: -32602, message: /auto_start must be a boolean/ });
+    assert.equal(srv.runtime.runwayStore.getStageRun(deferred.srWithAtt.stage_run_id).status, 'human_gate');
+
+    const retry = await sb.spawnCli([
+      'runway', 'decide', deferred.srWithAtt.stage_run_id, '--decision', 'retry_stage',
+      '--expected-revision', String(deferred.gatedWithAtt.stage_run.revision), '--no-auto-start', '--json',
+    ]);
+    assert.equal(retry.code, 0, retry.stdout + retry.stderr);
+    const queued = srv.runtime.runwayStore.getTask(deferred.taskWithAttempt.task_id);
+    assert.equal(queued.stage_runs[0]?.status, 'queued');
+    assert.equal(queued.stage_runs[0]?.revision, deferred.gatedWithAtt.stage_run.revision + 1);
+    assert.equal(queued.attempts.length, 1);
+    assert.equal(launch.mock.callCount(), 0);
+
+    const automatic = await seedGate('Retry Gate With Automatic Start');
+    await rpc.call('runway.stage.decide', {
+      stage_run_id: automatic.srWithAtt.stage_run_id,
+      decision: 'retry_stage',
+      expected_revision: automatic.gatedWithAtt.stage_run.revision,
+    });
+    assert.equal(launch.mock.callCount(), 1);
+    await launch.mock.calls[0]!.result;
+    const completed = srv.runtime.runwayStore.getTask(automatic.taskWithAttempt.task_id);
+    assert.equal(completed.stage_runs[0]?.status, 'completed');
+    assert.equal(completed.attempts.length, 2);
+    launch.mock.restore();
 
     // 3) 2-stage (producer -> reviewer) task: resolving human_gate on stage 1 auto-advances and completes stage 2 with stage roleMap
     const multiAgentDir = writeMinimalV2Package(path.join(sb.root, 'multi-gate-agent'), {

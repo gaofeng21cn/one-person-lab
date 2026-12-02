@@ -311,3 +311,111 @@ test('standalone Runway preserves workspace refs without creating a temporary ar
   }]);
   assert.deepEqual(fs.readdirSync(tempRoot), []);
 });
+
+test('workspace snapshots traverse sorted breadth-first paths and retain outputs outside tool caches', async (t) => {
+  const env = createRunwayTestEnv({ attemptArtifactDir: 'attempt-artifacts', maxWorkspaceSnapshotFiles: 40 });
+  t.after(() => env.cleanup());
+  const paths = [
+    'z.txt', 'b/second.txt', 'a/nested/deep.txt', 'a/z.txt', 'a/first.txt',
+    'docs/readme.md', 'reports/checks.json', 'out/output.txt', 'artifacts/evidence.txt',
+    '.venv/generated.txt', 'a/__pycache__/generated.txt',
+  ];
+  const expected = [
+    'z.txt', 'a/first.txt', 'a/z.txt', 'artifacts/evidence.txt', 'b/second.txt',
+    'docs/readme.md', 'out/output.txt', 'reports/checks.json', 'a/nested/deep.txt',
+  ];
+  for (const rel of paths) writeArtifact(env.workspaceDir, 'old', rel);
+  registerExecutor(env, async ({ workspace_root, attempt_id }) => {
+    const baseline = JSON.parse(fs.readFileSync(path.join(env.tmpDir, 'pre-snapshots', attempt_id + '.json'), 'utf8'));
+    assert.deepEqual(Object.keys(baseline.files), expected);
+    assert.equal(baseline.truncated, false);
+    for (const rel of paths) writeArtifact(workspace_root, 'new', rel);
+    return { status: 'succeeded', artifact_refs: [] };
+  });
+  const task = createTask(env);
+  const result = await env.runtime.executeStage(task.stage_runs[0]!.stage_run_id);
+  assert.equal(result.outcome.status, 'succeeded');
+  assert.deepEqual(env.ledgerStore.artifacts({ task_id: task.task_id }).map((entry) => entry.payload.path), expected);
+});
+
+test('workspace snapshot overflow harvests new and modified files beyond the hash budget', async (t) => {
+  const env = createRunwayTestEnv({ attemptArtifactDir: 'attempt-artifacts', maxWorkspaceSnapshotFiles: 5 });
+  t.after(() => env.cleanup());
+  const old = new Date(Date.now() - 60_000);
+  for (let index = 0; index < 25; index += 1) {
+    const rel = 'out/file-' + String(index).padStart(2, '0') + '.txt';
+    writeArtifact(env.workspaceDir, 'untouched', rel);
+    fs.utimesSync(path.join(env.workspaceDir, rel), old, old);
+  }
+  const warnings = t.mock.method(process, 'emitWarning', () => {});
+  const modified = 'out/file-24.txt';
+  const created = 'reports/new.txt';
+  registerExecutor(env, async ({ workspace_root }) => {
+    writeArtifact(workspace_root, 'updated file', modified);
+    writeArtifact(workspace_root, 'new report', created);
+    return { status: 'succeeded', artifact_refs: [] };
+  });
+  const task = createTask(env);
+  const result = await env.runtime.executeStage(task.stage_runs[0]!.stage_run_id);
+  assert.equal(result.stage_run.status, 'completed');
+  const artifacts = env.ledgerStore.artifacts({ task_id: task.task_id });
+  assert.deepEqual(artifacts.map(({ payload }) => payload.path), [modified, created]);
+  assert.deepEqual(artifacts.map(({ payload, attempt_id }) => {
+    assert.equal(attempt_id, result.attempt_id);
+    assert.ok(payload.attempt_artifact_ref);
+    return fs.readFileSync(path.join(env.attemptArtifactDir!, payload.attempt_artifact_ref), 'utf8');
+  }), ['updated file', 'new report']);
+  assert.equal(warnings.mock.calls.length, 1);
+  assert.deepEqual(warnings.mock.calls[0]!.arguments[1], { code: 'workspace_snapshot_truncated' });
+});
+
+test('workspace snapshot detects a same-size overwrite with the same recent mtime and inode', async (t) => {
+  const env = createRunwayTestEnv({ attemptArtifactDir: 'attempt-artifacts' });
+  t.after(() => env.cleanup());
+  const file = path.join(env.workspaceDir, ARTIFACT_PATH);
+  writeArtifact(env.workspaceDir, 'old!');
+  const mtime = new Date(Math.floor(Date.now() / 1000) * 1000);
+  fs.utimesSync(file, mtime, mtime);
+  const before = fs.statSync(file, { bigint: true });
+  registerExecutor(env, async ({ workspace_root }) => {
+    writeArtifact(workspace_root, 'new!');
+    fs.utimesSync(file, mtime, mtime);
+    const after = fs.statSync(file, { bigint: true });
+    assert.deepEqual([after.size, after.mtimeNs, after.ino], [before.size, before.mtimeNs, before.ino]);
+    return { status: 'succeeded', artifact_refs: [] };
+  });
+  const task = createTask(env);
+  const result = await env.runtime.executeStage(task.stage_runs[0]!.stage_run_id);
+  assert.equal(result.stage_run.status, 'completed');
+  assert.deepEqual(env.ledgerStore.artifacts({ task_id: task.task_id }).map(({ payload }) => payload.sha256),
+    [sha256Prefixed('new!')]);
+});
+
+test('restart harvests all recent workspace files in breadth-first order when the baseline is missing', async (t) => {
+  const env = createRunwayTestEnv({ attemptArtifactDir: 'attempt-artifacts' });
+  t.after(() => env.cleanup());
+  const task = createTask(env);
+  const stage = task.stage_runs[0]!;
+  env.store.createAttempt({
+    stage_run_id: stage.stage_run_id,
+    expected_stage_revision: stage.revision,
+    executor_id: EXECUTOR,
+    role: 'producer',
+    lease_expires_at: new Date(0).toISOString(),
+  });
+  registerExecutor(env, async () => assert.fail('recovery should never replay execute'), async () => ({
+    state: 'completed', outcome: { status: 'succeeded', artifact_refs: [] },
+  }));
+  const expected = ['docs/summary.txt'];
+  for (let index = 0; index < 505; index += 1) {
+    expected.push('out/old-layout/file-' + String(index).padStart(3, '0') + '.txt');
+  }
+  for (const rel of [...expected].reverse()) writeArtifact(env.workspaceDir, 'generated', rel);
+  writeArtifact(env.workspaceDir, 'cache', 'a/.venv/generated.txt');
+
+  assert.equal((await env.runtime.reconcile()).harvested, 1);
+  assert.deepEqual(
+    env.ledgerStore.artifacts({ task_id: task.task_id, limit: 1000 }).map(({ payload }) => payload.path),
+    expected,
+  );
+});

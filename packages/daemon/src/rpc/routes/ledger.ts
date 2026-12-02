@@ -82,6 +82,8 @@ export function registerLedgerRoutes(handlers: Map<string, RpcHandler>, runtime:
     }
     const artifacts = runtime.ledgerStore.artifacts({
       task_id: taskId,
+      limit: pickNumber(params, 'limit'),
+      offset: pickNumber(params, 'offset'),
       ...(stageRunId ? { stage_run_id: stageRunId } : {}),
     });
     return { task_id: taskId, artifacts, entries: artifacts };
@@ -95,6 +97,8 @@ export function registerLedgerRoutes(handlers: Map<string, RpcHandler>, runtime:
     }
     const receipts = runtime.ledgerStore.receipts({
       task_id: taskId,
+      limit: pickNumber(params, 'limit'),
+      offset: pickNumber(params, 'offset'),
       ...(stageRunId ? { stage_run_id: stageRunId } : {}),
     });
     return { task_id: taskId, receipts, entries: receipts };

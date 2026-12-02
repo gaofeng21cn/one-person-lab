@@ -37,7 +37,7 @@
 
 来源注册保留一份权威记录；其他获授权工作区保存绑定引用。多设备路径可以不同，知识与来源身份保持一致，但路径映射不证明内容已同步。没有 Profile 的单工作区用户无需为了接入知识而新增个人中心目录。
 
-工作区的 registry 绑定须通过 `scope_ids` 明确选择可用的用户、主题与项目范围，来源 grant 可以进一步收窄。`source_id`、`scope.id` 和消费方 Agent/domain 是不同身份；财务主题不以某个 Agent 名称定义。项目身份从既有 `workspace_index.projects` 解析，不以目录 basename 推断，也不因注册了来源而默认开放其全部 scope。
+工作区的 registry 绑定须通过 `scope_ids` 明确选择可用的用户、主题与项目范围，来源 grant 可以进一步收窄。`source_id`、`scope.id` 和消费方 Agent/domain 是不同身份；财务主题不以某个 Agent 名称定义。项目身份由领域 owner 的业务清单声明，Framework 通过域描述符的 `inventory_projection` 投影工作项及其 `work_item_root`。知识访问仍以显式 scope 绑定和来源 grant 为准。
 
 来源的读取与写回分别授权。`domains` 限定读者；`write_domains` 在这些读者中显式指定可维护者，缺省不授予写回权。来源还须明确允许写入。接受用户在原处完成的编辑同样会改变接受版本，须遵守写回授权；读取或审阅过正文不自动获得维护权限。
 

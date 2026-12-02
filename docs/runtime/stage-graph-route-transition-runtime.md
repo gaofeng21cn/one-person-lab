@@ -11,13 +11,15 @@ Stage graph 只声明可用 stage 与 artifact handoff 范围，不是可执行�
 
 OPL Framework 只持有 Runway 任务/阶段编排、SQLite 持久化状态（`opl.db`）、执行租约（`lease-manager.ts`）、artifact refs 与 operator projection。它不替代领域负责人执行专业判断或质量裁决。
 
-在一个 StageRun 内，决定性 Attempt 提交结构化进度与阶段输出；当审查明确指出需要修复或回溯到其他 declared Stage 时，由 Runway 记录 findings 与质量债并触发后续 StageRun，避免在错误阶段继续空跑。hard stop 只提交 typed blocker 或 human gate（`awaiting_human`），由授权决策（`opl runway decide` / `runway.humanGate.resolve`）解阻后再推进。
+在一个 StageRun 内，决定性 Attempt 提交结构化进度与阶段输出；当审查明确指出需要修复或回溯到其他 declared Stage 时，由 Runway 记录 findings 与质量债并触发后续 StageRun，避免在错误阶段继续空跑。hard stop 只提交 typed blocker 或 human gate（`awaiting_human`），由授权决策（`opl runway decide` / `runway.humanGate.resolve`）解阻后再推进。已有 Attempt 的 StageRun 重试时默认自动启动。需要先准备工作区时，使用 `opl runway decide … --decision retry_stage --no-auto-start`，或在 RPC 请求中传入 `auto_start: false`，StageRun 进入 `queued` 等待显式启动。
 
 ## Durable invocation 与持久化执行
 
 Runway 将 Task、StageRun、Attempt、Schedule 与租约保存在状态目录的 SQLite `opl.db` 中，不依赖外置队列数据库。守护进程重启或恢复时，通过租约检查和状态对账恢复可继续的任务；等待人工决定（`awaiting_human`）的阶段保留挂起状态，直到人工决策落盘。
 
 Daemon Runway 将已产出的 Attempt 文件副本保存到状态目录下的 `runway/attempt-artifacts`。`opl ledger verify` 根据 `attempt_artifact_ref` 校验对应副本，让多个 Attempt 可以复用同一个 workspace 路径。副本校验失败时以 `attempt_artifact` 为 `basis`。副本根目录或文件缺失时报告 `missing`，摘要不一致时报告 `hash_mismatch`。只有 workspace 路径的历史条目及外部条目继续校验该路径。保存失败时，正常结束和重启对账都将 Attempt 记为 `failed`，并以 `ARTIFACT_SNAPSHOT_FAILED` 进入人工处理。
+
+工作区自动发现按排序后的广度优先顺序扫描。基线默认最多计算 20,000 个文件的摘要，可以用正整数 `OPL_RUNWAY_SNAPSHOT_MAX_FILES` 调整。收尾和恢复继续检查预算之外的文件，根据修改时间捕获 Attempt 期间产生或更新的产物，并在超出预算时发出 `workspace_snapshot_truncated` 警告。
 
 要对生成产物做独立审查，先通过 `runway.stage.start` 传入 `role: "producer"` 和 `complete_stage_status: "awaiting_review"`；完成后在同一 StageRun 或指定新阶段发起 `role: "reviewer"` 与 `reviewed_attempt_id`，由独立执行会话核对 `attempts[].reviewed_attempt_id` 与观察到的能力调用摘要（`capability_call_receipts`）。
 

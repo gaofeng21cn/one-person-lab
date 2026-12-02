@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ConsumerBindTokenAuthority } from '@opl/connect';
-import { isProcessAlive, newId, nowIso, type ClientContext, type SqliteDb } from '@opl/core';
+import { isProcessAlive, isRecord, newId, nowIso, type ClientContext, type SqliteDb } from '@opl/core';
 import {
   MAX_LEDGER_REF_LENGTH,
   queryArtifacts,
@@ -65,6 +65,54 @@ import { LeaseManager } from './lease-manager.ts';
 const MAX_LEDGER_SUMMARY_LENGTH = 1_800;
 const MAX_LEDGER_CODE_LENGTH = 128;
 
+const WORKSPACE_SNAPSHOT_IGNORED_DIRS = new Set([
+  '.git', 'node_modules', '.codegraph', 'dist', '.opl', '.venv', 'venv',
+  '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.next',
+  '.nuxt', '.turbo', 'coverage', 'target',
+]);
+const DEFAULT_MAX_WORKSPACE_SNAPSHOT_FILES = 20_000;
+const MAX_WORKSPACE_SNAPSHOT_FILE_BYTES = 10n * 1024n * 1024n;
+
+interface WorkspaceFileDigest {
+  readonly sha256: string;
+}
+
+interface WorkspaceFileSnapshot extends WorkspaceFileDigest {
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ino: bigint;
+}
+
+interface WorkspaceSnapshot {
+  readonly files: ReadonlyMap<string, WorkspaceFileSnapshot | WorkspaceFileDigest>;
+  readonly truncated: boolean;
+  readonly startedNs?: bigint;
+}
+
+function* workspaceSnapshotEntries(workspaceRoot: string) {
+  const queue = [{ abs: workspaceRoot, rel: '' }];
+  for (let index = 0; index < queue.length; index += 1) {
+    const current = queue[index]!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current.abs, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.name === '.DS_Store' || entry.isSymbolicLink()) continue;
+      const rel = current.rel ? current.rel + '/' + entry.name : entry.name;
+      const abs = path.join(current.abs, entry.name);
+      if (entry.isDirectory() && !WORKSPACE_SNAPSHOT_IGNORED_DIRS.has(entry.name)) {
+        queue.push({ abs, rel });
+      } else if (entry.isFile()) {
+        yield { abs, rel };
+      }
+    }
+  }
+}
+
 function attemptArtifactSegment(id: string): string {
   return /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : `~${sha256Prefixed(id).slice('sha256:'.length)}`;
 }
@@ -100,6 +148,7 @@ export interface RunwayRuntimeOptions {
   readonly expirySweepIntervalMs?: number;
   readonly gracefulInterruptMs?: number;
   readonly preSnapshotDir?: string;
+  readonly maxWorkspaceSnapshotFiles?: number;
   readonly attemptArtifactDir?: string;
   readonly onRunwayChanged?: (event: RunwayChangedEvent) => void;
   readonly now?: () => Date;
@@ -157,6 +206,7 @@ export class RunwayRuntime {
   readonly #daemonSessionId: string;
   readonly #leaseManager: LeaseManager;
   readonly #preSnapshotDir: string;
+  readonly #maxWorkspaceSnapshotFiles: number;
   readonly #attemptArtifactDir?: string;
   readonly #onRunwayChanged?: (event: RunwayChangedEvent) => void;
   readonly #now: () => Date;
@@ -173,6 +223,10 @@ export class RunwayRuntime {
     this.#daemonSessionId = options.daemonSessionId ?? newId('runway_sess');
     this.#preSnapshotDir =
       options.preSnapshotDir ?? path.join(os.tmpdir(), 'opl-runway-pre-snapshots');
+    const maxSnapshotFiles = options.maxWorkspaceSnapshotFiles ?? Number(process.env.OPL_RUNWAY_SNAPSHOT_MAX_FILES);
+    this.#maxWorkspaceSnapshotFiles = Number.isSafeInteger(maxSnapshotFiles) && maxSnapshotFiles > 0
+      ? maxSnapshotFiles
+      : DEFAULT_MAX_WORKSPACE_SNAPSHOT_FILES;
     this.#attemptArtifactDir = options.attemptArtifactDir;
     this.#onRunwayChanged = options.onRunwayChanged;
     this.#now = options.now ?? (() => new Date());
@@ -467,44 +521,65 @@ export class RunwayRuntime {
     });
   }
 
-  #snapshotWorkspaceFiles(workspaceRoot: string, maxFiles = 2000): Map<string, string> {
-    const result = new Map<string, string>();
-    if (!fs.existsSync(workspaceRoot)) return result;
-    const ignoredDirs = new Set(['.git', 'node_modules', '.codegraph', 'dist', '.opl']);
-    const stack: Array<{ dir: string; rel: string }> = [{ dir: workspaceRoot, rel: '' }];
-
-    while (stack.length > 0 && result.size < maxFiles) {
-      const current = stack.pop()!;
-      let entries: fs.Dirent[];
+  #snapshotWorkspaceFiles(workspaceRoot: string): WorkspaceSnapshot {
+    const startedNs = BigInt(Date.now()) * 1_000_000n;
+    const files = new Map<string, WorkspaceFileSnapshot>();
+    for (const { abs, rel } of workspaceSnapshotEntries(workspaceRoot)) {
       try {
-        entries = fs.readdirSync(current.dir, { withFileTypes: true });
+        const stat = fs.statSync(abs, { bigint: true });
+        const { size, mtimeNs, ino } = stat;
+        if (!stat.isFile() || size > MAX_WORKSPACE_SNAPSHOT_FILE_BYTES) continue;
+        if (files.size >= this.#maxWorkspaceSnapshotFiles) {
+          return { files, startedNs, truncated: true };
+        }
+        files.set(rel, { sha256: sha256Prefixed(fs.readFileSync(abs)), size, mtimeNs, ino });
       } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        if (result.size >= maxFiles) break;
-        if (entry.name === '.DS_Store' || entry.isSymbolicLink()) continue;
-        const rel = current.rel ? `${current.rel}/${entry.name}` : entry.name;
-        const abs = path.join(current.dir, entry.name);
-        if (entry.isDirectory()) {
-          if (!ignoredDirs.has(entry.name)) {
-            stack.push({ dir: abs, rel });
-          }
-          continue;
-        }
-        if (entry.isFile()) {
-          try {
-            const st = fs.statSync(abs);
-            if (st.size <= 10 * 1024 * 1024) {
-              result.set(rel, sha256Prefixed(fs.readFileSync(abs)));
-            }
-          } catch {
-            // ignore transient unreadable files
-          }
-        }
+        // Workspace files can disappear or become unreadable while scanning.
       }
     }
-    return result;
+    return { files, startedNs, truncated: false };
+  }
+
+  #diffWorkspaceFiles(
+    workspaceRoot: string,
+    attemptId: string,
+    attemptStartedMs: number,
+    baseline?: WorkspaceSnapshot | null,
+  ): Array<{ readonly path: string; readonly sha256: string }> {
+    const artifacts: Array<{ readonly path: string; readonly sha256: string }> = [];
+    const cutoffMs = Number.isFinite(attemptStartedMs) ? attemptStartedMs - 1000 : 0;
+    const reuseBeforeNs = baseline?.startedNs === undefined ? undefined : baseline.startedNs - 2_000_000_000n;
+    let eligibleFiles = 0;
+    for (const { abs, rel } of workspaceSnapshotEntries(workspaceRoot)) {
+      try {
+        const stat = fs.statSync(abs, { bigint: true });
+        if (!stat.isFile() || stat.size > MAX_WORKSPACE_SNAPSHOT_FILE_BYTES) continue;
+        eligibleFiles += 1;
+        const before = baseline?.files.get(rel);
+        // Without a digest, an older entry could have been outside the original hash budget.
+        if (!before && (!baseline || baseline.truncated || eligibleFiles > this.#maxWorkspaceSnapshotFiles)
+          && Number(stat.mtimeMs) < cutoffMs) continue;
+
+        // Reuse the baseline hash only when the identity and timestamp match and the
+        // timestamp predates the baseline by more than a coarse filesystem clock tick.
+        if (reuseBeforeNs !== undefined && before && 'mtimeNs' in before
+          && stat.mtimeNs < reuseBeforeNs && stat.mtimeNs === before.mtimeNs
+          && stat.size === before.size && stat.ino === before.ino) continue;
+
+        const sha256 = sha256Prefixed(fs.readFileSync(abs));
+        if (sha256 !== before?.sha256) artifacts.push({ path: rel, sha256 });
+      } catch {
+        // Workspace files can disappear or become unreadable while scanning.
+      }
+    }
+    if (baseline?.truncated || eligibleFiles > this.#maxWorkspaceSnapshotFiles) {
+      process.emitWarning(
+        'Attempt ' + attemptId + ' exceeded the workspace baseline hash budget of '
+          + this.#maxWorkspaceSnapshotFiles + ' files. Entries without a baseline digest were checked by modification time.',
+        { code: 'workspace_snapshot_truncated' },
+      );
+    }
+    return artifacts;
   }
 
   #normalizeObservedArtifacts(
@@ -831,15 +906,11 @@ export class RunwayRuntime {
       };
     }
 
-    const diffArtifacts: Array<{ readonly path: string; readonly sha256?: string }> = [];
-    if (preWorkspaceFiles && outcome.status === 'succeeded') {
-      const postFiles = this.#snapshotWorkspaceFiles(packet.workspace_root);
-      for (const [rel, sha] of postFiles.entries()) {
-        if (preWorkspaceFiles.get(rel) !== sha) {
-          diffArtifacts.push({ path: rel, sha256: sha });
-        }
-      }
-    }
+    const diffArtifacts = preWorkspaceFiles && outcome.status === 'succeeded'
+      ? this.#diffWorkspaceFiles(
+          packet.workspace_root, attempt.attempt_id, Date.parse(attempt.started_at), preWorkspaceFiles,
+        )
+      : [];
 
     const verifiedArtifacts = this.#normalizeObservedArtifacts(packet.workspace_root, [
       ...outcome.artifact_refs,
@@ -1292,29 +1363,31 @@ export class RunwayRuntime {
     return path.join(this.#preSnapshotDir, `${safeId}.json`);
   }
 
-  #persistPreSnapshot(attemptId: string, files: Map<string, string>): void {
+  #persistPreSnapshot(attemptId: string, snapshot: WorkspaceSnapshot): void {
     try {
       fs.mkdirSync(this.#preSnapshotDir, { recursive: true, mode: 0o700 });
       const filePath = this.#preSnapshotPath(attemptId);
       const tmpPath = `${filePath}.${process.pid}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(Object.fromEntries(files)), { mode: 0o600 });
+      const files = Object.fromEntries([...snapshot.files].map(([rel, file]) => [rel, file.sha256]));
+      fs.writeFileSync(tmpPath, JSON.stringify({ files, truncated: snapshot.truncated }), { mode: 0o600 });
       fs.renameSync(tmpPath, filePath);
     } catch {
       // Best-effort baseline persistence
     }
   }
 
-  #loadPreSnapshot(attemptId: string): Map<string, string> | null {
-    const filePath = this.#preSnapshotPath(attemptId);
-    if (!fs.existsSync(filePath)) return null;
+  #loadPreSnapshot(attemptId: string): WorkspaceSnapshot | null {
     try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-      const out = new Map<string, string>();
-      for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === 'string') out.set(k, v);
+      const parsed = JSON.parse(fs.readFileSync(this.#preSnapshotPath(attemptId), 'utf8')) as unknown;
+      if (!isRecord(parsed)) return null;
+      const digests = isRecord(parsed.files) ? parsed.files : parsed;
+      const files = new Map<string, WorkspaceFileDigest>();
+      for (const [rel, digest] of Object.entries(digests)) {
+        if (typeof digest === 'string') files.set(rel, { sha256: digest });
       }
-      return out;
+      // Legacy snapshots contained a digest map with a fixed 2,000-file budget.
+      const truncated = typeof parsed.truncated === 'boolean' ? parsed.truncated : files.size >= 2000;
+      return { files, truncated };
     } catch {
       return null;
     }
@@ -1331,55 +1404,9 @@ export class RunwayRuntime {
   #harvestWorkspaceDiffForReconcile(
     ctx: RunningAttemptContext,
   ): Array<{ readonly path: string; readonly sha256?: string }> {
-    const diffArtifacts: Array<{ readonly path: string; readonly sha256?: string }> = [];
-    const preFiles = this.#loadPreSnapshot(ctx.attempt_id);
-    if (preFiles) {
-      const postFiles = this.#snapshotWorkspaceFiles(ctx.workspace_root);
-      for (const [rel, sha] of postFiles.entries()) {
-        if (preFiles.get(rel) !== sha) {
-          diffArtifacts.push({ path: rel, sha256: sha });
-        }
-      }
-      return diffArtifacts;
-    }
-    if (ctx.role === 'reviewer' || !fs.existsSync(ctx.workspace_root)) {
-      return diffArtifacts;
-    }
-    const startedMs = Date.parse(ctx.started_at);
-    const cutoffMs = Number.isFinite(startedMs) ? startedMs - 1000 : 0;
-    const ignoredDirs = new Set(['.git', 'node_modules', '.codegraph', 'dist', '.opl']);
-    const stack: Array<{ dir: string; rel: string }> = [{ dir: ctx.workspace_root, rel: '' }];
-    while (stack.length > 0 && diffArtifacts.length < 500) {
-      const current = stack.pop()!;
-      let entries: fs.Dirent[];
-      try {
-        entries = fs.readdirSync(current.dir, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        if (entry.name === '.DS_Store' || entry.isSymbolicLink()) continue;
-        const rel = current.rel ? `${current.rel}/${entry.name}` : entry.name;
-        const abs = path.join(current.dir, entry.name);
-        if (entry.isDirectory()) {
-          if (!ignoredDirs.has(entry.name)) {
-            stack.push({ dir: abs, rel });
-          }
-          continue;
-        }
-        if (entry.isFile()) {
-          try {
-            const st = fs.statSync(abs);
-            if (st.mtimeMs >= cutoffMs && st.size <= 10 * 1024 * 1024) {
-              diffArtifacts.push({ path: rel, sha256: sha256Prefixed(fs.readFileSync(abs)) });
-            }
-          } catch {
-            // ignore
-          }
-        }
-      }
-    }
-    return diffArtifacts;
+    const baseline = this.#loadPreSnapshot(ctx.attempt_id);
+    if (!baseline && ctx.role === 'reviewer') return [];
+    return this.#diffWorkspaceFiles(ctx.workspace_root, ctx.attempt_id, Date.parse(ctx.started_at), baseline);
   }
 
   #preserveConcurrentStageSovereignty(

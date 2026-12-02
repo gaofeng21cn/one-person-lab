@@ -29,6 +29,47 @@ afterEach(async () => {
 });
 
 describe('pure v2 CLI, root bin/opl coexistence, exit codes 0..4, and dynamic cli_extensions', () => {
+  it('rejects unexpected workspace arguments before creating or registering a directory', async () => {
+    const sb = trackSandbox();
+    await sb.startInProcess();
+    const target = path.join(sb.root, 'new-workspace');
+    const unexpected = path.join(sb.workspaceDir, 'deck-001');
+    const run = (args: string[]) => sb.spawnCli(['workspace', ...args, '--json']);
+    for (const args of [
+      ['init', target, '--project-id', 'deck-001', '--project-root', path.join(target, 'deck-001')],
+      ['init', '--project-id', 'deck-001', target],
+      ['init', target, '--workspace', target],
+      ['init', target, '--name'],
+      ['init', target, '--name', '--domain', 'mas'],
+      ['init', target, 'extra'],
+      ['init', '-x'],
+      ['list', 'extra'],
+      ['inspect', 'some-workspace', '--name', 'unexpected'],
+      ['sources', 'list', '--scope', 'project_local'],
+      ['sources', 'remove', 'first', 'second'],
+      ['snapshot', '--stage-run'],
+      ['writeback', 'propose', 'extra'],
+      ['delete', target],
+    ]) {
+      const result = await run(args);
+      assert.equal(result.code, 2, args.join(' ') + ': ' + result.stdout + result.stderr);
+      assert.match(result.stdout, /INVALID_INPUT/);
+    }
+    const list = await run(['list']);
+    assert.equal(list.code, 0, list.stdout + list.stderr);
+    assert.deepEqual(list.json, { workspaces: [] });
+    assert.equal(fs.existsSync(target), false);
+    assert.equal(fs.existsSync(unexpected), false);
+
+    const valid = await run(['init', target, '--name', 'Named workspace', '--domain', 'mas']);
+    assert.equal(valid.code, 0, valid.stdout + valid.stderr);
+    const created = valid.json as { workspace_id: string; root_path: string; name: string; domain_id: string };
+    assert.ok(created.workspace_id);
+    assert.equal(created.root_path, fs.realpathSync(target));
+    assert.equal(created.name, 'Named workspace');
+    assert.equal(created.domain_id, 'mas');
+  });
+
   it('manages one daemon software source through both bin/opl command paths', async () => {
     const sb = trackSandbox();
     const selected = sb.stateDir;
