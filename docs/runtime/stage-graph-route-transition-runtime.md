@@ -17,6 +17,8 @@ OPL Framework 只持有 Runway 任务/阶段编排、SQLite 持久化状态（`o
 
 Runway 将 Task、StageRun、Attempt、Schedule 与租约保存在状态目录的 SQLite `opl.db` 中，不依赖外置队列数据库。守护进程重启或恢复时，通过租约检查和状态对账恢复可继续的任务；等待人工决定（`awaiting_human`）的阶段保留挂起状态，直到人工决策落盘。
 
+Daemon Runway 将已产出的 Attempt 文件副本保存到状态目录下的 `runway/attempt-artifacts`。`opl ledger verify` 根据 `attempt_artifact_ref` 校验对应副本，让多个 Attempt 可以复用同一个 workspace 路径。副本校验失败时以 `attempt_artifact` 为 `basis`。副本根目录或文件缺失时报告 `missing`，摘要不一致时报告 `hash_mismatch`。只有 workspace 路径的历史条目及外部条目继续校验该路径。保存失败时，正常结束和重启对账都将 Attempt 记为 `failed`，并以 `ARTIFACT_SNAPSHOT_FAILED` 进入人工处理。
+
 要对生成产物做独立审查，先通过 `runway.stage.start` 传入 `role: "producer"` 和 `complete_stage_status: "awaiting_review"`；完成后在同一 StageRun 或指定新阶段发起 `role: "reviewer"` 与 `reviewed_attempt_id`，由独立执行会话核对 `attempts[].reviewed_attempt_id` 与观察到的能力调用摘要（`capability_call_receipts`）。
 
 Python 能力处理器由 `ContributionDispatcher` 与执行器环境注入内置 `sdks/python-client/src` 到 `PYTHONPATH`，保留已有环境配置与显式路径；缺失所需依赖时返回可诊断错误，不隐式改写用户全局环境。

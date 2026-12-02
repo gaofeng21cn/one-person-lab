@@ -24,6 +24,7 @@ export interface RunwayTestEnv {
   readonly store: SqliteRunwayStore;
   readonly registry: ExecutorRegistry;
   readonly runtime: RunwayRuntime;
+  readonly attemptArtifactDir?: string;
   readonly workspaceId: string;
   readonly events: RunwayChangedEvent[];
   readonly ledgerEvents: LedgerEntry[];
@@ -36,10 +37,14 @@ export function createRunwayTestEnv(options: {
   readonly leaseTtlMs?: number;
   readonly expirySweepIntervalMs?: number;
   readonly gracefulInterruptMs?: number;
+  readonly attemptArtifactDir?: string;
 } = {}): RunwayTestEnv {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-runway-test-'));
   const dbPath = path.join(tmpDir, 'opl.db');
   const workspaceDir = path.join(tmpDir, 'workspace');
+  const attemptArtifactDir = options.attemptArtifactDir
+    ? path.resolve(tmpDir, options.attemptArtifactDir)
+    : undefined;
   fs.mkdirSync(workspaceDir, { recursive: true });
 
   const db = openSqliteStore(dbPath);
@@ -84,6 +89,7 @@ export function createRunwayTestEnv(options: {
     leaseTtlMs: options.leaseTtlMs ?? 200,
     expirySweepIntervalMs: options.expirySweepIntervalMs ?? 50,
     gracefulInterruptMs: options.gracefulInterruptMs ?? 150,
+    ...(attemptArtifactDir ? { attemptArtifactDir, preSnapshotDir: path.join(tmpDir, 'pre-snapshots') } : {}),
     onRunwayChanged: (ev) => {
       events.push(ev);
     },
@@ -100,6 +106,7 @@ export function createRunwayTestEnv(options: {
     store,
     registry,
     runtime,
+    attemptArtifactDir,
     workspaceId: ws.workspace_id,
     events,
     ledgerEvents,

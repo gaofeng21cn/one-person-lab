@@ -428,11 +428,86 @@ function isOutsideRoot(rootDir: string, candidatePath: string): boolean {
   return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 }
 
+function inspectArtifactFile(
+  rootDir: string | undefined,
+  realRoot: string | undefined,
+  refPath: string,
+  expectedSha256: string | undefined,
+): Omit<ArtifactHashMismatch, 'entry_id' | 'path' | 'basis'> | undefined {
+  const expected = expectedSha256 ? { expected_sha256: expectedSha256 } : {};
+  const missing = { reason: 'missing' as const, ...expected };
+  if (!rootDir) return missing;
+  const targetPath = path.resolve(rootDir, refPath);
+  if (isOutsideRoot(rootDir, targetPath)) return { reason: 'path_escape' };
+  if (!realRoot) return missing;
+
+  let leaf: fs.Stats;
+  try {
+    leaf = fs.lstatSync(targetPath);
+  } catch {
+    return missing;
+  }
+  let realTarget: string;
+  try {
+    realTarget = fs.realpathSync(targetPath);
+  } catch {
+    if (leaf.isSymbolicLink()) {
+      try {
+        const realParent = fs.realpathSync(path.dirname(targetPath));
+        const linkDest = path.resolve(realParent, fs.readlinkSync(targetPath));
+        if (isOutsideRoot(realRoot, realParent) || isOutsideRoot(realRoot, linkDest)) {
+          return { reason: 'path_escape' };
+        }
+      } catch {
+        // An unresolvable link is missing.
+      }
+    }
+    return missing;
+  }
+  if (isOutsideRoot(realRoot, realTarget)) return { reason: 'path_escape' };
+
+  try {
+    if (!fs.statSync(realTarget).isFile()) return { reason: 'not_a_file', ...expected };
+    if (expectedSha256) {
+      const expectedHex = expectedSha256.replace(/^sha256:/i, '').toLowerCase();
+      const actualHex = sha256FileHex(realTarget);
+      const matches = expectedHex.length === 64
+        ? actualHex === expectedHex
+        : actualHex.startsWith(expectedHex);
+      if (!matches) {
+        return { reason: 'hash_mismatch', ...expected, actual_sha256: `sha256:${actualHex}` };
+      }
+    }
+  } catch {
+    return missing;
+  }
+  return undefined;
+}
+
+function resolveVerificationRoot(root?: string): { resolved?: string; real?: string } {
+  if (!root) return {};
+  const resolved = path.resolve(root);
+  try {
+    return { resolved, real: fs.realpathSync(resolved) };
+  } catch {
+    return { resolved };
+  }
+}
+
+export interface LineageVerificationOptions {
+  readonly workspace_root?: string;
+  readonly check_file_hashes?: boolean;
+  readonly attempt_artifact_root?: string;
+}
+
 export function verifyTaskLineage(
   db: LedgerDb,
   taskId: string,
-  options: { workspace_root?: string; check_file_hashes?: boolean } = {},
+  optionsOrWorkspace: LineageVerificationOptions | string = {},
 ): LineageVerificationResult {
+  const options: LineageVerificationOptions = typeof optionsOrWorkspace === 'string'
+    ? { workspace_root: optionsOrWorkspace }
+    : optionsOrWorkspace;
   const entries = queryAllTaskEntries(db, taskId);
   const debts = queryDebts(db, { task_id: taskId, unresolved_only: true });
   const openBlockingDebts = debts.filter((d) => d.blocks_submission).length;
@@ -441,126 +516,27 @@ export function verifyTaskLineage(
   let latestReviewVerdict: ReviewVerdictValue | null = null;
   const mismatches: ArtifactHashMismatch[] = [];
 
-  const resolvedRoot = options.workspace_root ? path.resolve(options.workspace_root) : null;
-  let realRoot: string | null = null;
-  if (options.check_file_hashes && resolvedRoot) {
-    try {
-      realRoot = fs.realpathSync(resolvedRoot);
-    } catch {
-      realRoot = null;
-    }
-  }
+  const workspace = resolveVerificationRoot(options.check_file_hashes ? options.workspace_root : undefined);
+  const attemptStore = resolveVerificationRoot(options.check_file_hashes ? options.attempt_artifact_root : undefined);
 
   for (const entry of entries) {
     if (entry.entry_kind === 'review_verdict') {
       latestReviewVerdict = (entry as LedgerEntry<'review_verdict'>).payload.verdict;
     } else if (entry.entry_kind === 'artifact_ref') {
       artifactCount += 1;
-      const artifact = entry as LedgerEntry<'artifact_ref'>;
-      if (options.check_file_hashes && resolvedRoot) {
-        const targetPath = path.resolve(resolvedRoot, artifact.payload.path);
-        if (isOutsideRoot(resolvedRoot, targetPath)) {
-          mismatches.push({
-            entry_id: artifact.entry_id,
-            path: artifact.payload.path,
-            reason: 'path_escape',
-          });
-          continue;
-        }
-        if (!realRoot) {
-          mismatches.push({
-            entry_id: artifact.entry_id,
-            path: artifact.payload.path,
-            reason: 'missing',
-            ...(artifact.payload.sha256 ? { expected_sha256: artifact.payload.sha256 } : {}),
-          });
-          continue;
-        }
-        let lstat: fs.Stats;
-        try {
-          lstat = fs.lstatSync(targetPath);
-        } catch {
-          mismatches.push({
-            entry_id: artifact.entry_id,
-            path: artifact.payload.path,
-            reason: 'missing',
-            ...(artifact.payload.sha256 ? { expected_sha256: artifact.payload.sha256 } : {}),
-          });
-          continue;
-        }
-        let realTarget: string;
-        try {
-          realTarget = fs.realpathSync(targetPath);
-        } catch {
-          if (lstat.isSymbolicLink()) {
-            try {
-              const realParent = fs.realpathSync(path.dirname(targetPath));
-              const linkDest = path.resolve(realParent, fs.readlinkSync(targetPath));
-              if (isOutsideRoot(realRoot, realParent) || isOutsideRoot(realRoot, linkDest)) {
-                mismatches.push({
-                  entry_id: artifact.entry_id,
-                  path: artifact.payload.path,
-                  reason: 'path_escape',
-                });
-                continue;
-              }
-            } catch {
-              // fall through to missing
-            }
-          }
-          mismatches.push({
-            entry_id: artifact.entry_id,
-            path: artifact.payload.path,
-            reason: 'missing',
-            ...(artifact.payload.sha256 ? { expected_sha256: artifact.payload.sha256 } : {}),
-          });
-          continue;
-        }
-        if (isOutsideRoot(realRoot, realTarget)) {
-          mismatches.push({
-            entry_id: artifact.entry_id,
-            path: artifact.payload.path,
-            reason: 'path_escape',
-          });
-          continue;
-        }
-        let targetStat: fs.Stats;
-        try {
-          targetStat = fs.statSync(realTarget);
-        } catch {
-          mismatches.push({
-            entry_id: artifact.entry_id,
-            path: artifact.payload.path,
-            reason: 'missing',
-            ...(artifact.payload.sha256 ? { expected_sha256: artifact.payload.sha256 } : {}),
-          });
-          continue;
-        }
-        if (!targetStat.isFile()) {
-          mismatches.push({
-            entry_id: artifact.entry_id,
-            path: artifact.payload.path,
-            reason: 'not_a_file',
-            ...(artifact.payload.sha256 ? { expected_sha256: artifact.payload.sha256 } : {}),
-          });
-          continue;
-        }
-        if (artifact.payload.sha256) {
-          const expectedHex = artifact.payload.sha256.replace(/^sha256:/i, '').toLowerCase();
-          const actualHex = sha256FileHex(realTarget);
-          const matches = expectedHex.length === 64
-            ? actualHex === expectedHex
-            : actualHex.startsWith(expectedHex);
-          if (!matches) {
-            mismatches.push({
-              entry_id: artifact.entry_id,
-              path: artifact.payload.path,
-              reason: 'hash_mismatch',
-              expected_sha256: artifact.payload.sha256,
-              actual_sha256: `sha256:${actualHex}`,
-            });
-          }
-        }
+      if (!options.check_file_hashes) continue;
+      const artifact = (entry as LedgerEntry<'artifact_ref'>).payload;
+      const storedRef = artifact.attempt_artifact_ref;
+      if (!storedRef && !workspace.resolved) continue;
+      const root = storedRef ? attemptStore : workspace;
+      const mismatch = inspectArtifactFile(root.resolved, root.real, storedRef ?? artifact.path, artifact.sha256);
+      if (mismatch) {
+        mismatches.push({
+          ...mismatch,
+          entry_id: entry.entry_id,
+          path: artifact.path,
+          basis: storedRef ? 'attempt_artifact' : 'workspace',
+        });
       }
     }
   }
@@ -639,7 +615,7 @@ export class LedgerStore {
 
   verifyLineage(
     taskId: string,
-    options?: { workspace_root?: string; check_file_hashes?: boolean },
+    options?: LineageVerificationOptions | string,
   ): LineageVerificationResult {
     return verifyTaskLineage(this.db, taskId, options);
   }

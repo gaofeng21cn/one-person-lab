@@ -255,6 +255,7 @@ export class DaemonRuntime {
       }),
       daemonSessionId: this.#daemonSessionId,
       preSnapshotDir: path.join(this.paths.state_dir, 'runway', 'pre-snapshots'),
+      attemptArtifactDir: this.attemptArtifactDir(),
       onRunwayChanged: (ev) => {
         emitPush('event.runway.changed', { ...ev });
       },
@@ -771,7 +772,12 @@ export class DaemonRuntime {
     return verifyTaskLineage(this.db, taskId, {
       workspace_root: ws.root_path,
       check_file_hashes: checkFileHashes,
+      attempt_artifact_root: this.attemptArtifactDir(),
     });
+  }
+
+  attemptArtifactDir(): string {
+    return path.join(this.paths.state_dir, 'runway', 'attempt-artifacts');
   }
 
   doctor(includeFirstRun = false, { repairPermissions = true } = {}): Record<string, unknown> {

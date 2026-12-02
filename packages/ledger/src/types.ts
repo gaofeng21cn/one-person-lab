@@ -58,6 +58,7 @@ export class LedgerError extends Error {
 export interface ArtifactRefPayload {
   readonly path: string;
   readonly sha256?: string;
+  readonly attempt_artifact_ref?: string;
   readonly artifact_id?: string;
   readonly media_type?: string;
   readonly size_bytes?: number;
@@ -264,6 +265,7 @@ export interface ArtifactHashMismatch {
   readonly reason: 'missing' | 'hash_mismatch' | 'path_escape' | 'not_a_file';
   readonly expected_sha256?: string;
   readonly actual_sha256?: string;
+  readonly basis?: 'workspace' | 'attempt_artifact';
 }
 
 export interface LineageVerificationResult {
