@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { connectTestRpc, createDaemonSandbox } from './helpers/sandbox.ts';
+import { ROOT_OPL_BIN, connectTestRpc, createDaemonSandbox } from './helpers/sandbox.ts';
 
 test('a trusted host applies a reviewed Profile to the daemon Codex home with backup and compare-and-swap', async () => {
   const sb = createDaemonSandbox();
@@ -36,6 +37,41 @@ test('a trusted host applies a reviewed Profile to the daemon Codex home with ba
       await external.close();
       await client.close();
     }
+  } finally {
+    await sb.cleanup();
+  }
+});
+
+test('opl daemon apply-codex-profile reads >16KB piped JSON stdin without EAGAIN truncation', async () => {
+  const sb = createDaemonSandbox();
+  try {
+    await sb.spawnDaemonProcess();
+    const target = path.join(sb.codexHome, 'AGENTS.md');
+    const largeContent = '# Large Profile\n' + '中文规则行与多字节内容校验。\n'.repeat(1000);
+    assert.ok(Buffer.byteLength(largeContent, 'utf8') > 24 * 1024);
+    const payload = JSON.stringify({
+      content: largeContent,
+      expected_path: target,
+      expected_sha256: null,
+    });
+    const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = spawn(ROOT_OPL_BIN, ['daemon', 'apply-codex-profile', '--json'], {
+        env: sb.env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
+      child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+      child.once('error', reject);
+      child.once('close', (code) => resolve({ code, stdout, stderr }));
+      child.stdin.end(payload);
+    });
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    const expectedHash = crypto.createHash('sha256').update(largeContent).digest('hex');
+    const parsed = JSON.parse(result.stdout) as { result: { codex_user_instructions_write: { readback: { sha256: string } } } };
+    assert.equal(parsed.result.codex_user_instructions_write.readback.sha256, expectedHash);
+    assert.equal(fs.readFileSync(target, 'utf8'), largeContent);
   } finally {
     await sb.cleanup();
   }

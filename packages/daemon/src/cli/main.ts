@@ -23,6 +23,20 @@ import {
 } from './client.ts';
 import { discoverCliExtensions, invokeCliExtension } from './extensions.ts';
 
+async function readStdinText(maxBytes = 512 * 1024): Promise<string> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of process.stdin) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'Stdin payload exceeds the maximum allowed size.');
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
 interface ParsedCliArgs {
   readonly positionals: string[];
   readonly flags: Map<string, string | boolean>;
@@ -576,8 +590,9 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           }
           let payload: unknown;
           try {
-            payload = JSON.parse(fs.readFileSync(0, 'utf8'));
-          } catch {
+            payload = JSON.parse(await readStdinText());
+          } catch (err) {
+            if (err instanceof DaemonRpcError) throw err;
             throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'Expected reviewed Profile JSON on stdin.');
           }
           if (!isRecord(payload) || typeof payload.content !== 'string'
