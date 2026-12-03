@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="assets/branding/opl-app-icon.png" alt="One Person Lab logo" width="128" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-app-icon-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-app-icon.png" />
+    <img src="assets/branding/opl-app-icon.png" alt="One Person Lab logo" width="128" />
+  </picture>
 </p>
 
 <p align="center">
