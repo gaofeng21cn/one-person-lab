@@ -27,7 +27,8 @@ class PrivatePackagePublisherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             catalog = Path(temporary)
             repo = 'https://github.com/example/owner.git'
-            for package_id in ('missing-v2', 'modern'):
+            write(catalog / 'daily-release-packages.json', ['missing-v2', 'modern'])
+            for package_id in ('missing-v2', 'modern', 'manual-only'):
                 manifest = {'package_id': package_id, 'source_repo': repo, 'visibility': 'authorized_only'}
                 if package_id == 'modern':
                     manifest['v2_release'] = {'version': '1.0.0'}
@@ -81,7 +82,7 @@ class PrivatePackagePublisherTests(unittest.TestCase):
                             'content': base64.b64encode(json.dumps(descriptor).encode()).decode()}
                 with patch.object(publisher, 'gh', return_value=response) as api, \
                         patch.object(publisher, 'sync_publisher', return_value='synchronized') as sync:
-                    result = publisher.sync(catalog, catalog=catalog, controller_source_commit=controller)
+                    result = publisher.sync(catalog, ['sample'], catalog=catalog, controller_source_commit=controller)
                 api.assert_called_once_with(f'repos/example/owner/contents/{Path(source_root) / "opl-package.json"}?ref=main')
                 if expected_status == 'synchronized':
                     sync.assert_called_once_with(manifest, controller, catalog=True)
@@ -102,6 +103,7 @@ class PrivatePackagePublisherTests(unittest.TestCase):
             )
             commit = subprocess.check_output(['git', '-C', str(tooling), 'rev-parse', 'HEAD'], text=True).strip()
             catalog = work / 'catalog'
+            write(catalog / 'daily-release-packages.json', ['alpha', 'beta', 'public'])
             for package_id, visibility in [('alpha', 'authorized_only'), ('beta', 'authorized_only'), ('public', 'public')]:
                 write(catalog / 'packages' / 'agents' / f'{package_id}.json', {
                     'package_id': package_id,

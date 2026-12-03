@@ -91,7 +91,11 @@ class V2PackageChannelTests(unittest.TestCase):
                 payload_path.write_text(payload_path.read_text() + '\n')
         write(self.catalog / 'packages' / 'agents' / f'{package_id}.json', manifest)
 
-    def make_plan(self, package_ids=None):
+    def make_plan(self, package_ids=None, *, daily_ids=None):
+        if daily_ids is None:
+            daily_ids = [path.stem for path in (self.catalog / 'packages' / 'agents').glob('*.json')]
+        write(self.catalog / 'daily-release-packages.json', daily_ids)
+
         def fake_gh(endpoint):
             if '/git/ref/tags/v' in endpoint:
                 return {'object': {'type': 'tag', 'sha': TAG}}
@@ -129,8 +133,8 @@ class V2PackageChannelTests(unittest.TestCase):
         self.assertEqual(plan['framework_source_commit'], CONTROLLER)
         self.assertEqual(plan['workflow_source_commit'], CONTROLLER)
         self.assertEqual(plan['catalog_source_commit'], CATALOG)
-        self.assertEqual(plan['selection_scope'], 'all')
-        self.assertNotIn('selected_package_ids', plan)
+        self.assertEqual(plan['selection_scope'], 'daily')
+        self.assertEqual(plan['selected_package_ids'], ['broken', 'legacy-only', 'modern', 'restricted-v2'])
         entries = {row['package_id']: row for row in plan['packages']}
         self.assertEqual(set(entries), {'modern', 'restricted-v2'})
         modern = entries['modern']
@@ -189,6 +193,16 @@ class V2PackageChannelTests(unittest.TestCase):
         self.assertEqual(len(private_v2_calls), 1)
         self.assertNotIn('expected_framework_source_commit', private_v2_calls[0])
         self.assertEqual(private_v2_calls[0]['expected_catalog_source_commit'], CATALOG)
+
+    def test_manual_only_packages_stay_out_of_daily_plans(self):
+        self.write_package('modern')
+        self.write_package('restricted-v2', private=True)
+        daily_plan = self.make_plan(daily_ids=['modern'])
+        self.assertEqual([row['package_id'] for row in daily_plan['packages']], ['modern'])
+        self.assertEqual(daily_plan['selected_package_ids'], ['modern'])
+
+        manual_plan = self.make_plan(['restricted-v2'], daily_ids=['modern'])
+        self.assertEqual([row['package_id'] for row in manual_plan['packages']], ['restricted-v2'])
 
     def test_selected_package_plan_records_its_exact_scope(self):
         self.write_package('other', v2=True)
