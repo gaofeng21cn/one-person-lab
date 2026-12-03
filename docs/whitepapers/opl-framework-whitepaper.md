@@ -6,7 +6,7 @@
 
 发布日期：2026-08-15
 
-最近修订：2026-11-28
+最近修订：2026-12-03
 
 适用对象：希望理解 OPL Framework 为什么这样设计、它如何支撑可靠的 AI 专业工作，以及这套架构为什么能够长期演进的用户、合作者和技术决策者。
 
@@ -65,7 +65,7 @@ OPL Framework 不把能力之间的协作埋在隐式全局状态里，而是收
 
 ## OPL Connect：一次连接，按能力授权
 
-外部服务接入最容易出现的误区，是让每个 Agent 或 Mini App 自己保存一份 API Key 或 OAuth Token。OPL Connect 采用更清楚的三层边界：Relay、Gateway 等 provider owner 持有凭据、刷新和账号生命周期（OPL Link 移动伴侣服务亦由 Studio `opl-host-core` 独占托管，Connect 专注 Gateway 伴侣授权兑换与 capability 颁发）；Connect 只保存连接的 opaque 引用与安全修订号；已安装的 `opl.package.v2` 能力包按 capability 请求逐项 grant。用户在 App 的 `设置 → 资料与连接` 中批准或撤销 grant，本机守护进程在每次调用前重新核对受信任宿主、Package 身份、连接修订和 capability，再交由 provider 在各自边界内执行。
+外部服务接入最容易出现的误区，是让每个 Agent 或 Mini App 自己保存一份 API Key 或 OAuth Token。OPL Connect 采用更清楚的三层边界：Relay、Gateway 等 provider owner 持有凭据、刷新和账号生命周期（OPL Link 现支持 Studio 内置宿主与独立多 Harness 后台宿主 `opl-link-host` 协同运行，Connect 专注通过 OPL Cloud 服务票据完成 Gateway 伴侣授权、规范化路由迁移与 capability 颁发）；Connect 只保存连接的 opaque 引用与安全修订号；已安装的 `opl.package.v2` 能力包按 capability 请求逐项 grant。用户在 App 的 `设置 → 资料与连接` 中批准或撤销 grant，本机守护进程在每次调用前重新核对受信任宿主、Package 身份、连接修订和 capability，再交由 provider 在各自边界内执行。
 
 因此，同一个 Relay 邮箱可以安全地被多个已安装能力复用，而每个能力拥有独立的授权范围。搜索、读取
 和本地待审草稿可以作为低风险入口，邮件发送等外部写操作仍遵循 Relay 自己的业务确认。调用记录只保留
@@ -86,7 +86,7 @@ OPL 因此把产品方法、用户与团队知识、长期主题知识、具体�
 
 来源、摘要与运行证据各有用途。正文是日常维护入口，摘要帮助选择相关上下文，快照解释当时用了什么。源文变化、过期或撤回后，派生摘要需要相应更新；已有快照也不能延续被撤回的权限。Framework 提供一致的版本与运行机制，专业智能体和用户保留内容判断与接受权。具体规则由[知识来源与记忆政策](https://github.com/gaofeng21cn/one-person-lab/blob/main/docs/policies/knowledge-source-and-memory-policy.md)维护。
 
-OPL Framework 的内部能力围绕统一的本机守护进程 `opld` 组织，使 CLI、Studio 工作台与 Python SDK 共用一致的数据模型与运行边界。基于 `opl.package.v2`（`opl-package.json`）与不可变 OCI 制品契约，能力包可以先完成制品构建、签名与回读校验再晋升目录投影；已彻底退役历史过渡层与降级回退，使发现、安装与运行真相始终对齐。
+OPL Framework 的内部能力围绕统一的本机守护进程 `opld` 组织，使 CLI、Studio 工作台与 Python SDK 共用一致的数据模型与运行边界。基于 `opl.package.v2`（`opl-package.json`）与不可变 OCI 制品契约，能力包可以先完成制品构建、签名与回读校验再晋升目录投影，`opld` 同时向本机 Agent 消费者暴露经校验的 Codex Skill 目录并在执行前装配声明式 Stage 指令与默认预设；已彻底退役历史过渡层与降级回退，使发现、安装与运行真相始终对齐。
 
 当执行、连接、观察或评估能力获得更好的实现时，OPL 可以按制品摘要更新相应部分；`opl_base` 在界面中提供只读版本投影，Full 离线安装包内的运行时 seed 仅作为匹配 commit 的公开字节加速器，不会屏蔽在线目录或私有授权更新。内部演进的自由，由此不会转化为用户的配置与维护负担。
 
