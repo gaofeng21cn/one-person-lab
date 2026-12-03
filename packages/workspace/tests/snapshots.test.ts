@@ -56,27 +56,44 @@ test('createSnapshot generates deterministic manifest, enforces immutability tri
       /knowledge_snapshots is immutable/,
     );
 
-    // verifySnapshot passes initially and readSnapshotFile succeeds
+    // A matching file can be read even with strict digest checking.
     const verifyClean = service.verifySnapshot(snap1.snapshot_id);
     assert.equal(verifyClean.ok, true);
-    const readNote = service.readSnapshotFile(snap1.snapshot_id, 'notes/b.md');
+    const readNote = service.readSnapshotFile(snap1.snapshot_id, 'notes/b.md', { strict_digest: true });
     assert.equal(readNote.content, 'body-b\n');
+    assert.equal(readNote.sha256, snap1.manifest.files[1]?.sha256);
+    assert.equal(readNote.expected_sha256, readNote.sha256);
+    assert.equal(readNote.drifted, false);
 
-    // Drift on disk is detected by verifySnapshot and readSnapshotFile
-    fs.writeFileSync(path.join(srcDir, 'notes', 'b.md'), 'drifted-b\n', 'utf8');
+    const editedContent = '用户编辑后的笔记\n';
+    fs.writeFileSync(path.join(srcDir, 'notes', 'b.md'), editedContent, 'utf8');
     const verifyDrifted = service.verifySnapshot(snap1.snapshot_id);
     assert.equal(verifyDrifted.ok, false);
     assert.equal(verifyDrifted.drifted.length, 1);
     assert.equal(verifyDrifted.drifted[0]?.rel, 'notes/b.md');
 
-    assert.throws(
-      () => service.readSnapshotFile(snap1.snapshot_id, 'notes/b.md'),
-      (err: unknown) => err instanceof WorkspaceError && err.code === 'REVISION_CONFLICT',
+    const liveNote = service.readSnapshotFile(snap1.snapshot_id, 'notes/b.md');
+    assert.equal(liveNote.content, editedContent);
+    assert.equal(liveNote.size_bytes, Buffer.byteLength(editedContent, 'utf8'));
+    assert.equal(liveNote.sha256, verifyDrifted.drifted[0]?.actual_sha256);
+    assert.notEqual(liveNote.sha256, readNote.sha256);
+    assert.equal(liveNote.expected_sha256, readNote.sha256);
+    assert.equal(liveNote.drifted, true);
+    assert.deepEqual(
+      service.readSnapshotFile(snap1.snapshot_id, 'notes/b.md', { allow_drifted: true }),
+      liveNote,
     );
-    const allowedDrifted = service.readSnapshotFile(snap1.snapshot_id, 'notes/b.md', {
-      allow_drifted: true,
-    });
-    assert.equal(allowedDrifted.content, 'drifted-b\n');
+
+    for (const options of [
+      { strict_digest: true },
+      { allow_drifted: false },
+      { strict_digest: true, allow_drifted: true },
+    ]) {
+      assert.throws(
+        () => service.readSnapshotFile(snap1.snapshot_id, 'notes/b.md', options),
+        (err: unknown) => err instanceof WorkspaceError && err.code === 'REVISION_CONFLICT',
+      );
+    }
   } finally {
     db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

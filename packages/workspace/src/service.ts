@@ -833,7 +833,8 @@ export class WorkspaceService {
     }
 
     const actualSha = sha256Prefixed(bytes);
-    if (!options.allow_drifted && actualSha !== manifestEntry.sha256) {
+    const drifted = actualSha !== manifestEntry.sha256;
+    if (drifted && (options.strict_digest === true || options.allow_drifted === false)) {
       throw new WorkspaceError(
         'REVISION_CONFLICT',
         `Snapshot file '${resolved.normalizedRelPath}' has drifted on disk since snapshot '${snapshotId}'.`,
@@ -852,6 +853,8 @@ export class WorkspaceService {
       rel: resolved.normalizedRelPath,
       content: bytes.toString('utf8'),
       sha256: actualSha,
+      expected_sha256: manifestEntry.sha256,
+      drifted,
       size_bytes: bytes.byteLength,
     };
   }

@@ -200,7 +200,9 @@ export interface SnapshotVerificationResult {
 }
 
 export interface ReadSnapshotFileOptions {
+  /** Set to false to require an exact digest match, as with strict_digest. */
   readonly allow_drifted?: boolean;
+  readonly strict_digest?: boolean;
   readonly max_bytes?: number;
 }
 
@@ -210,6 +212,8 @@ export interface ReadSnapshotFileResult {
   readonly rel: string;
   readonly content: string;
   readonly sha256: string;
+  readonly expected_sha256?: string;
+  readonly drifted?: boolean;
   readonly size_bytes: number;
 }
 
