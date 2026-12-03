@@ -199,6 +199,30 @@ describe('OPL Foundry extension (zero external deps, pure Node ESM)', () => {
     assert.equal(out.valOk, true);
   });
 
+  it('validates and builds a Skill-only agent with forward-compatible metadata', () => {
+    const pkgDir = makeTempDir();
+    const skillDir = path.join(pkgDir, 'skills', 'local-agent');
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: local-agent\ndescription: Run a local task.\n---\n');
+    const label = { 'en-US': 'Local Agent', 'zh-CN': '本机智能体', 'fr-FR': 'Agent local' };
+    fs.writeFileSync(path.join(pkgDir, 'opl-package.json'), JSON.stringify({
+      schema_version: 'opl.package.v2',
+      identity: {
+        id: 'local-agent', version: '1.0.0', intent: 'agent',
+        publisher: 'example', name: label, summary: label, maintainer_note: 'Local use',
+      },
+      provides: { skills: [{ id: 'local-agent', path: 'skills/local-agent', description_ref: 'SKILL.md' }] },
+      owner_metadata: { cadence: 'on-demand' },
+    }));
+
+    const result = registerFoundryCli().handlers.validate([pkgDir], {});
+    assert.equal(result.ok, true, JSON.stringify(result.errors));
+    assert.deepEqual(result.warnings, []);
+    const built = buildPackage(pkgDir, { writeLock: true });
+    assert.ok(built.lock.paths.includes('skills/local-agent/SKILL.md'));
+    assert.equal(validatePackage(pkgDir).ok, true);
+  });
+
   it('aligns computeReleaseLock and validatePackage with @opl/pack buildPackage and rejects tampered lock', () => {
     const root = makeTempDir();
     const pkgDir = path.join(root, 'built-agent');

@@ -11,7 +11,7 @@
 - 新 Package/Agent 通过 installed descriptor 动态发现；不得新增固定 Package、Agent、Plugin 或 Module 清单，也不得让 App starter profile 反向成为 Framework registry。
 - Package 依赖只声明 required/optional presence 与可调用入口。稳定 identity 只能兼容扩展；删除旧 identity 前须有 fresh no-active-consumer proof。
 - 平台原生 carrier 负责实际生命周期；Framework 只在已证实的平台缺口处提供薄 adapter，不复制 resolver、lock、payload、LKG 或平行 currentness。
-- 跨仓边界变更以相关 machine-readable contract 和真实 consumer 为依据。默认验证入口：`scripts/verify.sh`。
+- 跨仓边界变更以相关接口和真实 consumer 为依据。Tier 2 智能体默认采用 [Minimal Profile](docs/policies/standard-agent-repo-structure.md)，按实际集成需要声明接口。默认验证入口为 `scripts/verify.sh`。
 - 所有新增或保留的执行限制遵循[必要性与作用范围政策](docs/policies/engineering-boundary-policy.md)：以具体可达故障证明必要性，优先缩小到受影响的操作；旧实现、合同或测试不能单独证明应收紧。开发验证、普通质量债与可选能力故障不得套用发布或不可逆操作的全局门禁。
 - 第三方 PR 只是提案。合并前核对用户确认的原始意图、当前默认行为和权限边界；增加平台、模型或适配器不得静默放宽安全约束或缩小既有能力。修改 PR 内的 contract 和通过 CI 不能证明产品变更已获认可；默认行为变化必须有独立的必要性证据，扩展路径与原默认路径分别验证。
 - 贡献按[三档信任与准入政策](docs/policies/third-party-contribution-admission-policy.md)处理：本人/自用账号直接信任并合并；指定 repo 合作者以信任为主并核对最新 SSOT；其余第三方以审慎质疑为起点，改行为或加功能前先读目标仓产品设计理念与非目标边界，区分“原 PR 是否可合”与“背后真实问题是否值得承接”，谨慎前提下以自主推进闭环为主、极少数重大设计/不可逆取舍才交人工决策，且每项判断均须沿用提出者语言公开回复并回读；身份仅按可信主线数字 ID 与精确 repo 判定，不得从写权限、历史合并或待审 PR 自改名单推导豁免。

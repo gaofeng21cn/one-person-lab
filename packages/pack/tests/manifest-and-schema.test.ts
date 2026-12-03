@@ -321,7 +321,6 @@ test('validates all spec-01 Samples A-D against Zod SSOT and generated JSON Sche
 
   const jsonSchema = JSON.parse(fs.readFileSync(schemaFilePath, 'utf8')) as Record<string, unknown>;
   assert.equal(jsonSchema.$schema, 'https://json-schema.org/draft/2020-12/schema');
-  assert.equal(jsonSchema.additionalProperties, false);
   const defs = jsonSchema.$defs as Record<string, unknown>;
   assert.ok(defs.I18nText);
   assert.ok(defs.CommandEntrypoint);
@@ -387,7 +386,7 @@ test('supports both spec-01 and PROJECT.md permissions.connections shapes and de
   );
 });
 
-test('enforces Tier 1, Tier 2, Tier 3 UI boundaries and rejects legacy unknown fields', () => {
+test('enforces Tier 1, Tier 2 and Tier 3 UI boundaries', () => {
   const base = {
     schema_version: 'opl.package.v2',
     identity: {
@@ -399,12 +398,6 @@ test('enforces Tier 1, Tier 2, Tier 3 UI boundaries and rejects legacy unknown f
       publisher: 'one-person-lab',
     },
   };
-
-  // Legacy unknown keys rejected
-  assert.throws(
-    () => parsePackageManifestV2({ ...base, codex_surface: { plugin_id: 'ui-test' } }),
-    PackError,
-  );
 
   // Tier 1: views without contribution_handler rejected
   assert.throws(
