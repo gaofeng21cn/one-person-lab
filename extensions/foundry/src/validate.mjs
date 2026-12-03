@@ -90,7 +90,6 @@ function validateI18nText(val, pathPrefix, errors) {
     errors.push({ code: 'INVALID_I18N_TEXT', path: pathPrefix, message: 'Expected bilingual I18nText object.' });
     return false;
   }
-  checkUnknownKeys(val, new Set(['zh-CN', 'en-US']), pathPrefix, errors);
   if (!isNonEmptyString(val['zh-CN'], 2000)) {
     errors.push({ code: 'INVALID_I18N_TEXT', path: `${pathPrefix}.zh-CN`, message: 'Expected non-empty zh-CN text.' });
   }
@@ -309,13 +308,6 @@ export function validatePackage(targetDir) {
     return { ok: false, exit_code: 2, dir: absDir, package_id: null, intent: null, version: null, errors, warnings, checks };
   }
 
-  checkUnknownKeys(
-    manifest,
-    new Set(['schema_version', 'identity', 'dependencies', 'permissions', 'provides', 'ui', 'distribution', 'host_hints']),
-    '$',
-    errors,
-  );
-
   if (manifest.schema_version !== 'opl.package.v2') {
     errors.push({ code: 'INVALID_SCHEMA_VERSION', path: 'schema_version', message: "schema_version must equal 'opl.package.v2'." });
   } else {
@@ -330,16 +322,6 @@ export function validatePackage(targetDir) {
   if (!isRecord(idObj)) {
     errors.push({ code: 'INVALID_IDENTITY', path: 'identity', message: 'identity object is required.' });
   } else {
-    checkUnknownKeys(
-      idObj,
-      new Set([
-        'id', 'version', 'intent', 'name', 'summary', 'description', 'publisher',
-        'license', 'icon', 'repository', 'homepage', 'maturity', 'keywords',
-        'routing_summary', 'default_prompts', 'home_shortcuts',
-      ]),
-      'identity',
-      errors,
-    );
     if (typeof idObj.id !== 'string' || !KEBAB_ID_RE.test(idObj.id) || idObj.id.length > 128) {
       errors.push({ code: 'INVALID_ID', path: 'identity.id', message: 'identity.id must be lowercase kebab-case.' });
     } else {
@@ -392,7 +374,6 @@ export function validatePackage(targetDir) {
     if (!isRecord(manifest.dependencies)) {
       errors.push({ code: 'INVALID_DEPENDENCIES', path: 'dependencies', message: 'dependencies must be an object.' });
     } else {
-      checkUnknownKeys(manifest.dependencies, new Set(['opl_base', 'packages', 'runtimes']), 'dependencies', errors);
       if (Array.isArray(manifest.dependencies.packages)) {
         const seen = new Set();
         manifest.dependencies.packages.forEach((dep, idx) => {
@@ -455,21 +436,10 @@ export function validatePackage(targetDir) {
     if (!isRecord(provides)) {
       errors.push({ code: 'INVALID_PROVIDES', path: 'provides', message: 'provides must be an object.' });
     } else {
-      checkUnknownKeys(
-        provides,
-        new Set([
-          'agent', 'cli_bin', 'skills', 'mcp_servers', 'connection_providers',
-          'channels', 'remote_companion_connectors', 'executors', 'cli_extensions', 'contribution_handler',
-        ]),
-        'provides',
-        errors,
-      );
-
       if (provides.agent !== undefined) {
         if (!isRecord(provides.agent)) {
           errors.push({ code: 'INVALID_AGENT_PROVIDES', path: 'provides.agent', message: 'provides.agent must be an object.' });
         } else {
-          checkUnknownKeys(provides.agent, new Set(['stages_ref', 'authority_entrypoint']), 'provides.agent', errors);
           if (provides.agent.stages_ref !== undefined) {
             const stagesFile = checkRegularFile(absDir, provides.agent.stages_ref, 'provides.agent.stages_ref', errors);
             if (stagesFile) {
@@ -610,7 +580,6 @@ export function validatePackage(targetDir) {
     if (!isRecord(manifest.ui)) {
       errors.push({ code: 'INVALID_UI', path: 'ui', message: 'ui must be an object.' });
     } else {
-      checkUnknownKeys(manifest.ui, new Set(['declarative', 'dsh_client', 'mcp_apps']), 'ui', errors);
       const decl = manifest.ui.declarative;
       if (decl !== undefined) {
         if (!isRecord(decl)) {
@@ -827,10 +796,6 @@ export function validatePackage(targetDir) {
         errors.push({ code: 'INVALID_RELEASE_LOCK', path: 'opl-release.lock.json', message: err instanceof Error ? err.message : String(err) });
       }
     }
-  }
-
-  if (intent === 'agent' && !provides?.agent?.stages_ref) {
-    warnings.push('Agent package does not declare provides.agent.stages_ref.');
   }
 
   const ok = errors.length === 0;

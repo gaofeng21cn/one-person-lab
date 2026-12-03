@@ -121,7 +121,7 @@ export const SettingsDestinationSchema = z.enum(SETTINGS_DESTINATIONS).meta({
 });
 
 export const I18nTextSchema = z
-  .strictObject({
+  .object({
     'zh-CN': z.string().trim().min(1).max(2000),
     'en-US': z.string().trim().min(1).max(2000),
   })
@@ -148,17 +148,17 @@ export const ModuleOrCommandEntrypointSchema = z.discriminatedUnion('kind', [
   ModuleEntrypointSchema,
 ]);
 
-export const HomeShortcutSchema = z.strictObject({
+export const HomeShortcutSchema = z.object({
   id: ScopedIdSchema,
   label: I18nTextSchema,
   default_visible: z.boolean().optional(),
-  target: z.strictObject({
+  target: z.object({
     kind: z.enum(['agent', 'mcp_app', 'dsh_panel', 'command']),
     ref: z.string().trim().min(1).max(256),
   }),
 });
 
-export const PackageDependencySchema = z.strictObject({
+export const PackageDependencySchema = z.object({
   id: KebabIdSchema,
   version: z.string().trim().min(1).max(64).optional(),
   optional: z.boolean().optional(),
@@ -167,7 +167,7 @@ export const PackageDependencySchema = z.strictObject({
   required_module_ids: z.array(ScopedIdSchema).optional(),
 });
 
-export const RuntimeDependencySchema = z.strictObject({
+export const RuntimeDependencySchema = z.object({
   name: z.string().trim().min(1).max(64),
   version: z.string().trim().min(1).max(64).optional(),
   optional: z.boolean().optional(),
@@ -194,7 +194,7 @@ export const ConnectionPermissionSchema = z.union([
   GrantConnectionPermissionSchema,
 ]);
 
-export const DeclarativeActionSchema = z.strictObject({
+export const DeclarativeActionSchema = z.object({
   id: ScopedIdSchema,
   label: I18nTextSchema,
   action_ref: z.string().trim().min(1).max(256),
@@ -202,7 +202,7 @@ export const DeclarativeActionSchema = z.strictObject({
   effect_timing: z.enum(['immediate', 'next_task', 'restart_required']).optional(),
 });
 
-export const DeclarativeViewSchema = z.strictObject({
+export const DeclarativeViewSchema = z.object({
   id: ScopedIdSchema,
   view_type: z.enum(DECLARATIVE_VIEW_TYPES),
   slot: z.enum(DECLARATIVE_VIEW_SLOTS),
@@ -214,7 +214,7 @@ export const DeclarativeViewSchema = z.strictObject({
   sort_order: z.number().int().optional(),
 });
 
-export const DeclarativeSettingsFormSchema = z.strictObject({
+export const DeclarativeSettingsFormSchema = z.object({
   id: ScopedIdSchema,
   destination: SettingsDestinationSchema,
   title: I18nTextSchema,
@@ -225,7 +225,7 @@ export const DeclarativeSettingsFormSchema = z.strictObject({
   sort_order: z.number().int().optional(),
 });
 
-export const DeclarativeNavigationItemSchema = z.strictObject({
+export const DeclarativeNavigationItemSchema = z.object({
   id: ScopedIdSchema,
   label: I18nTextSchema,
   view_id: ScopedIdSchema,
@@ -233,9 +233,9 @@ export const DeclarativeNavigationItemSchema = z.strictObject({
 });
 
 export const OplPackageManifestV2Schema = z
-  .strictObject({
+  .object({
     schema_version: z.literal('opl.package.v2'),
-    identity: z.strictObject({
+    identity: z.object({
       id: KebabIdSchema,
       version: SemverSchema,
       intent: z.enum(['agent', 'app', 'extension', 'channel']),
@@ -254,7 +254,7 @@ export const OplPackageManifestV2Schema = z
       home_shortcuts: z.array(HomeShortcutSchema).max(20).optional(),
     }),
     dependencies: z
-      .strictObject({
+      .object({
         opl_base: z.string().trim().min(1).max(64).optional(),
         packages: z.array(PackageDependencySchema).optional(),
         runtimes: z.array(RuntimeDependencySchema).optional(),
@@ -286,17 +286,17 @@ export const OplPackageManifestV2Schema = z
       })
       .optional(),
     provides: z
-      .strictObject({
+      .object({
         module_ids: z.array(ScopedIdSchema).optional(),
         agent: z
-          .strictObject({
+          .object({
             stages_ref: RelativePosixPathSchema.optional(),
             authority_entrypoint: CommandEntrypointSchema.optional(),
           })
           .optional(),
         cli_bin: z
           .array(
-            z.strictObject({
+            z.object({
               name: KebabIdSchema,
               path: RelativePosixPathSchema,
             }),
@@ -304,7 +304,7 @@ export const OplPackageManifestV2Schema = z
           .optional(),
         skills: z
           .array(
-            z.strictObject({
+            z.object({
               id: ScopedIdSchema,
               path: RelativePosixPathSchema,
               exposure: z.enum(['default', 'opt_in']).optional(),
@@ -313,7 +313,7 @@ export const OplPackageManifestV2Schema = z
           .optional(),
         mcp_servers: z
           .array(
-            z.strictObject({
+            z.object({
               id: ScopedIdSchema,
               transport: z.enum(['stdio', 'streamable_http']),
               command: z.string().trim().min(1).optional(),
@@ -325,12 +325,12 @@ export const OplPackageManifestV2Schema = z
           .optional(),
         connection_providers: z
           .array(
-            z.strictObject({
+            z.object({
               provider_type: z.string().trim().min(1).max(128),
               entrypoint: ModuleOrCommandEntrypointSchema,
               capabilities: z
                 .array(
-                  z.strictObject({
+                  z.object({
                     id: ScopedIdSchema,
                     title: I18nTextSchema,
                     risk: z.enum(['read', 'local_write', 'external_write']),
@@ -342,7 +342,7 @@ export const OplPackageManifestV2Schema = z
           .optional(),
         channels: z
           .array(
-            z.strictObject({
+            z.object({
               channel_id: ScopedIdSchema,
               entrypoint: ModuleEntrypointSchema,
             }),
@@ -350,7 +350,7 @@ export const OplPackageManifestV2Schema = z
           .optional(),
         remote_companion_connectors: z
           .array(
-            z.strictObject({
+            z.object({
               channel_id: ScopedIdSchema,
               entrypoint: ModuleEntrypointSchema,
             }),
@@ -358,7 +358,7 @@ export const OplPackageManifestV2Schema = z
           .optional(),
         executors: z
           .array(
-            z.strictObject({
+            z.object({
               executor_id: ScopedIdSchema,
               entrypoint: ModuleEntrypointSchema,
               models: z.array(z.string().trim().min(1)).optional(),
@@ -367,7 +367,7 @@ export const OplPackageManifestV2Schema = z
           .optional(),
         cli_extensions: z
           .array(
-            z.strictObject({
+            z.object({
               namespace: KebabIdSchema,
               entrypoint: ModuleOrCommandEntrypointSchema,
             }),
@@ -377,16 +377,16 @@ export const OplPackageManifestV2Schema = z
       })
       .optional(),
     ui: z
-      .strictObject({
+      .object({
         declarative: z
-          .strictObject({
+          .object({
             navigation: z.array(DeclarativeNavigationItemSchema).optional(),
             settings_forms: z.array(DeclarativeSettingsFormSchema).optional(),
             views: z.array(DeclarativeViewSchema).optional(),
           })
           .optional(),
         dsh_client: z
-          .strictObject({
+          .object({
             client_entry: DshEntryPathSchema,
             host_entry: DshEntryPathSchema.optional(),
             slots: z.array(z.enum(DSH_CLIENT_SLOTS)).min(1),
@@ -395,7 +395,7 @@ export const OplPackageManifestV2Schema = z
           .optional(),
         mcp_apps: z
           .array(
-            z.strictObject({
+            z.object({
               id: ScopedIdSchema,
               title: I18nTextSchema,
               mcp_server_id: ScopedIdSchema,
@@ -436,9 +436,9 @@ export const OplPackageManifestV2Schema = z
       })
       .optional(),
     host_hints: z
-      .strictObject({
+      .object({
         codex: z
-          .strictObject({
+          .object({
             sync_enabled: z.boolean().optional(),
             plugin_name: z
               .string()
