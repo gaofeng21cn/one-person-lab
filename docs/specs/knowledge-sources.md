@@ -35,7 +35,7 @@ App／Studio 的“设置 → 资料与连接 → 资料库”读取 `app_state.
 
 `opl workspace sources list|add|remove`、`opl workspace snapshot`、`opl workspace writeback` 与 `knowledge_source_*` App actions 共用 [`WorkspaceService`](../../packages/workspace/src/service.ts)。配置、授权修改和断开绑定要求确认及精确 revision，写后立即回读。断开只移除当前工作区对此来源的选择，保留原文、registry、其他工作区授权及必要知识声明；重新连接沿原来源身份完成。
 
-来源是否可用与知识条目是否仍适合召回分别呈现。授权正常、原文字节与接受版本一致的来源，不因其中历史记录到达复核期限而显示来源故障。`knowledge_health` 保留当前可用、待复核、已退役和正文不可用的数量，以及待复核条目的知识 ID 与原因；详情可据此显示“6 项可用，2 项待复核”。正文漂移、文件不可读及无效接受记录仍要求处理。来源检查不延长复核日期，不修改正文；过期条目继续被原召回流程排除，必要知识或行动前复核缺口仍阻止对应执行。
+来源是否可用与知识条目是否仍适合召回分别呈现。`knowledge_health` 保留当前可用、待复核、已退役和正文不可用的数量，以及待复核条目的知识 ID 与原因。可读性以访问授权和磁盘文件为准。来源检查不延长复核日期，不修改正文；过期条目继续被原召回流程排除，必要知识或行动前复核缺口仍阻止对应执行。
 
 简单表单保留现有授权边界：多条项目/领域/范围 grant 由来源 owner 管理；同 registry 绑定多个来源时，不允许通过编辑一个来源扩大其他来源的 scope。UI 根据 `access_editable`、`scope_expansion_allowed` 和现有范围选项说明可执行动作。机器字段与安全边界由 [`packages/workspace/src/`](../../packages/workspace/src/index.ts) 持有。
 
@@ -54,7 +54,7 @@ App／Studio 的“设置 → 资料与连接 → 资料库”读取 `app_state.
 | 提案修订证据 | `<workspace>/shared/memory/knowledge-writeback/` | 提案、审阅、基础版本、恢复意图与应用回执 |
 | 原处编辑接受证据 | `<workspace>/shared/memory/knowledge-source-reviews/` | 审阅时的正文、registry 基础版本、接受意图与回执 |
 
-条目使用 `scope: {kind, id}`、`content_kind`、`body_ref`、`applicability`、接受状态与复核时间。包内正文使用 `repo_path`；私有正文使用 `source_path`，由 `source_id` 找到已绑定来源，再以相对 `ref` 和 `sha256` 核验已接受版本。Blueprint 的 `memory_policy.knowledge_requirements` 描述语义需求；如需将语义 owner 绑定到精确条目，使用控制面提供的 `requirement_bindings: [{requirement_id, semantic_owner_ref, owner_id, knowledge_ids}]`，不把 Blueprint 逻辑引用当作来源授权。
+条目使用 `scope: {kind, id}`、`content_kind`、`body_ref`、`applicability`、接受状态与复核时间。包内正文使用 `repo_path`。私有正文使用 `source_path`，由 `source_id` 找到已绑定来源，再以相对 `ref` 读取磁盘上的正文。`sha256` 记录来源版本。Blueprint 的 `memory_policy.knowledge_requirements` 描述语义需求；如需将语义 owner 绑定到精确条目，使用控制面提供的 `requirement_bindings: [{requirement_id, semantic_owner_ref, owner_id, knowledge_ids}]`，不把 Blueprint 逻辑引用当作来源授权。
 
 `source_id` 标识来源，`knowledge_id` 标识知识对象，`scope.id` 标识所属用户、主题或项目，domain 标识消费者。来源授权同时核对工作区、domain，以及声明的项目与 scope 限制。工作区 binding 不自动扩大 registry grant。项目范围通过显式的 scope 绑定选择，目录名不授予项目知识访问权。
 
@@ -110,6 +110,8 @@ opl workspace writeback propose|commit ... --json
 ```
 
 `snapshot` 的输出绑定私有正文引用与当次校验结果；公开回读保留引用与回执。冻结正文不会因普通源文修订而悄悄变化，但后续读取仍核对访问授权。任务声明为必要的知识失效时，依赖它的工作不得通过静默默认值继续。
+
+`WorkspaceService.readSnapshotFile` 按快照清单选择文件，在来源根目录内读取最新 UTF-8 正文，并返回实际 `sha256`、清单中的 `expected_sha256` 及差异标记 `drifted`。需要按清单校验时，调用方可传入 `strict_digest: true` 或 `allow_drifted: false`，摘要不一致时返回 `REVISION_CONFLICT`。
 
 ## 来源查询与修订写回
 
