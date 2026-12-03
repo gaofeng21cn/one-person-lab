@@ -1,7 +1,7 @@
 {
   "schema_version": "opl_whitepaper_artifact_verification.v2",
   "status": "whitepaper_artifact_verified",
-  "generated_at": "2026-11-24T06:34:13.077Z",
+  "generated_at": "2026-12-03T07:17:16.416Z",
   "publication_date": "2026-08-15",
   "claim_boundary": {
     "artifact_render_verified": true,
@@ -11,7 +11,7 @@
     "domain_ready": false
   },
   "source_git": {
-    "commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+    "commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
     "branch": "main",
     "tracked_dirty": false
   },
@@ -19,20 +19,20 @@
   "source_profile_sha256": "da3faee5e83c924dda611682f5f28b77993f3ffe98c491bbff087c6eb1bf5518",
   "source_profile_size": 584,
   "source_markdown": "docs/whitepapers/opl-framework-whitepaper.md",
-  "source_markdown_sha256": "861a2009a9b2f441bc12de9757b3309361d6eacffa0c0a51802af320c0af6a47",
-  "source_markdown_size": 17352,
+  "source_markdown_sha256": "00c31c73c2807302c5a0d079c82425976b970e89b7ee7eb233dcdbab0562c19b",
+  "source_markdown_size": 19319,
   "generated_markdown": "docs/site/latest/whitepapers/opl-framework-whitepaper.md",
-  "generated_markdown_sha256": "861a2009a9b2f441bc12de9757b3309361d6eacffa0c0a51802af320c0af6a47",
-  "generated_markdown_size": 17352,
+  "generated_markdown_sha256": "00c31c73c2807302c5a0d079c82425976b970e89b7ee7eb233dcdbab0562c19b",
+  "generated_markdown_size": 19319,
   "generated_html": "docs/site/latest/whitepapers/opl-framework-whitepaper.html",
-  "generated_html_sha256": "6e9290244baa84ab98e98988abda101a72e6cb969aeaafb4bfa718f18e2fa8ce",
-  "generated_html_size": 21791,
+  "generated_html_sha256": "30d261ab267d1c50baf4a9016686a6da8ee376a49894f0210e00b4a50a00a163",
+  "generated_html_size": 24159,
   "generated_pdf": "docs/site/latest/whitepapers/opl-framework-whitepaper.pdf",
-  "generated_pdf_sha256": "873d45530ba6a1a0b5c78eeabe80636b068fc979f142cea95de534789e3f612d",
-  "generated_pdf_size": 167117,
+  "generated_pdf_sha256": "715426bbbc56674f699b2e9b9d386c42a90119b213355600b04b715dd69126e3",
+  "generated_pdf_size": 179135,
   "temp_markdown": "tmp/pdfs/opl-framework-whitepaper/opl-framework-whitepaper.pandoc.md",
   "rendered_dir": "tmp/pdfs/opl-framework-whitepaper/rendered",
-  "rendered_pages": 6,
+  "rendered_pages": 7,
   "rendered_page_hashes": [
     {
       "page": "page-1.png",
@@ -41,31 +41,36 @@
     },
     {
       "page": "page-2.png",
-      "sha256": "f289b3aa0ebedd5fc512d84ee4bfdf291394cf4d43a0bba5d700e9ab527d7ac9",
-      "size": 97625
+      "sha256": "2b0c9a990fd812267d67ca365c3412bbc09753e6b2638e4857358fe0400eee0d",
+      "size": 95591
     },
     {
       "page": "page-3.png",
-      "sha256": "a46c1b716ac3f0aeceace34bcee7cde8f4de94bdb55ef72b19152fb3b644a345",
-      "size": 449025
+      "sha256": "ff95de87158f022ad7563489e7b18e01efa42d2089c93df0e693a5994789c92d",
+      "size": 490862
     },
     {
       "page": "page-4.png",
-      "sha256": "d7976c5699744fef635cc557ba0f52f6fc32da6c7f4ffd02f82fc957728f0466",
-      "size": 549155
+      "sha256": "9839ef0a54d191eef40e03c1d2fb16539869b8485d06d69e93eee1d894d7536c",
+      "size": 583890
     },
     {
       "page": "page-5.png",
-      "sha256": "86a81d8afa561cf4e356bfc4adfb808c4e7f2d60a7ccd7e22e34a229a6634cef",
-      "size": 480214
+      "sha256": "45b80ead3d52228e11498fd90f4ad78530ca8c98dd6dafe8cb8ebcf640e67220",
+      "size": 511079
     },
     {
       "page": "page-6.png",
-      "sha256": "40307de226d0924aaf81c83217d7271bd104b0353b4666dc2cca908546c8e77b",
-      "size": 383527
+      "sha256": "5c00f72554d5bc18e14d6af7ca46c2951afcde422996c561d9ab35c8deb3c8f2",
+      "size": 422927
+    },
+    {
+      "page": "page-7.png",
+      "sha256": "e52103068ec12cb72f98257de1da708d8a1278be2803e8d8aa42f6ef12147467",
+      "size": 17100
     }
   ],
-  "pdf_pages": 6,
+  "pdf_pages": 7,
   "pdf_page_size_pts": {
     "width": 612,
     "height": 792
@@ -76,7 +81,7 @@
   },
   "style_profile": "opl-whitepaper-pandoc-xelatex-v2",
   "renderer": {
-    "repo_commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+    "repo_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
     "builder": {
       "path": "scripts/opl-whitepaper-builder.ts",
       "sha256": "1b9f93e4678d9f74a370d7ca6baf29dbca0636382c6fa443f60f0e6589b514aa",
@@ -96,8 +101,8 @@
     {
       "kind": "html",
       "path": "docs/site/latest/whitepapers/index.html",
-      "sha256": "df7a3392b5e5d55c4942dd0f0785889ca912804bba3cfffa53f06ccb97b30fb8",
-      "size": 7802,
+      "sha256": "08d3c42fe077b484823999240aaa54963feed7657c5de502dd6c3809c76cac30",
+      "size": 7998,
       "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/"
     }
   ],
@@ -124,6 +129,14 @@
     }
   },
   "references": [
+    {
+      "label": "`gaofeng21cn/opl-catalog`",
+      "url": "https://github.com/gaofeng21cn/opl-catalog"
+    },
+    {
+      "label": "`gaofeng21cn/opl-release`",
+      "url": "https://github.com/gaofeng21cn/opl-release"
+    },
     {
       "label": "知识来源与记忆政策",
       "url": "https://github.com/gaofeng21cn/one-person-lab/blob/main/docs/policies/knowledge-source-and-memory-policy.md"
@@ -157,12 +170,32 @@
       "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-app-whitepaper.html"
     },
     {
+      "label": "OPL Agent Apps 与 MiniApp 白皮书",
+      "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-miniapp-whitepaper.html"
+    },
+    {
+      "label": "OPL Cloud 白皮书",
+      "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-cloud-whitepaper.html"
+    },
+    {
+      "label": "OPL Flow 白皮书",
+      "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-flow-whitepaper.html"
+    },
+    {
       "label": "One Person Lab",
       "url": "https://github.com/gaofeng21cn/one-person-lab"
     },
     {
       "label": "One Person Lab App",
       "url": "https://github.com/gaofeng21cn/one-person-lab-app"
+    },
+    {
+      "label": "OPL Catalog",
+      "url": "https://github.com/gaofeng21cn/opl-catalog"
+    },
+    {
+      "label": "OPL Release",
+      "url": "https://github.com/gaofeng21cn/opl-release"
     },
     {
       "label": "OPL Cloud",

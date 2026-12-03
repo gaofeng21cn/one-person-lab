@@ -1,7 +1,7 @@
 {
   "schema_version": "opl_whitepaper_artifact_verification.v2",
   "status": "whitepaper_artifact_verified",
-  "generated_at": "2026-11-24T06:34:43.743Z",
+  "generated_at": "2026-12-03T07:17:41.942Z",
   "publication_date": "2026-11-09",
   "claim_boundary": {
     "artifact_render_verified": true,
@@ -11,7 +11,7 @@
     "domain_ready": false
   },
   "source_git": {
-    "commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+    "commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
     "branch": "main",
     "tracked_dirty": false
   },
@@ -19,17 +19,17 @@
   "source_profile_sha256": "78e7544394a82aa59f93d92d909b4f8e59e0d1d6dafd2a456b1b5f72f7173fde",
   "source_profile_size": 567,
   "source_markdown": "docs/whitepapers/opl-miniapp-whitepaper.md",
-  "source_markdown_sha256": "db8534c3bed07b62c26410cb637e5234bc7db9e46ea3215b957c5ee26af2afdc",
-  "source_markdown_size": 19271,
+  "source_markdown_sha256": "491027a8a779c07d37e3fc5ba32b371b79eb5232e8c0997660a4643d0d5f2499",
+  "source_markdown_size": 19944,
   "generated_markdown": "docs/site/latest/whitepapers/opl-miniapp-whitepaper.md",
-  "generated_markdown_sha256": "db8534c3bed07b62c26410cb637e5234bc7db9e46ea3215b957c5ee26af2afdc",
-  "generated_markdown_size": 19271,
+  "generated_markdown_sha256": "491027a8a779c07d37e3fc5ba32b371b79eb5232e8c0997660a4643d0d5f2499",
+  "generated_markdown_size": 19944,
   "generated_html": "docs/site/latest/whitepapers/opl-miniapp-whitepaper.html",
-  "generated_html_sha256": "f2a38400b5f6e1c7725e3578125a97f4bf3921a6425502f4da2e5cecae93978f",
-  "generated_html_size": 23045,
+  "generated_html_sha256": "55ff2bb640c66180d5813e100af0ee8ec18a996241e438201b09adbb148ff1d2",
+  "generated_html_size": 24067,
   "generated_pdf": "docs/site/latest/whitepapers/opl-miniapp-whitepaper.pdf",
-  "generated_pdf_sha256": "7145ffc6362aa2982ea235980e27a9ae2d7e2f745af8de63c14029694230111f",
-  "generated_pdf_size": 163375,
+  "generated_pdf_sha256": "9da664370d93ab8142d1601692e7f3cbd1cac112901dde911c48c95596f0e539",
+  "generated_pdf_size": 169805,
   "temp_markdown": "tmp/pdfs/opl-miniapp-whitepaper/opl-miniapp-whitepaper.pandoc.md",
   "rendered_dir": "tmp/pdfs/opl-miniapp-whitepaper/rendered",
   "rendered_pages": 6,
@@ -46,13 +46,13 @@
     },
     {
       "page": "page-3.png",
-      "sha256": "975478bdea7e51a64aff967eb3937e84becd0207b034b931a6cd8b8370e90304",
-      "size": 472804
+      "sha256": "904e5df23cc49d3ba703be4a98d0fa725c0e8319de9c40832a2d59802c492814",
+      "size": 478811
     },
     {
       "page": "page-4.png",
-      "sha256": "dfe6d4b4e1cfff227fd5821f68dd9d32b4de528753496f63c26925a081daba19",
-      "size": 608158
+      "sha256": "296dd18d98a5f37cf2e36bfc21a33f2bc5ff215a1211a49fcf23691c0e660455",
+      "size": 646860
     },
     {
       "page": "page-5.png",
@@ -61,8 +61,8 @@
     },
     {
       "page": "page-6.png",
-      "sha256": "5a3c010955e55569766621b5b1b702f3bcf70cb1bd84961ff74b3a45b90aa29d",
-      "size": 414931
+      "sha256": "1ad335c13729f53b62ceafaf28e49534f767b5183f8995bd6969ff2e7296494e",
+      "size": 432317
     }
   ],
   "pdf_pages": 6,
@@ -76,7 +76,7 @@
   },
   "style_profile": "opl-whitepaper-pandoc-xelatex-v2",
   "renderer": {
-    "repo_commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+    "repo_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
     "builder": {
       "path": "scripts/opl-whitepaper-builder.ts",
       "sha256": "1b9f93e4678d9f74a370d7ca6baf29dbca0636382c6fa443f60f0e6589b514aa",
@@ -96,8 +96,8 @@
     {
       "kind": "html",
       "path": "docs/site/latest/whitepapers/index.html",
-      "sha256": "df7a3392b5e5d55c4942dd0f0785889ca912804bba3cfffa53f06ccb97b30fb8",
-      "size": 7802,
+      "sha256": "08d3c42fe077b484823999240aaa54963feed7657c5de502dd6c3809c76cac30",
+      "size": 7998,
       "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/"
     }
   ],
@@ -135,6 +135,10 @@
     {
       "label": "MCP Apps 官方文档",
       "url": "https://modelcontextprotocol.io/docs/extensions/apps"
+    },
+    {
+      "label": "`gaofeng21cn/opl-release`",
+      "url": "https://github.com/gaofeng21cn/opl-release"
     },
     {
       "label": "OPL Homebrew tap",

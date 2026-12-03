@@ -124,7 +124,7 @@ font-size: 1.9rem;
 <p>从个人使用 AI，到组织 AI 持续工作</p>
 </blockquote>
 <p>发布日期：2026-11-02</p>
-<p>最近修订：2026-11-24</p>
+<p>最近修订：2026-12-03</p>
 <p>适用对象：希望理解 OPL Flow 工作方式的用户、合作者与开发者。</p>
 <p>核心判断：OPL Flow 面向 Agent
 时代构建统一的任务协同层，将人的目标、智能体能力与执行资源组织成持续工作的体系，让任务有序进入、自主推进、跨环境接力，并沉淀为可复查的成果。</p>
@@ -147,10 +147,11 @@ Agent、提供哪些背景、在哪台机器上运行；执行后还要追问进
 <p>这里的“均一化”是工作管理方式的一致：任务都有清楚的目标与归属，进展能够找到，结果能够回读，中断后能够继续。研究、开发与创作仍然使用各自合适的方法，Worker
 保留完成专业工作的判断空间。</p>
 <p>“自动化投递”则是让系统在已有授权内承担日常协调：把新工作交给合适的执行者，把补充要求交给当前负责人，把等待条件恢复后的任务接回执行。需要用户决定时，系统交回一个具体的问题；其余已授权的工作继续向前。</p>
-<p>OPL Flow 是为 Codex 提供工作基线与持久协同能力的可选
-Package。精简的用户
-Profile、能力建议和可复用方法支持日常工作；需要长期推进时，Ledger
-保存目标与进展；需要跨机器接力或受保护的计算资源时，Fleet
+<p>OPL Flow 是面向 Codex 与 AntiGravity
+等主流执行载体的工作基线与多载体协同 Package。精简的用户
+Profile、能力建议和可复用方法支持日常工作（并内置反过度防御与精简治理约束）；需要长期推进或双端交接时，Beads/Dolt
+统一任务账本与零 Token
+路由保存目标、分支认领与完成回执；需要跨机器接力或受保护的计算资源时，Fleet
 提供连续性和容量。用户可以从一台电脑上的一次任务开始，随着工作需要逐步使用这些能力。</p>
 <h2 id="统一管理什么自动推进什么">统一管理什么，自动推进什么</h2>
 <p>任务的内容可以千差万别，接收、交接、跟进和恢复却有共同需要。OPL Flow
@@ -287,7 +288,12 @@ Ledger
 已登记的机器只是候选资源。准备执行时，需要确认它当前在线、环境兼容、资源足够，并且适合承担这项工作。受保护的资源通过租约记录谁在使用、有效期多久，以及何时释放。</p>
 <p>任务等待人工意见或外部条件时，可以保存检查点，并在执行方式允许时释放计算资源。条件恢复后，再取得可用容量继续。若执行结果尚不清楚，先查明实际进展，再决定恢复、释放或重试。</p>
 <p>Fleet 可以利用原生本地执行桥、SSH、CI Runner 和原生 Agent
-连接等已有执行方式，并在统一调度适配层上支持按优先级排队、并发子任务的分组派发与结果汇聚，以及跨节点切换时的受控上下文恢复。工作方法由
+连接等已有执行方式，把异构机器组织为按能力路由的 Runner
+Pool（<code>Filter → Score → Reserve/Bind</code>）：先按能力标签、内存与
+GPU/显存要求过滤候选，再依据专长匹配、在线层级、网络局部性（优先局域网/直连再回退跨网）、空闲余量、节点优先级与资源余量六维透明评分；通过统一
+<code>opl-fleet run</code>
+入口支持按需电源唤醒、实机健康核验、短期租约控制、无可用远端时的零阻塞本地回退以及进展优先协调（progress-first
+reconciliation），同时支持按优先级排队、并发子任务分组派发与跨节点受控上下文恢复。所有脱敏执行摘要沉淀至运行历史库，并投影到决策看板的只读“算力池”视图中。工作方法由
 Router 与 Worker 决定，Fleet
 把环境准备、资源占用和接力条件处理清楚。</p>
 <h2 id="ledger让目标长于执行者">Ledger：让目标长于执行者</h2>
@@ -338,8 +344,9 @@ Router Skill 帮助选择合适入口，当前 Agent
 完成执行。有了需要跨会话管理的目标，再使用
 Ledger；有了跨机器工作或容量需求，再使用 Fleet。</p>
 <p>现有源码已经提供 Ledger 适配、确定性的 Obsidian 归档与 Linear
-状态投影、统一事件收件箱与跨平台后台路由服务、人类决策收件箱与简洁控制入口、带权限与预算边界的结构化交接和结果回执、默认本地执行桥，以及具备优先级排队与分组派发能力的统一
-Fleet
+状态投影、统一事件收件箱与跨平台后台路由服务、人类决策收件箱与简洁控制入口（含只读“算力池”面板）、带权限与预算边界的结构化交接和结果回执、精简治理基线与进展优先协调机制、默认本地执行桥，以及具备六维能力路由评分（含网络层级局部性）、按需电源唤醒、统一
+<code>opl-fleet run</code>、运行历史记录、优先级排队与分组派发能力的
+Fleet Runner Pool
 调度机制。更广泛的跨节点无人值守自治、多机异常自愈与细粒度排队策略，仍沿着真实工作持续打磨与实机验证。具体实现范围由<a href="https://github.com/gaofeng21cn/opl-flow/blob/main/docs/reusable-workflow-architecture.md">工作流架构</a>和
 <a href="https://github.com/gaofeng21cn/opl-flow/blob/main/docs/opl-fleet-architecture.md">Fleet
 架构</a>维护。</p>
@@ -369,6 +376,11 @@ App 白皮书</a>：极薄底座、平权插件生态与连续工作体验。</l
 Cloud 白皮书</a>：在线工作空间、远端资源与对外服务。</li>
 <li><a href="https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/mas-whitepaper.html">MAS
 白皮书</a>：专业领域如何围绕同一研究目标持续推进。</li>
+<li><a href="https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-miniapp-whitepaper.html">OPL
+Agent Apps 与 MiniApp 白皮书</a>：能力包交互界面与 MiniApp
+运行模型。</li>
+<li><a href="https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-capital-compass-whitepaper.html">OPL
+Capital Compass 白皮书</a>：垂直投研智能体领域的最佳实践。</li>
 <li><a href="https://github.com/gaofeng21cn/opl-flow/blob/main/docs/README.md">OPL
 Flow 文档索引</a>：当前架构、安装与操作入口。</li>
 </ul>

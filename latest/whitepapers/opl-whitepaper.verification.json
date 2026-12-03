@@ -1,7 +1,7 @@
 {
   "schema_version": "opl_whitepaper_artifact_verification.v2",
   "status": "whitepaper_artifact_verified",
-  "generated_at": "2026-11-24T06:34:05.647Z",
+  "generated_at": "2026-12-03T07:17:10.816Z",
   "publication_date": "2026-07-13",
   "claim_boundary": {
     "artifact_render_verified": true,
@@ -11,7 +11,7 @@
     "domain_ready": false
   },
   "source_git": {
-    "commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+    "commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
     "branch": "main",
     "tracked_dirty": false
   },
@@ -19,17 +19,17 @@
   "source_profile_sha256": "8af288de40c1dc0fb07170f1b592f4922a428683be1aa6b655acbf0a49c3b2fd",
   "source_profile_size": 517,
   "source_markdown": "docs/whitepapers/opl-whitepaper.md",
-  "source_markdown_sha256": "2647a9026533f9c47c72049533f521d4552ee414fb4ba3bfab2390ed64b0a441",
-  "source_markdown_size": 20619,
+  "source_markdown_sha256": "b6b133d1e3473717e0bf65159da0e1c29d04d2b731ba9d87836b44fdb97b0255",
+  "source_markdown_size": 20700,
   "generated_markdown": "docs/site/latest/whitepapers/opl-whitepaper.md",
-  "generated_markdown_sha256": "2647a9026533f9c47c72049533f521d4552ee414fb4ba3bfab2390ed64b0a441",
-  "generated_markdown_size": 20619,
+  "generated_markdown_sha256": "b6b133d1e3473717e0bf65159da0e1c29d04d2b731ba9d87836b44fdb97b0255",
+  "generated_markdown_size": 20700,
   "generated_html": "docs/site/latest/whitepapers/opl-whitepaper.html",
-  "generated_html_sha256": "3ec1094ba729d017d91eb66523c335e353d2b2d66f0a1921dd601a640c561dbf",
-  "generated_html_size": 2634049,
+  "generated_html_sha256": "ead15951650a4c8f196e7cec61bf563989190bcb8238c08500f3799691772258",
+  "generated_html_size": 2634188,
   "generated_pdf": "docs/site/latest/whitepapers/opl-whitepaper.pdf",
-  "generated_pdf_sha256": "683c0116823d02050cec1d7ec01c79af401fa4a398dc7604180b1f853e2b98a4",
-  "generated_pdf_size": 1821947,
+  "generated_pdf_sha256": "583c2b0bc62c8a7452a8434501805a9e819177a6be6df79b4b26ba1ff3ec3717",
+  "generated_pdf_size": 1824045,
   "temp_markdown": "tmp/pdfs/opl-whitepaper/opl-whitepaper.pandoc.md",
   "rendered_dir": "tmp/pdfs/opl-whitepaper/rendered",
   "rendered_pages": 8,
@@ -46,8 +46,8 @@
     },
     {
       "page": "page-3.png",
-      "sha256": "f7f6508b27b1b32cd62b3f24d17453b0281d32b7257d3ec6e622d515abb4403b",
-      "size": 399901
+      "sha256": "8fe52dd46a930dcfbeac8e152f020b9bc26526c6642c3811c2916711f0491ee9",
+      "size": 400101
     },
     {
       "page": "page-4.png",
@@ -56,13 +56,13 @@
     },
     {
       "page": "page-5.png",
-      "sha256": "6da64fa61ea80e759818cc85aa0db10bbc3ccf076a5b2b2faab9f6afaadddefd",
-      "size": 477528
+      "sha256": "155f802f89e16fa226a13b5a2457c0b1f0fcd41c6e832261204805c026de7cb9",
+      "size": 477407
     },
     {
       "page": "page-6.png",
-      "sha256": "4a617a52f259d69fc105246f91b502cf331ed027e5dd7c5d8f48f07b072369c0",
-      "size": 490677
+      "sha256": "ceb41539ef75068068a8cd1062b9b0733201384afdc9356501fd89b9f0c56227",
+      "size": 490653
     },
     {
       "page": "page-7.png",
@@ -86,7 +86,7 @@
   },
   "style_profile": "opl-whitepaper-pandoc-xelatex-v2",
   "renderer": {
-    "repo_commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+    "repo_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
     "builder": {
       "path": "scripts/opl-whitepaper-builder.ts",
       "sha256": "1b9f93e4678d9f74a370d7ca6baf29dbca0636382c6fa443f60f0e6589b514aa",
@@ -106,8 +106,8 @@
     {
       "kind": "html",
       "path": "docs/site/latest/whitepapers/index.html",
-      "sha256": "df7a3392b5e5d55c4942dd0f0785889ca912804bba3cfffa53f06ccb97b30fb8",
-      "size": 7802,
+      "sha256": "08d3c42fe077b484823999240aaa54963feed7657c5de502dd6c3809c76cac30",
+      "size": 7998,
       "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/"
     }
   ],
@@ -139,20 +139,28 @@
       "url": "https://github.com/gaofeng21cn/med-autoscience"
     },
     {
+      "label": "Med Auto Cast（MAC）",
+      "url": "https://github.com/gaofeng21cn/med-autocast"
+    },
+    {
       "label": "Med Auto Grant（MAG）",
       "url": "https://github.com/gaofeng21cn/med-autogrant"
     },
     {
-      "label": "RedCube AI（RCA）",
-      "url": "https://github.com/gaofeng21cn/redcube-ai"
-    },
-    {
-      "label": "OPL Meta Agent（OMA）",
-      "url": "https://github.com/gaofeng21cn/opl-meta-agent"
+      "label": "Med Auto Practice（MAP）",
+      "url": "https://github.com/gaofeng21cn/med-autopractice"
     },
     {
       "label": "OPL Book Forge（OBF）",
       "url": "https://github.com/gaofeng21cn/opl-bookforge"
+    },
+    {
+      "label": "OPL Capital Compass（OCC）",
+      "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-capital-compass-whitepaper.html"
+    },
+    {
+      "label": "OPL Meta Agent（OMA）",
+      "url": "https://github.com/gaofeng21cn/opl-meta-agent"
     },
     {
       "label": "App 发布合同",

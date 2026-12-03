@@ -1,7 +1,7 @@
 {
   "schema_version": "opl_whitepaper_artifact_verification.v2",
   "status": "whitepaper_artifact_verified",
-  "generated_at": "2026-11-24T06:35:40.043Z",
+  "generated_at": "2026-12-03T07:18:29.054Z",
   "publication_date": "2026-07-13",
   "claim_boundary": {
     "artifact_render_verified": true,
@@ -11,7 +11,7 @@
     "domain_ready": false
   },
   "source_git": {
-    "commit": "c4aae888f4b0b0b3964d1752b2022365b7fddb82",
+    "commit": "9a477c0f2d6b25d6b113bd9cbc7c9389a5c8b405",
     "branch": "main",
     "tracked_dirty": false
   },
@@ -19,17 +19,17 @@
   "source_profile_sha256": "f76cb8e9861dafaf622f4c0183c40210743662289230a0dc4a39833fb901a40d",
   "source_profile_size": 543,
   "source_markdown": "docs/whitepapers/mas-whitepaper.md",
-  "source_markdown_sha256": "36b6bc0019c38b048d794deec3db5d9afc57858a30794e7f08924d9d13cea96b",
-  "source_markdown_size": 19934,
+  "source_markdown_sha256": "661f68ef27f6075b23a0a00ed862f4d968830965fb51ed6e125bcb5d7294fe98",
+  "source_markdown_size": 20242,
   "generated_markdown": "docs/site/latest/whitepapers/mas-whitepaper.md",
-  "generated_markdown_sha256": "36b6bc0019c38b048d794deec3db5d9afc57858a30794e7f08924d9d13cea96b",
-  "generated_markdown_size": 19934,
+  "generated_markdown_sha256": "661f68ef27f6075b23a0a00ed862f4d968830965fb51ed6e125bcb5d7294fe98",
+  "generated_markdown_size": 20242,
   "generated_html": "docs/site/latest/whitepapers/mas-whitepaper.html",
-  "generated_html_sha256": "dfc275000fb1e6089e865c07fb1d27b2459ca74dc0c809c5571724abd16f5e36",
-  "generated_html_size": 2760738,
+  "generated_html_sha256": "149ba28c97d3d95d0ae45a7240f5d3befa44f615ec5ca5d4978405d0c2b38974",
+  "generated_html_size": 2761079,
   "generated_pdf": "docs/site/latest/whitepapers/mas-whitepaper.pdf",
-  "generated_pdf_sha256": "19e6cb1f646160ea41314a835614c6b22f212abb6f4962669afff5ff7e38d1fd",
-  "generated_pdf_size": 2028930,
+  "generated_pdf_sha256": "19ffa7c446593a02080bb828c82b72ee2ef8c5674fffe0ff49e539ea54a5e59c",
+  "generated_pdf_size": 2030378,
   "temp_markdown": "tmp/pdfs/mas-whitepaper/mas-whitepaper.pandoc.md",
   "rendered_dir": "tmp/pdfs/mas-whitepaper/rendered",
   "rendered_pages": 9,
@@ -41,13 +41,13 @@
     },
     {
       "page": "page-2.png",
-      "sha256": "8b8ceaba9b1fc1446667c152f5ef68bcdf01f473dabfdfc264c14210272b4699",
-      "size": 103470
+      "sha256": "ea98fc0c6751809e6e0340b605e055a3803390939788a580b592822eaf83821b",
+      "size": 103682
     },
     {
       "page": "page-3.png",
-      "sha256": "6806548496908b186a34bb909ef511ceaaf746a90fb14c32bdc6442fda9df184",
-      "size": 428827
+      "sha256": "ae0b48a948783d8e81eb1df8376655bcb86ef28b3b7deb9b7a971c32a2f013d0",
+      "size": 428948
     },
     {
       "page": "page-4.png",
@@ -71,13 +71,13 @@
     },
     {
       "page": "page-8.png",
-      "sha256": "e2c54fcdc24a137b682a25d9e11102b78328770f9c7c241862e58d0d9c5de783",
-      "size": 425320
+      "sha256": "4c057266e5b545489ac886b721fd441d93985543f36930665c16b1cc2b37b637",
+      "size": 448092
     },
     {
       "page": "page-9.png",
-      "sha256": "98e02c166fa3f4bbf847993bbb72fd6ae2c77f9e5d6dba4d8b86b4ba32875b25",
-      "size": 99220
+      "sha256": "bf8918fa261487bc50bf15cd962a08f23883b2f0bc2aa15eeadc9de09eaf0960",
+      "size": 109893
     }
   ],
   "pdf_pages": 9,
@@ -91,7 +91,7 @@
   },
   "style_profile": "opl-whitepaper-pandoc-xelatex-v2",
   "renderer": {
-    "repo_commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+    "repo_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
     "builder": {
       "path": "scripts/opl-whitepaper-builder.ts",
       "sha256": "1b9f93e4678d9f74a370d7ca6baf29dbca0636382c6fa443f60f0e6589b514aa",

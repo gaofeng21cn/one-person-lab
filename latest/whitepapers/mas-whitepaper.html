@@ -125,7 +125,7 @@ font-size: 1.9rem;
 </blockquote>
 <!-- Owner: `MedAutoScience`; Purpose: `public_mas_whitepaper_body_source`; State: `active_public_source`; Machine boundary: Human-readable whitepaper body source. Generated HTML/PDF and verification JSON are derived artifacts. Study truth, publication quality, artifact authority, owner receipts, runtime currentness, and submission decisions stay in MAS contracts, source, controller/runtime surfaces, study workspaces, generated artifacts, owner receipts, and human decisions. -->
 <p>发布日期：2026-07-13</p>
-<p>最近修订：2026-11-09</p>
+<p>最近修订：2026-12-03</p>
 <p>适用对象：希望理解 Med Auto Science
 如何帮助医学研究团队推进真实课题，以及为什么 MAS
 的设计适合长期科研任务的医生、PI、研究者、合作者、早期采用者和技术决策者。</p>
@@ -357,7 +357,11 @@ MAS 与研究者持有。</p>
 OPL Framework 与工作台承载。</p>
 <h2 id="与-one-person-lab-的关系">与 One Person Lab 的关系</h2>
 <p>Med Auto Science 是 One Person Lab 系列中的医学研究 Foundry
-Agent。这条边界让每一层只负责自己最擅长的事：</p>
+Agent，以标准的 <code>opl.package.v2</code> 单清单能力包交付（保留必需的
+Scholar Skills 模块，通过轻量化 <code>opl_client</code> 与单源 Codex
+插件载体接入，并采用轻量化论文任务时效校验）。推荐通过 OPL App 启用，由
+OPL Framework（<code>opld</code> 与
+Runway）承接通用运行底座。这条边界让每一层只负责自己最擅长的事：</p>
 <pre class="text"><code>用户的医学研究目标
   -&gt; OPL App / 在线工作台：统一入口、进度、产物、卡点和下一步
       -&gt; OPL Framework：阶段运行、恢复、证据与交接

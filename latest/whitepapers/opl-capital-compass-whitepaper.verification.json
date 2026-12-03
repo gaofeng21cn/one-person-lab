@@ -1,7 +1,7 @@
 {
   "schema_version": "opl_whitepaper_artifact_verification.v2",
   "status": "whitepaper_artifact_verified",
-  "generated_at": "2026-11-24T06:35:50.239Z",
+  "generated_at": "2026-12-03T07:18:36.739Z",
   "publication_date": "2026-11-05",
   "claim_boundary": {
     "artifact_render_verified": true,
@@ -11,7 +11,7 @@
     "domain_ready": false
   },
   "source_git": {
-    "commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+    "commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
     "branch": "main",
     "tracked_dirty": false
   },
@@ -19,17 +19,17 @@
   "source_profile_sha256": "b344018d91f53fce02cacb842b726598cd6b728506bbc33814a8d72ff1bc6cef",
   "source_profile_size": 615,
   "source_markdown": "docs/whitepapers/opl-capital-compass-whitepaper.md",
-  "source_markdown_sha256": "d751d9a98d0a35beb20082e686f6eeb1140136e3718e5b63d7b6e1e5278183a3",
-  "source_markdown_size": 24166,
+  "source_markdown_sha256": "55b4fc2258e2c3eee1f81308455f5da830fa0dfbc5ecd2042af4fbd5089ca2ed",
+  "source_markdown_size": 24298,
   "generated_markdown": "docs/site/latest/whitepapers/opl-capital-compass-whitepaper.md",
-  "generated_markdown_sha256": "d751d9a98d0a35beb20082e686f6eeb1140136e3718e5b63d7b6e1e5278183a3",
-  "generated_markdown_size": 24166,
+  "generated_markdown_sha256": "55b4fc2258e2c3eee1f81308455f5da830fa0dfbc5ecd2042af4fbd5089ca2ed",
+  "generated_markdown_size": 24298,
   "generated_html": "docs/site/latest/whitepapers/opl-capital-compass-whitepaper.html",
-  "generated_html_sha256": "4ffa43e7f2ae16095302e5cc6bbbb230db746de3917570d2aff9603122c061c3",
-  "generated_html_size": 501954,
+  "generated_html_sha256": "bda4d6ccca39a366749174d3c4c1a150841b6ca38b3f2b896efbe0fd40397b95",
+  "generated_html_size": 502108,
   "generated_pdf": "docs/site/latest/whitepapers/opl-capital-compass-whitepaper.pdf",
-  "generated_pdf_sha256": "027ee1f2f3b2957c8e0887e026c7779c39ee7aa7c8c6a900a9e982327b3032ac",
-  "generated_pdf_size": 562292,
+  "generated_pdf_sha256": "73af670facac0868dc090ca237dff7794d37b83f158b9a8f1a900ceaed6f301b",
+  "generated_pdf_size": 562908,
   "temp_markdown": "tmp/pdfs/opl-capital-compass-whitepaper/opl-capital-compass-whitepaper.pandoc.md",
   "rendered_dir": "tmp/pdfs/opl-capital-compass-whitepaper/rendered",
   "rendered_pages": 9,
@@ -46,8 +46,8 @@
     },
     {
       "page": "page-3.png",
-      "sha256": "1fb30cd7940b1c74a041fadb847f4d3a76ab393293cfb0eb0818c1e37fc6c417",
-      "size": 468876
+      "sha256": "4ec8483eecf71c3f8e59f3a44b85b67703e42e56e5ec386a049036dfdfcb3cad",
+      "size": 469074
     },
     {
       "page": "page-4.png",
@@ -71,8 +71,8 @@
     },
     {
       "page": "page-8.png",
-      "sha256": "51edc24be20fee77fddb6589202a32ebd2bd4d8198b874742b24b819533b7722",
-      "size": 511829
+      "sha256": "2965d6da0180abe767cdb62b0bc8f3fc0f1a1e4237b699ed75b1bccc402daa4d",
+      "size": 525758
     },
     {
       "page": "page-9.png",
@@ -91,7 +91,7 @@
   },
   "style_profile": "opl-whitepaper-pandoc-xelatex-v2",
   "renderer": {
-    "repo_commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+    "repo_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
     "builder": {
       "path": "scripts/opl-whitepaper-builder.ts",
       "sha256": "1b9f93e4678d9f74a370d7ca6baf29dbca0636382c6fa443f60f0e6589b514aa",
@@ -111,8 +111,8 @@
     {
       "kind": "html",
       "path": "docs/site/latest/whitepapers/index.html",
-      "sha256": "df7a3392b5e5d55c4942dd0f0785889ca912804bba3cfffa53f06ccb97b30fb8",
-      "size": 7802,
+      "sha256": "08d3c42fe077b484823999240aaa54963feed7657c5de502dd6c3809c76cac30",
+      "size": 7998,
       "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/"
     }
   ],

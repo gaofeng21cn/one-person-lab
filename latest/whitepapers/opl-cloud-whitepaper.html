@@ -129,17 +129,19 @@ Machine boundary: 面向用户的产品愿景源文，不持有服务实现、�
 <blockquote>
 <p>让复杂知识工作跨越本机、私有数据、远端资源与对外服务，仍然保持连续、受控、可复查</p>
 </blockquote>
-<p>发布日期：2026-07-15 最近修订：2026-11-24</p>
+<p>发布日期：2026-07-15 最近修订：2026-12-03</p>
 <p>适用对象：正在使用 AI
-推进科研、基金、汇报、书籍或其他长期知识项目，希望沿用现有工作方式使用在线工作台、协作资源与远端计算，或者把成熟
-Agent 能力提供给外部用户的个人、实验室和机构。</p>
-<p>核心判断：OPL Cloud 让工作从本机自然延伸到在线
-Workspace、私有数据、远端资源、协作和 Agent
-服务，同时让用户持续围绕成果工作，让权限、成本、证据与专业判断各归其位。</p>
+推进科研、基金、汇报、书籍或其他长期知识项目，希望以统一账号和受控权益使用本机
+<code>OPL App</code>、AI
+模型接入、伴生服务与私有软件包，或在需要时启用隔离的在线工作空间与托管智能体环境的个人、实验室和机构。</p>
+<p>核心判断：OPL Cloud 是 One Person Lab
+生态的统一账号、权限与计费治理枢纽和按需托管运行层，先以同一 OPL
+身份零配置打通 AI
+接入、生态权益与按需在线工作空间，让权限、成本与证据各归其位，再随阶段推进逐步展开更丰富的服务交付与跨端工作链。</p>
 <h2 id="定位摘要">定位摘要</h2>
-<p>OPL Cloud 是 One Person Lab
-面向复杂知识工作的云端产品。用户继续围绕问题、材料、阶段、产物和审阅推进工作；系统在背后连接
-AI、在线工作空间、账号策略、数据与计算资源、Agent 服务和可复查证据。</p>
+<p>OPL Cloud 是 One Person Lab 面向复杂知识工作的云端产品。用户以同一个
+OPL 身份在生态中工作；OPL Cloud
+负责统一账号鉴权、伴生服务与私有软件授权、额度与账单治理、按需托管工作空间以及可复查的财务与生命周期证据。</p>
 <p>OPL Cloud
 从复杂知识工作的连续性出发组织云端能力。它让长期工作在环境变化后仍保持上下文连续，让资源使用受到清楚约束，让每份结果都能回到它的来源与责任方。</p>
 <p>OPL Cloud
@@ -219,7 +221,9 @@ API、嵌入组件或托管界面。</li>
 以极薄稳定的本地宿主承载全来源平权的插件生态与统一产品入口， Packages
 提供专业能力，Cloud 提供账号、协作、在线 Workspace、远端资源和治理。
 Cloud 按照项目场景动态接入在线 Workspace、远端资源、协作与对外服务能力；
-本机设备的远程接入（如 OPL Link）仍由独立连接服务持有，外部 AI
+本机设备的远程接入（如 OPL Link）仍由独立连接服务持有，Cloud
+通过短期服务票据实施分级权益门控（发现、控制信令与 LAN/P2P
+默认放行，高成本 TURN/WSS Relay 中转受账号权益治理）；外部 AI
 网关继续保留身份、钱包余额、密钥、路由与用量的权威事实，Cloud
 只做清晰映射与受控治理而不建立第二套账本。
 能力可以持续演进，用户面对的项目、材料、动作、结果和继续入口保持一致；账号、资源、费用与证据责任也不会因为产品演进而转移。</p>
@@ -267,8 +271,8 @@ Agent 服务         OPL Serve
 适合远程访问、协作和托管执行。两者共享同一套产品语言，分别承载同一工作模型在本机与云端的工作面。</p>
 <p>用户可以从本机开始，在需要在线访问或更强资源时选择合适的
 Workspace，再把结果带回原项目。环境改变后，任务身份、材料引用、产物关系和继续入口仍然保留。每个在线
-Workspace
-拥有独立隔离的访问源与清晰的权益边界，开通、授权、升级、删除与退款收口均有明确归属与可复查证据。Workspace
+Workspace 拥有独立隔离的访问源与清晰的权益边界，Serverless
+算力在开通与唤醒前先预检真实可用容量与可用区以避免无算力时提前扣费，开通、授权、升级、删除与退款收口均有明确归属与可复查证据。Workspace
 默认交付 OPL App 及其原生界面，也可以选择已构建的 Agent；默认 App
 直接使用获准的 Runtime Release，不需要虚构 Package 或构建任务。一个
 Workspace 至多有一个当前应用选择，交付状态由 Serve 持有；选择 Agent
@@ -455,7 +459,8 @@ Package、WebUI 和 Runtime 版本被固定进不可变 OCI，Workspace Agent
 的交付状态由 Serve 唯一拥有，不由工作台、Workspace 和 Fabric
 重复维护。</p>
 <p>在平台交付层面，OPL Cloud
-同样把“产品版本”与“部署环境”严格分离：经验证的产品源码与服务固化为摘要绑定的统一后端部署单元与便携候选包，具体机构或自有环境再通过独立的部署配置接入自有计算、存储、数据库与密钥管理，并在挂载私有资源前完成就绪校验。升级与回退始终围绕精确版本与显式环境配置展开，不依赖脆弱的手工拼装。</p>
+同样把“产品版本”与“部署环境”严格分离：Console
+前端静态资源已内嵌至摘要绑定的统一单二进制后端与便携候选包中，具体机构或自有环境再通过独立的部署配置接入自有计算、存储、数据库与密钥管理，并在挂载私有资源前完成就绪校验；管理员可在控制台内直接查看版本并执行受控的前向升级与回滚，不依赖脆弱的手工拼装。</p>
 <h3 id="服务可信">服务可信</h3>
 <p>对外 Agent
 服务有清楚身份、访问政策、运行状态和责任方。API、嵌入组件和托管界面遵循一致的访问、反馈与证据原则，并沿用各自的权益校验与独立访问源边界。</p>
@@ -464,10 +469,18 @@ Package、WebUI 和 Runtime 版本被固定进不可变 OCI，Workspace Agent
 Agent 和必要的人类负责人。</p>
 <h3 id="接力可信">接力可信</h3>
 <p>重要结果带有负责人、输入输出、审阅结果和继续入口。协作成员未来可以重新理解和修订，不依赖某个人记住全部过程。</p>
-<h2 id="本文边界">本文边界</h2>
+<h2 id="本文边界与演进层次">本文边界与演进层次</h2>
 <p>这份白皮书面向用户解释 OPL Cloud
 的设计理念与目标产品边界，回答“为什么这样设计会更好用、更可信”。功能清单、安装说明、服务状态、价格、发布时间与正式公告由对应产品页面提供。</p>
-<p>本文呈现 OPL Cloud 的产品选择与设计承诺。<a href="https://github.com/gaofeng21cn/one-person-lab-cloud/blob/main/docs/architecture.md">架构</a>持有职责边界，<a href="https://github.com/gaofeng21cn/one-person-lab-cloud/blob/main/docs/implementation-architecture.md">实现说明</a>和<a href="https://github.com/gaofeng21cn/one-person-lab-cloud/blob/main/docs/status.md">当前状态</a>分别持有源码路径与验收证据，<a href="https://github.com/gaofeng21cn/one-person-lab-cloud/blob/main/docs/installation.md">安装说明</a>区分公开版本和候选版本。文档、源码与构建不证明具体实例已部署，读者应按对应层次判断实际可用范围。</p>
+<p>需要清晰区分“当前核心能力”与“分期演进目标”：当前核心版本优先落实统一
+OPL 账号与 Gateway 接入、面向 OPL
+客户端/伴生服务/私有软件的统一权益门禁与发现、按需单槽位隔离
+Workspace（交付默认 <code>OPL App</code>
+或不可变构建智能体）以及可对账的财务与生命周期收据；而外部
+<code>API / 嵌入组件 / 托管界面</code> 分发模板、逻辑外部数据连接器（OPL
+Connect）、异构集群/HPC
+调度、本机与云端项目自动同步回流及科研过程血缘证据，则按路线图分期逐步展开。</p>
+<p>本文呈现 OPL Cloud 的产品选择与设计承诺。<a href="https://github.com/gaofeng21cn/one-person-lab-cloud/blob/main/docs/architecture.md">架构</a>持有职责边界，<a href="https://github.com/gaofeng21cn/one-person-lab-cloud/blob/main/docs/implementation-architecture.md">实现说明</a>和<a href="https://github.com/gaofeng21cn/one-person-lab-cloud/blob/main/docs/status.md">当前状态</a>分别持有源码路径与验收证据，<a href="https://github.com/gaofeng21cn/one-person-lab-cloud/blob/main/docs/roadmap.md">路线图</a>持有分期缺口与未决事项，<a href="https://github.com/gaofeng21cn/one-person-lab-cloud/blob/main/docs/installation.md">安装说明</a>区分公开版本和候选版本。文档、源码与构建不证明具体实例已部署，读者应按对应层次判断实际可用范围。</p>
 <h2 id="结语">结语</h2>
 <p>好的云端产品让用户继续思考问题、审阅结果和推进成果，同时在需要时获得更强
 AI、在线工作空间、私有数据连接、远端计算、协作和对外 Agent 服务。</p>

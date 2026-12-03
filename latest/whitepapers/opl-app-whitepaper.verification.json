@@ -1,7 +1,7 @@
 {
   "schema_version": "opl_whitepaper_artifact_verification.v2",
   "status": "whitepaper_artifact_verified",
-  "generated_at": "2026-11-24T06:34:36.275Z",
+  "generated_at": "2026-12-03T07:17:36.298Z",
   "publication_date": "2026-07-13",
   "claim_boundary": {
     "artifact_render_verified": true,
@@ -11,7 +11,7 @@
     "domain_ready": false
   },
   "source_git": {
-    "commit": "412482ac2211b0316a4f8b1b840ed0f0b48a0173",
+    "commit": "94e09368e947d5b78f6bdfa532227b77ca2a6513",
     "branch": "main",
     "tracked_dirty": false
   },
@@ -19,20 +19,20 @@
   "source_profile_sha256": "35ecc872713ee6b484d986bf2afcdfc384a1c7091486f78c72d915914dba51b8",
   "source_profile_size": 597,
   "source_markdown": "docs/whitepapers/opl-app-whitepaper.md",
-  "source_markdown_sha256": "afdc337cbce06b10e08ec4822f628f43fd4213dfb36503bff2c843b8cca8e107",
-  "source_markdown_size": 18834,
+  "source_markdown_sha256": "cd8e18748d0ccadcdb51cc3edc193e85297f4778f3ab32b34308f88519adfe78",
+  "source_markdown_size": 20496,
   "generated_markdown": "docs/site/latest/whitepapers/opl-app-whitepaper.md",
-  "generated_markdown_sha256": "afdc337cbce06b10e08ec4822f628f43fd4213dfb36503bff2c843b8cca8e107",
-  "generated_markdown_size": 18834,
+  "generated_markdown_sha256": "cd8e18748d0ccadcdb51cc3edc193e85297f4778f3ab32b34308f88519adfe78",
+  "generated_markdown_size": 20496,
   "generated_html": "docs/site/latest/whitepapers/opl-app-whitepaper.html",
-  "generated_html_sha256": "0f87995545d7492fb7774a71101d6fc4ff61d9135e6f456bed7a6f1cb86fc3bd",
-  "generated_html_size": 2649997,
+  "generated_html_sha256": "c6f93259f3311b80edc18eafbc403ba3474a03a74500386bc8c6fc1b26bd38c2",
+  "generated_html_size": 2651902,
   "generated_pdf": "docs/site/latest/whitepapers/opl-app-whitepaper.pdf",
-  "generated_pdf_sha256": "fe9e72b037da8249cf07210bf6103c2c4c6b3eff773f4c68bb95b2b5bbb05a2c",
-  "generated_pdf_size": 1878294,
+  "generated_pdf_sha256": "e50371235a1443f0595635117068f2e84f0a065bab06ea56a1804fefea834dfc",
+  "generated_pdf_size": 1888365,
   "temp_markdown": "tmp/pdfs/opl-app-whitepaper/opl-app-whitepaper.pandoc.md",
   "rendered_dir": "tmp/pdfs/opl-app-whitepaper/rendered",
-  "rendered_pages": 7,
+  "rendered_pages": 8,
   "rendered_page_hashes": [
     {
       "page": "page-1.png",
@@ -41,36 +41,41 @@
     },
     {
       "page": "page-2.png",
-      "sha256": "5474f9360a1b5398d2230bc614fa0d21f2f0feec19c9cfe0885b79eef6182c5b",
-      "size": 105719
+      "sha256": "f999443548bcef6ffb8312f1bc76a971f18c0ac8650e37dcfc7dfe588e8beb4d",
+      "size": 105609
     },
     {
       "page": "page-3.png",
-      "sha256": "97ea7dc563ee063f7c7e8ca2a4d33b9e2a463669eb5445cedc681ede1d49d3c5",
-      "size": 761122
+      "sha256": "eb1cae7d79c4d940f9d57f802dd45730aad8102b57034ad1d9b191a1403bf67d",
+      "size": 761348
     },
     {
       "page": "page-4.png",
-      "sha256": "e097e4beb263c02c0b11e1886a99237d93ced470edcbccd0347971de8b755d4c",
-      "size": 471249
+      "sha256": "51edf622514b6d1229338811f71aa0102d61fc5e61557237a5784b9250695063",
+      "size": 485992
     },
     {
       "page": "page-5.png",
-      "sha256": "216c8a77797c4104bd7fdc95a898945ea7e27f364ddccba6c300c0399ad37976",
-      "size": 493712
+      "sha256": "51dab6726c1d10c05b406d6e0a5336680ca0bb057d9c9e11154fb628c52e0aad",
+      "size": 531899
     },
     {
       "page": "page-6.png",
-      "sha256": "1c6214b4e8e042ebbf71387c4f127032d04c2e0fdd98c198a46518bc72ed5aba",
-      "size": 504674
+      "sha256": "52aaa7578058ad595a86473ae2725fff0f6b8908d97c707d16b8ba259459d5fe",
+      "size": 418446
     },
     {
       "page": "page-7.png",
-      "sha256": "6e285c2883dcb1ae98b524e9dcfc737ab21fb3bc307f08f7844611e0986d3a28",
-      "size": 387222
+      "sha256": "ff661356628c99d3d825a4370df9824eede950fec979fa040fa54beef55c5aac",
+      "size": 498566
+    },
+    {
+      "page": "page-8.png",
+      "sha256": "8266d46d005cc7116794b3b4e7c66471fd89a2e7689731cf0cb0e04a0715da34",
+      "size": 110127
     }
   ],
-  "pdf_pages": 7,
+  "pdf_pages": 8,
   "pdf_page_size_pts": {
     "width": 612,
     "height": 792
@@ -81,7 +86,7 @@
   },
   "style_profile": "opl-whitepaper-pandoc-xelatex-v2",
   "renderer": {
-    "repo_commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+    "repo_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
     "builder": {
       "path": "scripts/opl-whitepaper-builder.ts",
       "sha256": "1b9f93e4678d9f74a370d7ca6baf29dbca0636382c6fa443f60f0e6589b514aa",

@@ -1,7 +1,7 @@
 {
   "schema_version": "opl_whitepaper_artifact_verification.v2",
   "status": "whitepaper_artifact_verified",
-  "generated_at": "2026-11-24T06:35:17.858Z",
+  "generated_at": "2026-12-03T07:18:10.329Z",
   "publication_date": "2026-11-02",
   "claim_boundary": {
     "artifact_render_verified": true,
@@ -11,7 +11,7 @@
     "domain_ready": false
   },
   "source_git": {
-    "commit": "cc466e2a28c3046dd620efb3174a9545f0d607a1",
+    "commit": "949594258fd0481d929700dc6bd7391d85b1bd58",
     "branch": "main",
     "tracked_dirty": false
   },
@@ -19,17 +19,17 @@
   "source_profile_sha256": "6b368dfe5aa68fa49d16395873646e3eaa09f56f3d762f8bf387677cbfaaab5b",
   "source_profile_size": 524,
   "source_markdown": "docs/whitepapers/opl-flow-whitepaper.md",
-  "source_markdown_sha256": "d6ecf14dc72fc4fd963c89cc01b3acfae475d7df63239c38296a6fa1153712e1",
-  "source_markdown_size": 19223,
+  "source_markdown_sha256": "75811de683c6f09856941decb79da57ec1adc21e48e88e21044330a969f646e9",
+  "source_markdown_size": 20543,
   "generated_markdown": "docs/site/latest/whitepapers/opl-flow-whitepaper.md",
-  "generated_markdown_sha256": "d6ecf14dc72fc4fd963c89cc01b3acfae475d7df63239c38296a6fa1153712e1",
-  "generated_markdown_size": 19223,
+  "generated_markdown_sha256": "75811de683c6f09856941decb79da57ec1adc21e48e88e21044330a969f646e9",
+  "generated_markdown_size": 20543,
   "generated_html": "docs/site/latest/whitepapers/opl-flow-whitepaper.html",
-  "generated_html_sha256": "bee3a3e5f00e5d470fd45ecf0c43cbb622e24828cd721dbd73ba45accd510b42",
-  "generated_html_size": 23728,
+  "generated_html_sha256": "4b47efcff2102cf72692a33179442ed13f10d15f873b8df2c373e738e245759e",
+  "generated_html_size": 25117,
   "generated_pdf": "docs/site/latest/whitepapers/opl-flow-whitepaper.pdf",
-  "generated_pdf_sha256": "0698b23d73a559bf62f392de8f36a226a4ed03d8ffb22cd5d5da7b2f929d9e87",
-  "generated_pdf_size": 169457,
+  "generated_pdf_sha256": "f4b03c23b5d56dd36225939d148f11c18ca020dd94e2dada03aeba97e5f2faa1",
+  "generated_pdf_size": 176681,
   "temp_markdown": "tmp/pdfs/opl-flow-whitepaper/opl-flow-whitepaper.pandoc.md",
   "rendered_dir": "tmp/pdfs/opl-flow-whitepaper/rendered",
   "rendered_pages": 7,
@@ -46,28 +46,28 @@
     },
     {
       "page": "page-3.png",
-      "sha256": "19b1e361d03cc9e36128e0164c9204ce2c349314b1872caaccab8cba99fb300e",
-      "size": 498196
+      "sha256": "63e7f0c55a26faaf58937b722b4a13a3d3639cfab8b57647a979b24e8482e3b8",
+      "size": 503380
     },
     {
       "page": "page-4.png",
-      "sha256": "14ac68ce81272d8d1aaba8407967216cdc35ae1d49f14534910d419154423378",
-      "size": 426712
+      "sha256": "1196f3be784cb4faadfdde778b2b0e62acf9178771409651a431745f257f67dd",
+      "size": 398997
     },
     {
       "page": "page-5.png",
-      "sha256": "12e78f02b7f39b5369a42df0b6d165026b7db97ac9565f4624ffc5f37fef57a6",
-      "size": 507337
+      "sha256": "f7e9a1d289bbc16bf815aa703fb6cdd9e6fa485d6a51e01d6178de688dd4ccf2",
+      "size": 572382
     },
     {
       "page": "page-6.png",
-      "sha256": "73578ffae7e2a2fbabfd62ac5a97349d29550b4b31aa2055168acf6ac2aad5ac",
-      "size": 512304
+      "sha256": "2b8fea7bb8074ccc4cd0fba4965da7d776ab5aacc0aec1f633ca30ac9dcc96a9",
+      "size": 500679
     },
     {
       "page": "page-7.png",
-      "sha256": "16967e14fcc8bc0f825f8ce0a8f5628919aa7a0ba932b97d6fde29b3811a509e",
-      "size": 165629
+      "sha256": "4fb3c4a0e2f6ee781915d37cae314a319e01ac523956d06a48b5b078d674aa14",
+      "size": 263674
     }
   ],
   "pdf_pages": 7,
@@ -81,7 +81,7 @@
   },
   "style_profile": "opl-whitepaper-pandoc-xelatex-v2",
   "renderer": {
-    "repo_commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+    "repo_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
     "builder": {
       "path": "scripts/opl-whitepaper-builder.ts",
       "sha256": "1b9f93e4678d9f74a370d7ca6baf29dbca0636382c6fa443f60f0e6589b514aa",
@@ -148,6 +148,14 @@
     {
       "label": "MAS 白皮书",
       "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/mas-whitepaper.html"
+    },
+    {
+      "label": "OPL Agent Apps 与 MiniApp 白皮书",
+      "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-miniapp-whitepaper.html"
+    },
+    {
+      "label": "OPL Capital Compass 白皮书",
+      "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-capital-compass-whitepaper.html"
     },
     {
       "label": "OPL Flow 文档索引",

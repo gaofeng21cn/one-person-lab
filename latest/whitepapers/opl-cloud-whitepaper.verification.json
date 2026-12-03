@@ -1,7 +1,7 @@
 {
   "schema_version": "opl_whitepaper_artifact_verification.v2",
   "status": "whitepaper_artifact_verified",
-  "generated_at": "2026-11-24T06:35:10.424Z",
+  "generated_at": "2026-12-03T07:18:04.606Z",
   "publication_date": "2026-07-15",
   "claim_boundary": {
     "artifact_render_verified": true,
@@ -11,7 +11,7 @@
     "domain_ready": false
   },
   "source_git": {
-    "commit": "5c4afdddd893b7e75d9d950c004d690853b49c69",
+    "commit": "1b4a94ac270bfefd112b79c2822163a0adae2916",
     "branch": "main",
     "tracked_dirty": false
   },
@@ -19,35 +19,35 @@
   "source_profile_sha256": "af5210c008db3c70190c84cbe033ffe5b953c009f81d0eefb3a85ae14ae80213",
   "source_profile_size": 622,
   "source_markdown": "docs/whitepapers/opl-cloud-whitepaper.md",
-  "source_markdown_sha256": "5525a4f47eb675b4fe221496da931b49f929d7279086df282a96b27d5d2799d4",
-  "source_markdown_size": 20447,
+  "source_markdown_sha256": "ff476689b50f7a6a5b772eafad3252704772529b00be4f72350d422f82f181f1",
+  "source_markdown_size": 21652,
   "generated_markdown": "docs/site/latest/whitepapers/opl-cloud-whitepaper.md",
-  "generated_markdown_sha256": "5525a4f47eb675b4fe221496da931b49f929d7279086df282a96b27d5d2799d4",
-  "generated_markdown_size": 20447,
+  "generated_markdown_sha256": "ff476689b50f7a6a5b772eafad3252704772529b00be4f72350d422f82f181f1",
+  "generated_markdown_size": 21652,
   "generated_html": "docs/site/latest/whitepapers/opl-cloud-whitepaper.html",
-  "generated_html_sha256": "24fd13f01852428d5d90e94c88636c1d838c06733df7e15c898dff9d6790166d",
-  "generated_html_size": 2405129,
+  "generated_html_sha256": "cd9f725cc0e337ae56b9eb710910e7bceee0b653e0ef2e6f73fb16fafd7ce485",
+  "generated_html_size": 2406399,
   "generated_pdf": "docs/site/latest/whitepapers/opl-cloud-whitepaper.pdf",
-  "generated_pdf_sha256": "659be56adcc7d86fb37dabca866fda204bc7bb2778d356e3147be69acbcf3da2",
-  "generated_pdf_size": 1669775,
+  "generated_pdf_sha256": "1ac96a1c66ebb77c23c9c855c7c1861269903f8bc7c059457bcc62f3a847ed3d",
+  "generated_pdf_size": 1676184,
   "temp_markdown": "tmp/pdfs/opl-cloud-whitepaper/opl-cloud-whitepaper.pandoc.md",
   "rendered_dir": "tmp/pdfs/opl-cloud-whitepaper/rendered",
   "rendered_pages": 9,
   "rendered_page_hashes": [
     {
       "page": "page-1.png",
-      "sha256": "046cbff6e410d41bbbcbbe5d78d51035dcc02966a71c540707b5bfc9dc71d8c6",
-      "size": 92633
+      "sha256": "e84b2f5f6144796a15aac960fa916ff35af622e615291da5398a9dc328e08704",
+      "size": 106175
     },
     {
       "page": "page-2.png",
-      "sha256": "7fa5c5b7254238a943e0bfead383a023c894b5375e6dc584a4465a5398be6893",
-      "size": 157716
+      "sha256": "1dfa920fd7d16e50a22281afb97180a735e3c8efdb7cbec8d5eb2d8eb46c0498",
+      "size": 160488
     },
     {
       "page": "page-3.png",
-      "sha256": "f5c14aac8cd8ec314cd4a923aa96cea70c1629d2df1144331bdcac85374e36dd",
-      "size": 438791
+      "sha256": "c12ef4149979a5f1f2d99495f58fa56ae762085ef36376b538634b03f117e631",
+      "size": 456656
     },
     {
       "page": "page-4.png",
@@ -56,28 +56,28 @@
     },
     {
       "page": "page-5.png",
-      "sha256": "0b773fb724f76be47b4d57fe675662af1fab4347f5fce79af68c8b48b97b40cc",
-      "size": 436247
+      "sha256": "b438643696af5c95d63c930f719467a5b525dc7ffa1e9d047a1dc62bd6223b7e",
+      "size": 455987
     },
     {
       "page": "page-6.png",
-      "sha256": "5d70b00f7cfedbd0d216c687d812a68c4cc57855041de04dd4d9c0c6582aee7d",
-      "size": 461902
+      "sha256": "c4497d336433da70b3bde8ff94e35f3c85304c3978a6a419a8ac6d5e78c429ab",
+      "size": 436518
     },
     {
       "page": "page-7.png",
-      "sha256": "5cb7d3682c03d0189fc54c18a6360b5e26ae2698f147fad2e582c28bb54d599e",
-      "size": 350412
+      "sha256": "5220ce83c9fef586bc46b8e979ba605f299921b1c7991794223c618f3092e695",
+      "size": 358724
     },
     {
       "page": "page-8.png",
-      "sha256": "af195a85cf188966ea4210134b9c1d6a42b4f2966803f1cce296911140a11b35",
-      "size": 353407
+      "sha256": "27001ab5c329633fbc506eb45a09472cbc4cb4fcfc7f6fa64c5fe9ceb6f66924",
+      "size": 318437
     },
     {
       "page": "page-9.png",
-      "sha256": "708f99e6817aece5095a401895ad7382a27260bbd330e5002d567d01a23c2497",
-      "size": 260395
+      "sha256": "8c9f900ac7c5df138ac0f28eacb489147e4c149df199055917c20b309171146c",
+      "size": 402778
     }
   ],
   "pdf_pages": 9,
@@ -91,7 +91,7 @@
   },
   "style_profile": "opl-whitepaper-pandoc-xelatex-v2",
   "renderer": {
-    "repo_commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+    "repo_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
     "builder": {
       "path": "scripts/opl-whitepaper-builder.ts",
       "sha256": "1b9f93e4678d9f74a370d7ca6baf29dbca0636382c6fa443f60f0e6589b514aa",
@@ -142,6 +142,10 @@
     {
       "label": "当前状态",
       "url": "https://github.com/gaofeng21cn/one-person-lab-cloud/blob/main/docs/status.md"
+    },
+    {
+      "label": "路线图",
+      "url": "https://github.com/gaofeng21cn/one-person-lab-cloud/blob/main/docs/roadmap.md"
     },
     {
       "label": "安装说明",

@@ -1,55 +1,55 @@
 {
   "schema_version": "opl_family_whitepaper_build.v1",
   "mode": "preview",
-  "generated_at": "2026-11-24T06:35:50.325Z",
-  "renderer_commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+  "generated_at": "2026-12-03T07:18:36.798Z",
+  "renderer_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
   "builds": [
     {
       "id": "opl-family",
       "repo_slug": "gaofeng21cn/one-person-lab",
-      "git_commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+      "git_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
       "verification": "opl-whitepaper.verification.json"
     },
     {
       "id": "opl-framework",
       "repo_slug": "gaofeng21cn/one-person-lab",
-      "git_commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+      "git_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
       "verification": "opl-framework-whitepaper.verification.json"
     },
     {
       "id": "opl-app",
       "repo_slug": "gaofeng21cn/one-person-lab-app",
-      "git_commit": "412482ac2211b0316a4f8b1b840ed0f0b48a0173",
+      "git_commit": "94e09368e947d5b78f6bdfa532227b77ca2a6513",
       "verification": "opl-app-whitepaper.verification.json"
     },
     {
       "id": "opl-miniapp",
       "repo_slug": "gaofeng21cn/one-person-lab",
-      "git_commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+      "git_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
       "verification": "opl-miniapp-whitepaper.verification.json"
     },
     {
       "id": "opl-cloud",
       "repo_slug": "gaofeng21cn/one-person-lab-cloud",
-      "git_commit": "5c4afdddd893b7e75d9d950c004d690853b49c69",
+      "git_commit": "1b4a94ac270bfefd112b79c2822163a0adae2916",
       "verification": "opl-cloud-whitepaper.verification.json"
     },
     {
       "id": "opl-flow",
       "repo_slug": "gaofeng21cn/opl-flow",
-      "git_commit": "cc466e2a28c3046dd620efb3174a9545f0d607a1",
+      "git_commit": "949594258fd0481d929700dc6bd7391d85b1bd58",
       "verification": "opl-flow-whitepaper.verification.json"
     },
     {
       "id": "mas",
       "repo_slug": "gaofeng21cn/med-autoscience",
-      "git_commit": "c4aae888f4b0b0b3964d1752b2022365b7fddb82",
+      "git_commit": "9a477c0f2d6b25d6b113bd9cbc7c9389a5c8b405",
       "verification": "mas-whitepaper.verification.json"
     },
     {
       "id": "occ",
       "repo_slug": "gaofeng21cn/one-person-lab",
-      "git_commit": "62b385efe180adb53aa5fc5ed9d581d7ba81ef19",
+      "git_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
       "verification": "opl-capital-compass-whitepaper.verification.json"
     }
   ]
