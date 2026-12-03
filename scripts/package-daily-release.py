@@ -80,10 +80,7 @@ def prepare(args):
         git(catalog, 'fetch', 'origin', 'main', '--quiet')
         if git(catalog, 'rev-parse', 'origin/main') != projection_commit:
             raise ReleaseError('Catalog must select fresh canonical main')
-    specs = paths.admitted_package_specs()
-    unknown = set(args.package_id or []) - {s['package_id'] for s in specs}
-    if unknown:
-        raise ReleaseError('Unregistered Package selection: ' + ', '.join(sorted(unknown)))
+    specs = paths.release_package_specs(args.package_id)
     if args.apply:
         configure_token_refresh_from_env()
         git(paths.root, 'config', 'user.name', 'OPL Package Publisher')
@@ -92,8 +89,6 @@ def prepare(args):
     with tempfile.TemporaryDirectory(prefix='opl-daily-owner-') as temporary:
         for spec in specs:
             pid = spec['package_id']
-            if args.package_id and pid not in args.package_id:
-                continue
             if args.apply:
                 projection_commit = refresh_framework_base(paths.root, projection_commit)
             projection_path = paths.manifest(pid)

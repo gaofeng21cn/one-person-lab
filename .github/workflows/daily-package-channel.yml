@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       package_id:
-        description: Optional registered Package to prepare and publish
+        description: Registered Package for on-demand release (blank uses the Catalog daily list)
         required: false
         default: ''
         type: string
@@ -55,7 +55,7 @@ jobs:
         if: inputs.opl_release_control_run_id != ''
         env:
           SELECTED_PACKAGE: ${{ inputs.package_id }}
-        run: test -z "$SELECTED_PACKAGE" || { echo "::error::Central daily dispatch covers all registered Packages without package_id override."; exit 1; }
+        run: test -z "$SELECTED_PACKAGE" || { echo "::error::Central daily dispatch uses the Catalog daily list without a package_id override."; exit 1; }
       - name: Verify centralized daily dispatch
         if: inputs.opl_release_control_run_id != ''
         uses: gaofeng21cn/opl-release/.github/actions/verify-dispatch@01b13ecf3f01b3e8dda7703a3cfa278e2d741417

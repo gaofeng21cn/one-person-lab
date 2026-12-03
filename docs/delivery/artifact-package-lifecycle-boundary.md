@@ -164,13 +164,13 @@ GitHub Release 页面及附件，也不建立 ZIP、wheel 等平行安装包发�
 annotated tag 仍用于绑定正式发布内容；版本说明直接使用仓库文档与源码变更记录，
 不构成第二个发布渠道。README 提供统一安装命令和 OCI 地址。
 
-私有 Package 从其私有 owner 仓库通过薄 workflow 调用同一个 `publish-package.yml`，使用自身 `GITHUB_TOKEN` 与受保护 `release-stable` 环境签名密钥（第一方优先使用随 Framework 交付的 `contracts/opl-framework/keys/private-packages/<package_id>.pub` 公钥验证，或回退已有 `private-package-signing.pub`）。新私有 namespace 先上传固定无敏感内容标记并经只读核验证明 `visibility=private` 与匿名访问拒绝后，再上传源码、manifest 与载荷。跨仓公开分发已获授权的私有源码可使用只读 Deploy Key（`OWNER_SOURCE_READ_KEY_<OWNER>_<REPO>`）或 `OWNER_SOURCE_READ_TOKEN` 检出，并通过 `PUBLIC_SOURCE_ARCHIVE_COMMIT_<OWNER>_<REPO>` 绑定精确源码 commit 授权。公开 `Daily OPL Package Channel` 同步私有包在 `opl-catalog` 的投影并刷新其私有 wrapper pin，不读取私有源码，实际构建与 OCI 推送仍由各自私有 owner 工作流接力。
+私有 Package 从其私有 owner 仓库通过薄 workflow 调用同一个 `publish-package.yml`，使用自身 `GITHUB_TOKEN` 与受保护 `release-stable` 环境签名密钥（第一方优先使用随 Framework 交付的 `contracts/opl-framework/keys/private-packages/<package_id>.pub` 公钥验证，或回退已有 `private-package-signing.pub`）。新私有 namespace 先上传固定无敏感内容标记并经只读核验证明 `visibility=private` 与匿名访问拒绝后，再上传源码、manifest 与载荷。跨仓公开分发已获授权的私有源码可使用只读 Deploy Key（`OWNER_SOURCE_READ_KEY_<OWNER>_<REPO>`）或 `OWNER_SOURCE_READ_TOKEN` 检出，并通过 `PUBLIC_SOURCE_ARCHIVE_COMMIT_<OWNER>_<REPO>` 绑定精确源码 commit 授权。公开 `Daily OPL Package Channel` 同步所选私有包的 Catalog 投影并刷新其私有 wrapper pin，实际构建与 OCI 推送由各自私有 owner 工作流执行。
 
 该规则覆盖全部 package id。未进入 OCI 流程的内部模块由各自 owner descriptor 声明其 carrier 与安装入口。App 等独立安装产物的 Release Bundle 控制面、Schema 与发布说明校验由 `one-person-lab-app` 自行持有；领域质量、资格和运行可用性与软件包发布分别据实记录。
 
 ## 每日稳定发布
 
-`daily-package-channel.yml` 每天检查已准入 Package 的 owner `main`。owner 根目录的
+`daily-package-channel.yml` 每天检查 [Catalog 日更名单](https://github.com/gaofeng21cn/opl-catalog/blob/main/daily-release-packages.json)内已准入 Package 的 owner `main`。其余已登记 Package 在软件中心继续可查，按需指定 `package_id` 手动运行同一发布流程。owner 根目录的
 `release-automation.json` 声明 `daily_patch` 或 `manual`、正式载体生成与验证命令，以及
 额外版本文件（由 `scripts/package_release/owner.py` 中的 `owner_settings` 校验字段结构）。`release_paths`
 把同产品的原生界面、构建脚本等源码纳入变更检测。源码位置、Package
@@ -193,7 +193,7 @@ macOS 内部 build counter 保持递增。已有新版本也重新对齐已声�
 合并后逐树核对正式源码与已经通过 PR CI 的文件树一致；相同字节不重复等待 merge/tag
 再次触发的通用扫描。原生发布 workflow、精确 tag、签名与 OCI 门禁仍独立执行。
 跨仓身份使用 OPL Package Publisher 的短时 GitHub App token，CI 正常触发。App 安装覆盖账号的当前及未来仓库；每日任务根据
-Framework 动态准入和 owner 配置选择发布对象，新 Package 无需重复配置安装范围。
+Catalog 日更名单、Package 发布准入和 owner 配置选择发布对象，新 Package 无需重复配置安装范围。
 未声明 owner 配置、未知可见性和无权读取分别记录，不解释成缺版本或缺产物。
 
 Framework 随后使用 `v2_projection.prepare_v2_projection` 生成 `opl-catalog` v2 投影和目录索引，同一提交移除已失去最后一个目录引用的旧 v2 清单。兼容载荷仍可按当前引用读取，旧版发布可从精确 Catalog 提交追溯。Catalog CI 通过后合入。现有 `publish-package.yml` 消费该不可变 Catalog 快照。每日计划绑定工作流源码、Framework 工具 commit、Catalog 投影 commit、owner 源码、版本、前序 digest 和稳定发布请求 ID。调度器读取计划并派发。公开自动发布使用 Package Release GitHub App 身份和已成功的 Framework 主线日跑提交进入自动环境。发布器将 Catalog 所选版本、源码、载荷摘要和分发权限绑定到当前目录，并为公开 Package 上传标准 `opl.release-receipt.v1`。手动发布使用受保护环境。私有包仍从私有 owner 的固定 Framework wrapper 执行并使用原有私有签名环境，公共调度只读状态与派发，不取得私有签名密钥。发布回执和签名证明同时记录 Framework、Catalog 和 owner 的准确提交。

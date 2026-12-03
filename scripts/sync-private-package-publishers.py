@@ -113,10 +113,11 @@ def sync(root, selected=None, *, catalog=None, controller_source_commit=None):
     controller = Path(__file__).resolve().parents[1]
     results = []
     paths = PackageProjection(root, catalog)
+    selected_ids = paths.release_package_ids(selected)
     for path in paths.manifest_paths():
         manifest = read(path)
         package_id = manifest['package_id']
-        if manifest.get('visibility') != 'authorized_only' or (selected and package_id not in selected):
+        if manifest.get('visibility') != 'authorized_only' or package_id not in selected_ids:
             continue
         result = {'package_id': package_id}
         try:

@@ -154,23 +154,21 @@ def detect(args):
             or (workflow_commit and workflow_commit != controller_commit)):
         raise ReleaseError('Publisher controller must match the exact workflow source commit')
     catalog_commit = git(catalog, 'rev-parse', 'HEAD')
-    specs = paths.admitted_package_specs()
+    specs = paths.release_package_specs(args.package_id)
     public_specs = {spec['package_id']: spec for spec in specs if spec['visibility'] != 'authorized_only'}
     private_specs = {spec['package_id']: spec for spec in specs if spec['visibility'] == 'authorized_only'}
-    unknown = set(args.package_id or []) - (set(public_specs) | set(private_specs))
-    if unknown:
-        raise RuntimeError('Unregistered Package selection: ' + ', '.join(sorted(unknown)))
     preparation = read(args.preparation) if args.preparation else {'packages': []}
     if args.preparation and preparation.get('framework_source_commit') != commit:
         raise ReleaseError('Framework checkout differs from the prepared daily tooling commit')
     if args.preparation and preparation.get('catalog_source_commit') != catalog_commit:
         raise RuntimeError('Catalog checkout differs from the prepared daily projection')
+    selected_ids = {spec['package_id'] for spec in specs}
     blocked = [{'package_id': row['package_id'], 'reason': row['reason']}
-               for row in preparation['packages'] if row['status'] == 'blocked']
+               for row in preparation['packages'] if row['status'] == 'blocked' and row['package_id'] in selected_ids]
     excluded = {row['package_id'] for row in blocked}
     current, candidates, releases = {}, {}, {}
     for pid in sorted(public_specs):
-        if pid in excluded or (args.package_id and pid not in args.package_id):
+        if pid in excluded:
             continue
         try:
             selected_release = read_selected_release(paths, pid)
@@ -190,7 +188,6 @@ def detect(args):
         'owner_managed_packages': {
             pid: {'visibility': 'authorized_only', 'publication_ref': private_specs[pid]['publication_ref']}
             for pid in sorted(private_specs)
-            if not args.package_id or pid in args.package_id
         },
     }
     write(output / 'daily-package-channel-summary.json', summary)
@@ -207,7 +204,7 @@ def detect(args):
             blocked.append({'package_id': pid, 'reason': str(exc)})
     private_entries = []
     for pid in sorted(private_specs):
-        if pid in excluded or (args.package_id and pid not in args.package_id):
+        if pid in excluded:
             continue
         try:
             selected_release = read_selected_release(paths, pid)
@@ -217,7 +214,8 @@ def detect(args):
     dispatch = {
         'surface_kind': 'opl_package_publication_dispatch_plan.v1',
         'source_run_id': os.getenv('GITHUB_RUN_ID', 'local'),
-        'selection_scope': 'selected' if args.package_id else 'all',
+        'selection_scope': 'selected' if args.package_id else 'daily',
+        'selected_package_ids': sorted(selected_ids),
         'workflow_source_commit': workflow_commit or controller_commit,
         'framework_source_commit': commit,
         'catalog_source_commit': catalog_commit,
@@ -228,8 +226,6 @@ def detect(args):
         'needs_owner_release': [],
         'blocked_packages': blocked + plan['violations'],
     }
-    if args.package_id:
-        dispatch['selected_package_ids'] = list(args.package_id)
     for entry in dispatch['packages']:
         entry['expected_catalog_source_commit'] = catalog_commit
     write(output / 'package-publication-dispatch-plan.json', dispatch)

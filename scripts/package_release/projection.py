@@ -69,6 +69,19 @@ class PackageProjection:
             })
         return specs
 
+    def release_package_ids(self, selected=None):
+        if selected:
+            return set(selected)
+        return set(json.loads((self.catalog / 'daily-release-packages.json').read_text()))
+
+    def release_package_specs(self, selected=None):
+        specs = self.admitted_package_specs()
+        ids = self.release_package_ids(selected)
+        unknown = ids - {spec['package_id'] for spec in specs}
+        if selected and unknown:
+            raise ReleaseError('Unregistered Package selection: ' + ', '.join(sorted(unknown)))
+        return [spec for spec in specs if spec['package_id'] in ids]
+
     def manifest(self, package_id):
         if not re.fullmatch(r'[a-z0-9][a-z0-9.-]*', package_id):
             raise ReleaseError('Invalid Package id')
