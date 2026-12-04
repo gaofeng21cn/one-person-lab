@@ -50,10 +50,10 @@ def dispatch_evidence(repository, detections):
     remaining = {str(run['id']) for run in detections}
     evidence = {}
     incomplete = False
-    candidates = workflow_runs(repository, 'daily-package-channel-publication.yml',
+    candidates = workflow_runs(repository, 'daily-package-channel.yml',
                                created=f">={min(run['created_at'] for run in detections)}")
     for run in sorted(candidates, key=lambda row: row['id'], reverse=True):
-        if run['event'] not in ('workflow_run', 'workflow_dispatch'):
+        if run['event'] not in ('schedule', 'workflow_dispatch'):
             continue
         try:
             result = run_artifact(repository, run, f"opl-package-dispatch-result-{run['id']}", 'dispatch-result.json')

@@ -56,13 +56,10 @@ class PackageDailyControlTests(unittest.TestCase):
                          r'(?m)^ +uses: gaofeng21cn/opl-release/.github/actions/verify-dispatch@[0-9a-f]{40}\s*$')
         self.assertIn('opl-release-receipt-opl-framework-package-${{ github.run_id }}', daily_yml)
         self.assertFalse((ROOT / 'scripts/package_release/daily_control.py').exists())
-        for rel in (
-            '.github/workflows/daily-package-channel.yml',
-            '.github/workflows/daily-package-channel-publication.yml',
-        ):
-            text = (ROOT / rel).read_text()
-            self.assertNotIn('app-id:', text, f'Deprecated app-id remains in {rel}')
-            self.assertIn('client-id:', text, f'Expected client-id in {rel}')
+        self.assertFalse((ROOT / '.github/workflows/daily-package-channel-publication.yml').exists())
+        self.assertNotIn('app-id:', daily_yml, 'Deprecated app-id remains in daily-package-channel.yml')
+        self.assertIn('client-id:', daily_yml, 'Expected client-id in daily-package-channel.yml')
+        self.assertIn('dispatch-owner-publications:', daily_yml)
 
 
 class ProductReleaseTests(unittest.TestCase):

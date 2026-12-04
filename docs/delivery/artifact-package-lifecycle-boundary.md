@@ -142,7 +142,7 @@ App Cask 消费 App 的发布结果，两者独立推进。
 
 ### 跨产品与日常发布边界
 
-跨产品日常编排（`control-daily-releases.yml`）、纯只读全景看板（`observe-daily-releases.yml`）、macOS Sparkle 复用打包链（`reusable-macos-sparkle-release.yml`）及标准回执契约（`opl.release-receipt.v1`）均由横向发布平台 [`gaofeng21cn/opl-release`](https://github.com/gaofeng21cn/opl-release) 持有。`one-person-lab` 仅保留自身的 `.opl-release.json`（`opl.release.v1`）、`publish-framework.yml`，以及因其绑定 `one-person-lab-packages/*` GHCR 命名空间所有权而保留的 `opl.package.v2` OCI Package 发布通道（`daily-package-channel.yml`、`daily-package-channel-publication.yml` 与 `publish-package.yml`）。
+跨产品日常编排（`control-daily-releases.yml`）、纯只读全景看板（`observe-daily-releases.yml`）、macOS Sparkle 复用打包链（`reusable-macos-sparkle-release.yml`）及标准回执契约（`opl.release-receipt.v1`）均由横向发布平台 [`gaofeng21cn/opl-release`](https://github.com/gaofeng21cn/opl-release) 持有。`one-person-lab` 仅保留自身的 `.opl-release.json`（`opl.release.v1`）、`publish-framework.yml`，以及因其绑定 `one-person-lab-packages/*` GHCR 命名空间所有权而保留的 `opl.package.v2` OCI Package 发布通道（`daily-package-channel.yml` 与 `publish-package.yml`）。
 
 每个产品仓库保留各自的版本、构建、签名、公证、干净设备验收与发布决定；`opl-release` 通过协议探针（OCI / GitHub Release / Sparkle Appcast）与标准 `opl.release-receipt.v1` 产物只读汇总全家族状态，不持有任何产品私有的发布特判逻辑。
 

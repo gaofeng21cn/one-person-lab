@@ -1,24 +1,16 @@
 # One Person Lab Framework
 
-本仓是 OPL Framework 的实现与机器真相归口；以 `contracts/`、源码、测试和 fresh `opl ... --json` readback 为准。
+本仓是 OPL Framework (`v2`) 的实现与机器真相归口；以 `contracts/`、源码、测试和实时 `opl ... --json` readback 为准。默认验证入口为 `scripts/verify.sh`（契约门禁：`npm run v2:guard`）。
 
-- Framework 持有通用 runtime、Package activation/discovery、projection、installed aggregation 和 shared contracts；领域 truth、quality verdict、artifact authority 仍归 MAS、MAG、RCA 等领域 owner。
-- One Person Lab App 持有桌面产品、GUI 和发布产品 truth；Studio 承载当前 Stable/Nightly Desktop、WebUI 与 Docker 的 DSH/Cordis Application Host 和原生 Codex 实现；AionUI、`opl-aion-shell` 与已退休的 Hermes 仓已彻底退役，历史只通过 Git 追溯。
-- Framework Host 只在 `framework_runtime_package_graph_and_app_projection` 范围内唯一；Studio Host 的范围是 `dsh_profile_plugin_lifecycle_codex_and_delivery_transport_composition`。两个 Host 通过公开 App state/action、authentication 和 channel callback 合同协作，不共享 registry、currentness、session 或内部 service graph，也不得形成第二套 OPL runtime、Package authority、App state/action、domain、product 或 release authority。
-- Package 是安装单元，Skill、Tool、Plugin、MCP 和 entrypoint 是 descriptor 可发现能力；Package identity、物理 carrier、executor route 与 publication/currentness 必须分离。
-- 新 Package/Agent 通过 installed descriptor 动态发现；不得新增固定 Package、Agent、Plugin 或 Module 清单，也不得让 App starter profile 反向成为 Framework registry。
-- Package 依赖只声明 required/optional presence 与可调用入口。稳定 identity 只能兼容扩展；删除旧 identity 前须有 fresh no-active-consumer proof。
-- 平台原生 carrier 负责实际生命周期；Framework 只在已证实的平台缺口处提供薄 adapter，不复制 resolver、lock、payload、LKG 或平行 currentness。
-- 跨仓边界变更以相关接口和真实 consumer 为依据。Tier 2 智能体默认采用 [Minimal Profile](docs/policies/standard-agent-repo-structure.md)，按实际集成需要声明接口。默认验证入口为 `scripts/verify.sh`。
-- 所有新增或保留的执行限制遵循[必要性与作用范围政策](docs/policies/engineering-boundary-policy.md)：以具体可达故障证明必要性，优先缩小到受影响的操作；旧实现、合同或测试不能单独证明应收紧。开发验证、普通质量债与可选能力故障不得套用发布或不可逆操作的全局门禁。
-- 第三方 PR 只是提案。合并前核对用户确认的原始意图、当前默认行为和权限边界；增加平台、模型或适配器不得静默放宽安全约束或缩小既有能力。修改 PR 内的 contract 和通过 CI 不能证明产品变更已获认可；默认行为变化必须有独立的必要性证据，扩展路径与原默认路径分别验证。
-- 贡献按[三档信任与准入政策](docs/policies/third-party-contribution-admission-policy.md)处理：本人/自用账号直接信任并合并；指定 repo 合作者以信任为主并核对最新 SSOT；其余第三方以审慎质疑为起点，改行为或加功能前先读目标仓产品设计理念与非目标边界，区分“原 PR 是否可合”与“背后真实问题是否值得承接”，谨慎前提下以自主推进闭环为主、极少数重大设计/不可逆取舍才交人工决策，且每项判断均须沿用提出者语言公开回复并回读；身份仅按可信主线数字 ID 与精确 repo 判定，不得从写权限、历史合并或待审 PR 自改名单推导豁免。
-- GitHub 上自己新建的对外文本用英文书写：commit subject/body、PR 标题与正文、Issue、comment、Release Notes。产品名、代码标识、路径、命令与原始引用除外。他人写的 Issue、PR 或 comment，无论对方用什么语言，回复沿用对方的语言；历史中已有的非英文 commit 保持原样，App 生成的公开正文会直接省略非英文条目。
-- 文档入口与职责见 `docs/README.md`；创建、改写和退役统一遵循 `docs/policies/docs-lifecycle-policy.md`。代码/合同变更同批更新实际主题 owner、引用和生成源，历史通过 Git 追溯。
+## 架构与职责边界
 
-## Code Review Rules
+- **职责分离**：Framework 持有通用 runtime (`opld` / `@opl/runway`)、Package 发现/激活/投影 (`@opl/pack`) 与共享契约；领域真相与质量裁决归 MAS、MAG、RCA 等领域仓；桌面产品与发布归 `one-person-lab-app`；Studio (`opl-studio`) 承载 DSH/Cordis Host 与原生 Codex 实现；横向跨产品发布调度归 `opl-release`，只读信任目录归 `opl-catalog`。
+- **双 Host 正交**：Framework Host (`framework_runtime_package_graph_and_app_projection`) 与 Studio Host (`dsh_profile_plugin_lifecycle_codex_and_delivery_transport_composition`) 仅通过公开状态/动作与鉴权合同协作，禁止共享内部状态或新建第二套 registry/currentness。
+- **动态包体系 (`opl.package.v2`)**：Package 是唯一安装单元，通过已安装 descriptor 动态发现；严禁硬编码固定包/智能体清单或引入本地 `content_lock` 编辑锁。平台原生 carrier 负责实际生命周期，Framework 仅在平台缺口处提供薄适配。
+- **保下限、争上限（TASTE v3）**：日常本地/GUI 精简 `PATH` 与裸机缺失可选外部 CLI 时默认自愈或优雅降级，不将不可逆生产门禁套用于开发验证。删除稳定对外标识前须确认无活跃消费方。
 
-- 只报告当前 diff 可复现的 runtime 正确性、安全、数据完整性、Package 生命周期或 machine-readable contract 回归；每条必须给出精确代码或 contract 证据、触发路径和可验证影响。安全路径是修复 canonical owner 或真实 consumer，不是添加平行 registry、cache 或 currentness。
-- 将 installed descriptor、平台 carrier、executor route 与 App/Framework contracts 的 owner 边界视为事实来源；只有改动实际违背这些边界时才报告 P2。不得把格式、命名、主观重构或没有具体回归路径的建议升级成发现。
-- 不报告与当前 diff 无关的既有问题，也不把缺少测试或文档本身当作问题；只有它们直接造成可复现的行为或契约回归时才报告。若不存在高价值可复现问题，明确返回无发现。
+## 协作、文档与评审准则
 
+- **对外文本**：GitHub 新建 commit、PR、Issue 与 Release Notes 统一使用英文（代码标识与专有名词除外）；回复他人 Issue/PR 沿用对方语言。
+- **第三方贡献**：按 `docs/policies/third-party-contribution-admission-policy.md` 分档核验真实意图与默认行为边界，不静默放宽安全约束。
+- **文档与评审**：遵循 `docs/policies/docs-lifecycle-policy.md` 同步更新唯一主题 owner。Code Review 仅报告当前 diff 可复现的运行期正确性、安全、数据完整性或契约回归，并附精确代码路径。

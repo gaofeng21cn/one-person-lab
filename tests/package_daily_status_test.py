@@ -10,10 +10,8 @@ class DailyPackageStatusTests(unittest.TestCase):
         source = 'a' * 40
         base = {'status': 'completed', 'conclusion': 'success', 'html_url': 'url',
                 'head_sha': source, 'created_at': '2026-11-27T01:46:26Z'}
-        detection = dict(base, id=10)
-        detection['event'] = 'schedule'
-        dispatch = dict(base, id=20, event='workflow_run')
-        unrelated = dict(base, id=21, event='workflow_run')
+        detection = dict(base, id=10, event='schedule')
+        unrelated = dict(base, id=21, event='workflow_dispatch')
         request = request_id('demo', '1.2.3', source)
         publisher = dict(base, id=30, display_title=f'Package demo 1.2.3 / {request}')
         plan = {'surface_kind': 'opl_package_publication_dispatch_plan.v1', 'source_run_id': '10',
@@ -26,20 +24,33 @@ class DailyPackageStatusTests(unittest.TestCase):
                             'fingerprint': {'package_version': '1.2.3', 'owner_source_commit': source}}
         different_channel = dict(matching_channel, fingerprint=dict(matching_channel['fingerprint'],
                                                                    package_version='1.2.4'))
+
+        def workflow(repository, name, **filters):
+            if name == 'daily-package-channel.yml':
+                if filters.get('event') == 'schedule':
+                    return [detection]
+                if filters.get('event') == 'workflow_dispatch':
+                    return []
+                return [unrelated, detection]
+            if name == 'publish-package.yml':
+                return [publisher]
+            raise AssertionError(name)
+
+        def artifact(repository, run, name, member):
+            if member == 'package-publication-dispatch-plan.json':
+                return {10: plan}[run['id']]
+            return {10: outcome, 21: wrong_outcome}[run['id']]
+
         for channel, expected in [(matching_channel, 'publication_verified'), (different_channel, 'channel_differs')]:
             with self.subTest(expected=expected), patch.multiple(
                 'scripts.package_release.daily_status', **{
-                    'workflow_runs': lambda *args, **kwargs: {
-                        'daily-package-channel.yml': [detection],
-                        'daily-package-channel-publication.yml': [unrelated, dispatch],
-                        'publish-package.yml': [publisher],
-                    }[args[1]],
-                    'run_artifact': lambda *args: {10: plan, 20: outcome, 21: wrong_outcome}[args[1]['id']],
+                    'workflow_runs': workflow,
+                    'run_artifact': artifact,
                     'public_channel': lambda *args: channel,
                 },
             ):
                 report = daily_package_status()
-            self.assertEqual(report['dispatch_run']['id'], 20)
+            self.assertEqual(report['dispatch_run']['id'], 10)
             self.assertEqual(report['packages'][0]['status'], expected)
 
     def test_daily_observation_keeps_package_results_across_targeted_runs(self):
@@ -49,7 +60,7 @@ class DailyPackageStatusTests(unittest.TestCase):
         scheduled = dict(base, id=10, event='schedule')
         resumed = dict(base, id=20, event='workflow_dispatch')
         targeted = dict(base, id=30, event='workflow_dispatch')
-        dispatches = [dict(base, id=31, event='workflow_run'), dict(base, id=21, event='workflow_dispatch')]
+        replay = dict(base, id=21, event='workflow_dispatch')
 
         def package(package_id, version, owner_source):
             return {'package_id': package_id, 'visibility': 'public', 'expected_package_version': version,
@@ -65,21 +76,25 @@ class DailyPackageStatusTests(unittest.TestCase):
             10: plan(10, [package('demo', '1.2.2', 'b' * 40)], ('other', 'blocked')),
             20: plan(20, [package('other', '2.0.0', 'c' * 40)]),
             30: plan(30, [package('demo', '1.2.3', 'd' * 40)]),
+        }
+        outcomes = {
             21: {'source_run_id': '20', 'packages': [{'package_id': 'other', 'status': 'already_dispatched'}]},
-            31: {'source_run_id': '30', 'packages': [{'package_id': 'demo', 'status': 'dispatched'}]},
+            30: {'source_run_id': '30', 'packages': [{'package_id': 'demo', 'status': 'dispatched'}]},
         }
 
         def workflow(repository, name, **filters):
             if name == 'daily-package-channel.yml':
-                self.assertEqual(filters['created'], '2026-11-27T00:00:00+00:00..2026-11-27T23:59:59+00:00')
-                return [scheduled] if filters['event'] == 'schedule' else [targeted, resumed]
-            if name == 'daily-package-channel-publication.yml':
-                return dispatches
+                if 'event' in filters:
+                    self.assertEqual(filters['created'], '2026-11-27T00:00:00+00:00..2026-11-27T23:59:59+00:00')
+                    return [scheduled] if filters['event'] == 'schedule' else [targeted, resumed]
+                return [targeted, replay, resumed, scheduled]
             raise ReleaseError('Actions access unavailable for the publisher workflow')
 
         def artifact(repository, run, name, member):
             self.assertTrue(name.endswith(f"-{run['id']}"))
-            return plans[run['id']]
+            if member == 'package-publication-dispatch-plan.json':
+                return plans.get(run['id'])
+            return outcomes.get(run['id'])
 
         def channel(package_id, owner):
             if package_id == 'other':
@@ -94,13 +109,13 @@ class DailyPackageStatusTests(unittest.TestCase):
                                           window_end='2026-11-27T23:59:59+00:00')
         self.assertEqual(report['detection_run']['id'], 30)
         self.assertEqual(report['detection_run']['event'], 'workflow_dispatch')
-        self.assertEqual(report['dispatch_run']['id'], 31)
+        self.assertEqual(report['dispatch_run']['id'], 30)
         self.assertEqual(report['publisher_evidence'], 'unavailable')
         self.assertEqual(report['status'], 'blocked')
         demo, other = report['packages']
         self.assertEqual((demo['package_id'], demo['version'], demo['status']), ('demo', '1.2.3', 'publication_verified'))
         self.assertEqual(demo['detection_run']['id'], 30)
-        self.assertEqual(demo['dispatch_run']['id'], 31)
+        self.assertEqual(demo['dispatch_run']['id'], 30)
         self.assertEqual((other['package_id'], other['status']), ('other', 'already_dispatched'))
         self.assertEqual(other['detection_run']['id'], 20)
         self.assertEqual(other['dispatch_run']['id'], 21)
@@ -118,12 +133,14 @@ class DailyPackageStatusTests(unittest.TestCase):
         }
 
         def workflow(repository, name, **filters):
-            if name == 'daily-package-channel.yml':
+            self.assertEqual(name, 'daily-package-channel.yml')
+            if 'event' in filters:
                 return [run for run in runs if run['event'] == filters['event']]
-            self.assertEqual(name, 'daily-package-channel-publication.yml')
             return []
 
         def artifact(repository, run, name, member):
+            if member == 'dispatch-result.json':
+                return None
             return {'surface_kind': 'opl_package_publication_dispatch_plan.v1', 'source_run_id': str(run['id']),
                     'workflow_source_commit': source, 'framework_source_commit': source,
                     'packages': [], 'blocked_packages': [], **plans[run['id']]}
