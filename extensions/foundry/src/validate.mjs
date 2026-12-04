@@ -348,7 +348,37 @@ export function validatePackage(targetDir) {
       errors.push({ code: 'INVALID_MATURITY', path: 'identity.maturity', message: 'Invalid maturity level.' });
     }
     if (idObj.icon !== undefined) {
-      checkRegularFile(absDir, idObj.icon, 'identity.icon', errors);
+      const iconResolved = checkRegularFile(absDir, idObj.icon, 'identity.icon', errors);
+      if (iconResolved) {
+        try {
+          const iconStat = fs.statSync(iconResolved);
+          const head = Buffer.alloc(16);
+          const fd = fs.openSync(iconResolved, 'r');
+          let bytesRead = 0;
+          try {
+            bytesRead = fs.readSync(fd, head, 0, 16, 0);
+          } finally {
+            fs.closeSync(fd);
+          }
+          const slice = head.subarray(0, bytesRead);
+          const isPng = slice.length >= 8
+            && slice[0] === 0x89 && slice[1] === 0x50 && slice[2] === 0x4e && slice[3] === 0x47
+            && slice[4] === 0x0d && slice[5] === 0x0a && slice[6] === 0x1a && slice[7] === 0x0a;
+          const isWebp = slice.length >= 12
+            && slice[0] === 0x52 && slice[1] === 0x49 && slice[2] === 0x46 && slice[3] === 0x46
+            && slice[8] === 0x57 && slice[9] === 0x45 && slice[10] === 0x42 && slice[11] === 0x50;
+          const isJpeg = slice.length >= 3 && slice[0] === 0xff && slice[1] === 0xd8 && slice[2] === 0xff;
+          if (iconStat.size <= 0 || iconStat.size > 256 * 1024 || !(isPng || isWebp || isJpeg)) {
+            warnings.push({
+              code: 'INLINE_ICON_NOT_ELIGIBLE',
+              path: 'identity.icon',
+              message: "identity.icon should be a <=256KB PNG/WebP/JPEG raster file for inline OPL Studio projection.",
+            });
+          }
+        } catch {
+          // Regular file check already recorded any filesystem error
+        }
+      }
     }
     if (idObj.home_shortcuts !== undefined) {
       if (!Array.isArray(idObj.home_shortcuts) || idObj.home_shortcuts.length > 20) {
@@ -453,6 +483,23 @@ export function validatePackage(targetDir) {
                     const sid = typeof st === 'string' ? st.trim() : (st?.stage_id || st?.id || '').trim();
                     if (!sid) {
                       errors.push({ code: 'INVALID_STAGES_REF', path: `provides.agent.stages_ref[${idx}]`, message: 'Stage entry requires stage_id.' });
+                    } else if (isRecord(st)) {
+                      if ('scholar_skill_ids' in st) {
+                        warnings.push({
+                          code: 'DEPRECATED_SCHOLAR_SKILL_IDS',
+                          path: `provides.agent.stages_ref[${idx}].scholar_skill_ids`,
+                          message: `Stage '${sid}' uses deprecated 'scholar_skill_ids'; migrate to generic 'dependency_skill_ids'.`,
+                        });
+                      }
+                      for (const carrierKey of ['executor', 'executor_id', 'model', 'model_id']) {
+                        if (typeof st[carrierKey] === 'string' && st[carrierKey].trim()) {
+                          warnings.push({
+                            code: 'HARDCODED_STAGE_CARRIER',
+                            path: `provides.agent.stages_ref[${idx}].${carrierKey}`,
+                            message: `Stage '${sid}' hardcodes '${carrierKey}'; prefer carrier-agnostic declarative stages.`,
+                          });
+                        }
+                      }
                     }
                   });
                 }
