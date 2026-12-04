@@ -222,6 +222,10 @@ export class AppStateCache {
     staleAfterMs: number | null;
     value: GatewayAccountSnapshot | undefined;
   }>();
+  #agyAccessCache = new Map<string, {
+    key: string;
+    value: ReturnType<typeof readLocalAgyGatewayAccessState>;
+  }>();
   #trustedSnapshots = new Map<string, {
     revision: number;
     workspaceRoot: WorkspaceRootSnapshot;
@@ -272,6 +276,7 @@ export class AppStateCache {
     this.#personalizationReader.invalidate();
     this.#codexRuntimeCache = undefined;
     this.#agyRuntimeCache = undefined;
+    this.#agyAccessCache.clear();
     this.#trustedSnapshots.clear();
   }
 
@@ -345,9 +350,6 @@ export class AppStateCache {
     const codexHome = resolveCodexHome();
     const codexFingerprint = codexAccessFingerprint(codexHome);
     const workspaceRoot = this.#readWorkspaceRootCached();
-    const cloudSource = readCloudSoftwareSourceSnapshot(this.#db, gatewayStateDir);
-    const cloudOverlay = readCachedCloudPackageOverlay(this.#db, gatewayStateDir);
-    const sources = (this.#softwareSources ??= projectSoftwareSources(this.#db, this.#catalog.read().status, cloudSource));
     const codexModelPolicy = this.#readCodexPolicyCached(codexHome, codexFingerprint);
     const account = this.#readGatewayAccountCached(gatewayStateDir, codexFingerprint);
     const authorization = this.#getConnectionAuthorization();
@@ -360,7 +362,22 @@ export class AppStateCache {
       this.#agyRuntimeCache = { readAt: Date.now(), projection: projectAgyRuntime() };
     }
     const codex = this.#codexRuntimeCache.projection;
-    const agyAccess = withGatewayStateDirectory(gatewayStateDir, () => readLocalAgyGatewayAccessState());
+    const gatewayPaths = withGatewayStateDirectory(gatewayStateDir, gatewayStorePaths);
+    const agyKey = [
+      fileStatFingerprint(gatewayPaths.gateway_account_file, false),
+      fileStatFingerprint(gatewayPaths.gateway_gemini_credentials_file, false),
+      Boolean(process.env.GEMINI_API_KEY?.trim()),
+      process.env.GOOGLE_GEMINI_BASE_URL?.trim() || '',
+    ].join('\0');
+    let cachedAgy = this.#agyAccessCache.get(gatewayStateDir);
+    if (!cachedAgy || cachedAgy.key !== agyKey) {
+      cachedAgy = {
+        key: agyKey,
+        value: withGatewayStateDirectory(gatewayStateDir, () => readLocalAgyGatewayAccessState()),
+      };
+      this.#agyAccessCache.set(gatewayStateDir, cachedAgy);
+    }
+    const agyAccess = cachedAgy.value;
     const agy: ProjectedAgyCoreRuntime = {
       ...this.#agyRuntimeCache.projection,
       model_access_ready: agyAccess.model_access_ready,
@@ -390,6 +407,9 @@ export class AppStateCache {
       return prev.snapshot;
     }
 
+    const cloudSource = readCloudSoftwareSourceSnapshot(this.#db, gatewayStateDir);
+    const cloudOverlay = readCachedCloudPackageOverlay(this.#db, gatewayStateDir);
+    const sources = (this.#softwareSources ??= projectSoftwareSources(this.#db, this.#catalog.read().status, cloudSource));
     const authorizedSources = new Set(
       sources.entries
         .filter(source => source.enabled && source.credential_handle_present && source.status === 'authorized')
