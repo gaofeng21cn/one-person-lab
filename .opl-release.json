@@ -14,6 +14,7 @@
     "packages",
     "extensions",
     "sdks/python-client",
+    "sdks/node-client",
     "contracts/opl-package.v2.schema.json",
     "contracts/opl-framework/dependency-release-sources.json",
     "scripts/build-framework.mjs",

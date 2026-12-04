@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 import hashlib
+import importlib
 import json
 import os
 from pathlib import Path
@@ -262,12 +263,13 @@ def exclusive_file_lock(lock_path: str | Path, *, timeout_sec: float = 10.0) -> 
     path = Path(lock_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        from filelock import FileLock  # type: ignore[import-not-found]
+        filelock_mod = importlib.import_module("filelock")
+        file_lock_cls = getattr(filelock_mod, "FileLock", None)
     except ImportError:
-        FileLock = None
+        file_lock_cls = None
 
-    if FileLock is not None:
-        lock = FileLock(str(path), timeout=timeout_sec)
+    if file_lock_cls is not None:
+        lock = file_lock_cls(str(path), timeout=timeout_sec)
         with lock:
             yield path
         return
@@ -329,9 +331,8 @@ def _parse_simple_yaml_block(frontmatter_text: str) -> dict[str, Any]:
 def parse_frontmatter(markdown_text: str) -> tuple[dict[str, Any], str]:
     """Parse Markdown YAML frontmatter using `frontmatter` / `PyYAML` when available, or stdlib floor."""
     try:
-        import frontmatter  # type: ignore[import-not-found]
-
-        post = frontmatter.loads(markdown_text)
+        frontmatter_mod = importlib.import_module("frontmatter")
+        post = frontmatter_mod.loads(markdown_text)
         return dict(post.metadata), post.content
     except ImportError:
         pass
@@ -351,9 +352,8 @@ def parse_frontmatter(markdown_text: str) -> tuple[dict[str, Any], str]:
     fm_raw = "".join(lines[1:end_idx])
     body = "".join(lines[end_idx + 1 :])
     try:
-        import yaml  # type: ignore[import-not-found]
-
-        loaded = yaml.safe_load(fm_raw)
+        yaml_mod = importlib.import_module("yaml")
+        loaded = yaml_mod.safe_load(fm_raw)
         return (dict(loaded) if isinstance(loaded, Mapping) else {}), body
     except ImportError:
         return _parse_simple_yaml_block(fm_raw), body
