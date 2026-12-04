@@ -16,6 +16,7 @@ export function gatewayStorePaths() {
     gateway_installation_file: path.join(directory, 'installation.json'),
     gateway_account_file: path.join(directory, 'account.json'),
     gateway_credentials_file: path.join(directory, 'credentials.json'),
+    gateway_gemini_credentials_file: path.join(directory, 'gemini-credentials.json'),
     gateway_account_lock_file: path.join(directory, 'account.lock'),
   };
 }

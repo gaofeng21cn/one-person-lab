@@ -1,6 +1,7 @@
 import path from 'node:path';
 import {
   gatewayStorePaths,
+  readLocalAgyGatewayAccessState,
   readLocalCodexAccessState,
   readOplGatewayAccount,
   resolveCodexHome,
@@ -12,7 +13,7 @@ import type { InstalledPackageRecord, PackService } from '@opl/pack';
 import type { ScheduleRunner } from '@opl/runway';
 import type { WorkspaceService } from '@opl/workspace';
 import { knowledgeSourceActions, projectKnowledgeSources } from '../rpc/knowledge-source-actions.ts';
-import { projectApplicationManagement, projectCodexRuntime, readStorageLifecycle } from './settings-projection.ts';
+import { projectAgyRuntime, projectApplicationManagement, projectCodexRuntime, readStorageLifecycle } from './settings-projection.ts';
 import { codexInstallAction } from '../rpc/codex-runtime.ts';
 import { connectionActions } from '../rpc/connection-actions.ts';
 import { gatewayAccountActions } from '../rpc/gateway-actions.ts';
@@ -122,6 +123,11 @@ const STUDIO_OWNED_TRANSPORT_BINDINGS: TransportBindingsCompatibilityProjection 
   bindings: [],
 });
 
+export type ProjectedAgyCoreRuntime = ReturnType<typeof projectAgyRuntime> & {
+  readonly model_access_ready: boolean;
+  readonly model_access_source: 'opl_gateway' | 'manual_env' | 'none';
+};
+
 export interface AppStateSnapshot {
   readonly profile: 'fast' | 'full';
   readonly revision: number;
@@ -143,7 +149,10 @@ export interface AppStateSnapshot {
   readonly schedules: readonly Record<string, unknown>[];
   readonly app_state: {
     readonly meta: { readonly generated_at: string; readonly profile: 'fast' | 'full' };
-    readonly core?: { readonly codex: ReturnType<typeof projectCodexRuntime> };
+    readonly core?: {
+      readonly codex: ReturnType<typeof projectCodexRuntime>;
+      readonly agy?: ProjectedAgyCoreRuntime;
+    };
     readonly managed_update?: { readonly components: readonly Record<string, unknown>[] };
     readonly application_management?: ReturnType<typeof projectApplicationManagement>;
     readonly transport_bindings?: TransportBindingsCompatibilityProjection;
@@ -182,6 +191,7 @@ function codexAccessFingerprint(codexHome: string): string {
     Boolean(process.env.OPL_CODEX_API_KEY?.trim()),
     Boolean(process.env.CODEX_API_KEY?.trim()),
     Boolean(process.env.OPENAI_API_KEY?.trim()),
+    Boolean(process.env.GEMINI_API_KEY?.trim()),
   ].join(':');
   return `${codexHome}\0${configStat}\0${authStat}\0${envFlags}`;
 }
@@ -195,6 +205,7 @@ export class AppStateCache {
   readonly #scheduleRunner: ScheduleRunner;
   #storageInventory?: { readAt: number; projection: ReturnType<typeof readStorageLifecycle> };
   #codexRuntimeCache?: { readAt: number; projection: ReturnType<typeof projectCodexRuntime> };
+  #agyRuntimeCache?: { readAt: number; projection: ReturnType<typeof projectAgyRuntime> };
   readonly #catalog: OfficialSoftwareCatalog;
   readonly #inventoryReader = createDomainTaskInventoryReader();
   readonly #personalizationReader = createCodexPersonalizationReader();
@@ -220,6 +231,8 @@ export class AppStateCache {
     personalization: CodexPersonalizationSnapshot;
     snapshot: AppStateSnapshot;
     codex: ReturnType<typeof projectCodexRuntime>;
+    agyReady: boolean;
+    agySource: 'opl_gateway' | 'manual_env' | 'none';
     runwayStatus: ReturnType<ScheduleRunner['getHealth']>['status'];
   }>();
 
@@ -258,6 +271,7 @@ export class AppStateCache {
     this.#workspaceRootCache = null;
     this.#personalizationReader.invalidate();
     this.#codexRuntimeCache = undefined;
+    this.#agyRuntimeCache = undefined;
     this.#trustedSnapshots.clear();
   }
 
@@ -300,14 +314,13 @@ export class AppStateCache {
       fileStatFingerprint(gatewayPaths.gateway_account_dir, false),
       fileStatFingerprint(gatewayPaths.gateway_account_file, false),
       fileStatFingerprint(gatewayPaths.gateway_installation_file, false),
+      fileStatFingerprint(gatewayPaths.gateway_gemini_credentials_file, false),
       codexFingerprint,
     ].join('\0');
     const cached = this.#gatewayAccountCache.get(gatewayStateDir);
     if (cached && cached.key === key && (cached.staleAfterMs === null || Date.now() < cached.staleAfterMs)) {
       return cached.value;
     }
-    // Only the trusted App/CLI reads private account settings. Keep them out
-    // of shared snapshots and observe account changes made by another process.
     let value: GatewayAccountSnapshot | undefined;
     try {
       value = withGatewayStateDirectory(gatewayStateDir, readOplGatewayAccount);
@@ -343,7 +356,16 @@ export class AppStateCache {
     if (!this.#codexRuntimeCache || now - this.#codexRuntimeCache.readAt >= 1_000) {
       this.#codexRuntimeCache = { readAt: Date.now(), projection: projectCodexRuntime() };
     }
+    if (!this.#agyRuntimeCache || now - this.#agyRuntimeCache.readAt >= 5_000) {
+      this.#agyRuntimeCache = { readAt: Date.now(), projection: projectAgyRuntime() };
+    }
     const codex = this.#codexRuntimeCache.projection;
+    const agyAccess = withGatewayStateDirectory(gatewayStateDir, () => readLocalAgyGatewayAccessState());
+    const agy: ProjectedAgyCoreRuntime = {
+      ...this.#agyRuntimeCache.projection,
+      model_access_ready: agyAccess.model_access_ready,
+      model_access_source: agyAccess.model_access_source,
+    };
     const runway = this.#scheduleRunner.getHealth();
 
     const trustedKey = `${profile}\0${gatewayStateDir}\0${codexHome}`;
@@ -360,6 +382,8 @@ export class AppStateCache {
       && prev.authorization === authorization
       && prev.personalization === personalization
       && prev.codex === codex
+      && prev.agyReady === agy.model_access_ready
+      && prev.agySource === agy.model_access_source
       && prev.runwayStatus === runway.status
       && now - (this.#storageInventory?.readAt ?? 0) < 30_000
     ) {
@@ -389,7 +413,7 @@ export class AppStateCache {
       ...snapshot,
       app_state: {
         ...snapshot.app_state,
-        core: { codex },
+        core: { codex, agy },
         managed_update: { components: [{
           component_id: 'opl_base', lifecycle_owner: 'opl_base', state: 'current',
           current: { installed_version: this.#version, runtime_version: this.#version,
@@ -438,6 +462,8 @@ export class AppStateCache {
       personalization,
       snapshot: trustedSnapshot,
       codex,
+      agyReady: agy.model_access_ready,
+      agySource: agy.model_access_source,
       runwayStatus: runway.status,
     });
     return trustedSnapshot;

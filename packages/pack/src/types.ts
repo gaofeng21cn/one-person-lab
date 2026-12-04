@@ -125,6 +125,17 @@ export interface CodexSyncProjectionResult {
   readonly verified_by_readback: boolean;
 }
 
+export interface AgySyncProjectionResult {
+  readonly package_id: string;
+  readonly plugin_name: string;
+  readonly synced: boolean;
+  readonly skipped_reason?: 'sync_disabled' | 'no_agy_surface' | 'carrier_binary_missing';
+  readonly agy_root: string;
+  readonly marketplace_manifest_path: string;
+  readonly plugin_dir: string | null;
+  readonly settings_path: string;
+}
+
 export interface ExternalCodexPluginSummary {
   readonly package_id: string;
   readonly plugin_id: string;

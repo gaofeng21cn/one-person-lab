@@ -1,0 +1,19 @@
+{
+  "name": "@opl/guest-sdk",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Zero-dependency Node.js ESM guest helper SDK for OPL Framework v2 packages",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.mjs"
+    }
+  },
+  "files": [
+    "src"
+  ],
+  "license": "Apache-2.0"
+}

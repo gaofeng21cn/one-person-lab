@@ -51,7 +51,7 @@ function commandPath(command: string) {
 }
 
 function commandVersion(command: string) {
-  const probes = command === 'pandoc' || command === 'xelatex' ? [['--version']] : [['-v']];
+  const probes = command === 'pandoc' || command === 'xelatex' || command === 'typst' ? [['--version']] : [['-v']];
   for (const args of probes) {
     const result = spawnSync(command, args, { encoding: 'utf8', stdio: 'pipe' });
     if (result.status === 0) {
@@ -201,33 +201,77 @@ function buildCatalogHtml(config: WhitepaperConfig, sourcePath: string, outputPa
   buildHtml(config, { title, subtitle: '', publicationDate: '', owner: config.owner, thesis: '' }, sourcePath, outputPath);
 }
 
-function buildPdf(config: WhitepaperConfig, metadata: WhitepaperMetadata, markdown: string, output: ReturnType<typeof paths>) {
+function selectWhitepaperPdfEngine(): 'xelatex' | 'typst' {
+  const preferred = process.env.OPL_WHITEPAPER_PDF_ENGINE?.trim();
+  if (preferred === 'typst' || preferred === 'xelatex') return preferred;
+  if (commandPath('xelatex')) return 'xelatex';
+  if (commandPath('typst')) return 'typst';
+  return 'xelatex';
+}
+
+function buildTypstPdfMarkdown(metadata: WhitepaperMetadata, markdown: string, config: WhitepaperConfig) {
+  const cover = [
+    `# ${metadata.title}`,
+    '',
+    `> ${metadata.subtitle}`,
+    '',
+    `**核心判断**：${metadata.thesis}`,
+    '',
+    `**归属**：${config.coverLine}（${metadata.publicationDate}）`,
+    '',
+    '---',
+    '',
+  ].join('\n');
+  return `${cover}${stripMarkdownTitleBlock(normalizePdfInlineCode(markdown))}`;
+}
+
+function buildPdf(config: WhitepaperConfig, metadata: WhitepaperMetadata, markdown: string, output: ReturnType<typeof paths>): 'xelatex' | 'typst' {
   fs.mkdirSync(output.tempDir, { recursive: true });
   fs.mkdirSync(path.dirname(output.pdfPath), { recursive: true });
-  fs.writeFileSync(output.tempHeaderPath, buildHeader(config.headerTitle), 'utf8');
-  fs.writeFileSync(output.tempMarkdownPath, buildPdfMarkdown(metadata, markdown, config), 'utf8');
+  const engine = selectWhitepaperPdfEngine();
   const font = process.env.OPL_WHITEPAPER_PDF_FONT || 'Noto Sans CJK SC';
   const sourceDateEpoch = String(Math.floor(new Date(`${metadata.publicationDate}T00:00:00Z`).getTime() / 1000));
-  run(config.repoRoot, 'pandoc', [
-    output.tempMarkdownPath,
-    '--standalone',
-    '--pdf-engine=xelatex',
-    '--number-sections',
-    '--resource-path', markdownResourcePath(config, output.sourceMarkdownPath),
-    '--metadata', `title-meta=${metadata.title}`,
-    '--metadata', `author-meta=${metadata.owner}`,
-    '--metadata', 'lang=zh-CN',
-    '--include-in-header', output.tempHeaderPath,
-    '-V', `mainfont=${font}`,
-    '-V', `CJKmainfont=${font}`,
-    '-V', 'geometry:margin=18mm',
-    '-V', 'colorlinks=true',
-    '-V', 'linkcolor=OPLTeal',
-    '-V', 'urlcolor=OPLTeal',
-    '-o', output.candidatePdfPath,
-  ], { env: { SOURCE_DATE_EPOCH: sourceDateEpoch } });
+  if (engine === 'typst') {
+    fs.writeFileSync(output.tempMarkdownPath, buildTypstPdfMarkdown(metadata, markdown, config), 'utf8');
+    run(config.repoRoot, 'pandoc', [
+      output.tempMarkdownPath,
+      '--standalone',
+      '--pdf-engine=typst',
+      '--toc',
+      '--number-sections',
+      '--resource-path', markdownResourcePath(config, output.sourceMarkdownPath),
+      '--metadata', `title=${metadata.title}`,
+      '--metadata', `author=${metadata.owner}`,
+      '--metadata', `date=${metadata.publicationDate}`,
+      '--metadata', 'lang=zh-CN',
+      '-V', `mainfont=${font}`,
+      '-o', output.candidatePdfPath,
+    ], { env: { SOURCE_DATE_EPOCH: sourceDateEpoch } });
+  } else {
+    fs.writeFileSync(output.tempHeaderPath, buildHeader(config.headerTitle), 'utf8');
+    fs.writeFileSync(output.tempMarkdownPath, buildPdfMarkdown(metadata, markdown, config), 'utf8');
+    run(config.repoRoot, 'pandoc', [
+      output.tempMarkdownPath,
+      '--standalone',
+      '--pdf-engine=xelatex',
+      '--number-sections',
+      '--resource-path', markdownResourcePath(config, output.sourceMarkdownPath),
+      '--metadata', `title-meta=${metadata.title}`,
+      '--metadata', `author-meta=${metadata.owner}`,
+      '--metadata', 'lang=zh-CN',
+      '--include-in-header', output.tempHeaderPath,
+      '-V', `mainfont=${font}`,
+      '-V', `CJKmainfont=${font}`,
+      '-V', 'geometry:margin=18mm',
+      '-V', 'colorlinks=true',
+      '-V', 'linkcolor=OPLTeal',
+      '-V', 'urlcolor=OPLTeal',
+      '-o', output.candidatePdfPath,
+    ], { env: { SOURCE_DATE_EPOCH: sourceDateEpoch } });
+  }
   fs.copyFileSync(output.candidatePdfPath, output.pdfPath);
   fs.rmSync(output.candidatePdfPath, { force: true });
+  return engine;
 }
 
 function parsePdfInfo(config: WhitepaperConfig, pdfFile: string) {
@@ -315,7 +359,7 @@ export function buildOplWhitepaper(config: WhitepaperConfig) {
   if (fs.existsSync(output.catalogSourcePath)) {
     buildCatalogHtml(config, output.catalogSourcePath, output.catalogHtmlPath);
   }
-  buildPdf(config, metadata, markdown, output);
+  const activePdfEngine = buildPdf(config, metadata, markdown, output);
   fs.copyFileSync(output.sourceMarkdownPath, output.generatedMarkdownPath);
 
   const render = renderPdf(config, output.pdfPath, path.join(output.tempDir, 'rendered'));
@@ -382,7 +426,7 @@ export function buildOplWhitepaper(config: WhitepaperConfig) {
     pdf_pages: info.pages,
     pdf_page_size_pts: info.page_size_pts,
     page_policy: { min: config.minPdfPages, max: config.maxPdfPages },
-    style_profile: 'opl-whitepaper-pandoc-xelatex-v2',
+    style_profile: activePdfEngine === 'typst' ? 'opl-whitepaper-pandoc-typst-v2' : 'opl-whitepaper-pandoc-xelatex-v2',
     renderer: rendererSource(),
     public_urls: {
       html: config.publicHtmlUrl,
@@ -398,6 +442,7 @@ export function buildOplWhitepaper(config: WhitepaperConfig) {
     tools: {
       pandoc: { path: commandPath('pandoc'), version: commandVersion('pandoc') },
       xelatex: { path: commandPath('xelatex'), version: commandVersion('xelatex') },
+      typst: { path: commandPath('typst'), version: commandVersion('typst') },
       pdfinfo: { path: commandPath('pdfinfo'), version: commandVersion('pdfinfo') },
       pdftoppm: { path: commandPath('pdftoppm'), version: commandVersion('pdftoppm') },
       pdftotext: { path: commandPath('pdftotext'), version: commandVersion('pdftotext') },

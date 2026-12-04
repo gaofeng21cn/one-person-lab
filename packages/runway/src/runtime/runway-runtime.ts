@@ -434,14 +434,18 @@ export class RunwayRuntime {
             }
 
             const depSkillIds = [
-              ...(activeStage.scholar_skill_ids ?? []),
               ...(activeStage.dependency_skill_ids ?? []),
+              ...(activeStage.scholar_skill_ids ?? []),
             ];
             if (depSkillIds.length > 0) {
               const declaredDepPackages = pkg.manifest.dependencies?.packages?.map((d) => d.id) ?? [];
+              const installedExtensionIds = this.#packStore
+                .listInstalledPackages()
+                .filter((candidate) => candidate.enabled && candidate.manifest.identity.intent === 'extension')
+                .map((candidate) => candidate.package_id);
               const candidateDepIds = [...new Set([
                 ...declaredDepPackages,
-                ...(activeStage.scholar_skill_ids?.length ? ['mas-scholar-skills'] : []),
+                ...installedExtensionIds,
               ])];
               for (const depPkgId of candidateDepIds) {
                 try {

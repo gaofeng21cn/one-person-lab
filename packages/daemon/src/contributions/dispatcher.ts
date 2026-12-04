@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isRecord, type ClientContext } from '@opl/core';
+import { isExecutableFile, isRecord, mergePosixGuiFallbackPath, type ClientContext } from '@opl/core';
 import type { ConnectService } from '@opl/connect';
 import { isWithinDirectory, type ModuleOrCommandEntrypoint, type PackService } from '@opl/pack';
 import type { WorkspaceService } from '@opl/workspace';
@@ -11,16 +11,57 @@ import type { AppStateCache } from '../state/app-state-cache.ts';
 
 const MAX_WORKSPACE_READ_BYTES = 1024 * 1024;
 
+function resolvePythonHandlerEntrypoint(root: string, handler: ModuleOrCommandEntrypoint): ModuleOrCommandEntrypoint {
+  if (handler.kind !== 'cli') return handler;
+  const cmd = handler.argv[0] ?? '';
+  if (!/^python(?:3(?:\.\d+)?)?(?:\.exe)?$/i.test(path.basename(cmd)) || path.isAbsolute(cmd)) {
+    return handler;
+  }
+  const venvCandidates = process.platform === 'win32'
+    ? [path.join(root, '.venv', 'Scripts', 'python.exe')]
+    : [path.join(root, '.venv', 'bin', 'python3'), path.join(root, '.venv', 'bin', 'python')];
+  const resolvedVenvPython = venvCandidates.find((candidate) => isExecutableFile(candidate));
+  if (!resolvedVenvPython) return handler;
+  return {
+    ...handler,
+    argv: [resolvedVenvPython, ...handler.argv.slice(1)],
+  };
+}
+
 function invokeHandler(root: string, handler: ModuleOrCommandEntrypoint, request: unknown, inherited?: NodeJS.ProcessEnv) {
-  const command = handler.kind === 'cli' ? handler.argv[0] ?? '' : '';
-  let env = inherited;
-  if (/^python(?:[23](?:\.\d+)?)?$/.test(path.basename(command)) || command.endsWith('.py')) {
+  const baseEnv: NodeJS.ProcessEnv = { ...(inherited ?? process.env) };
+  const mergedPath = mergePosixGuiFallbackPath(baseEnv);
+  const env: NodeJS.ProcessEnv = mergedPath ? { ...baseEnv, PATH: mergedPath } : baseEnv;
+  const effectiveHandler = resolvePythonHandlerEntrypoint(root, handler);
+  const command = effectiveHandler.kind === 'cli' ? effectiveHandler.argv[0] ?? '' : '';
+  const scriptArg = effectiveHandler.kind === 'cli' ? effectiveHandler.argv[1] ?? '' : effectiveHandler.module;
+
+  const isPython =
+    /^python(?:[23](?:\.\d+)?)?(?:\.exe)?$/i.test(path.basename(command))
+    || command.endsWith('.py')
+    || scriptArg.endsWith('.py');
+  if (isPython) {
     const sdkRoot = path.resolve(import.meta.dirname, '../../../../sdks/python-client');
     const sdkSource = path.join(sdkRoot, 'src');
-    env = { ...(inherited ?? process.env), OPL_PYTHON_SDK_ROOT: sdkRoot };
+    env.OPL_PYTHON_SDK_ROOT = sdkRoot;
     env.PYTHONPATH = env.PYTHONPATH ? sdkSource + path.delimiter + env.PYTHONPATH : sdkSource;
   }
-  return runModuleOrCommandEntrypoint(root, handler, request, { env });
+
+  const isNode =
+    effectiveHandler.kind === 'esm_module'
+    || /^node(?:\.exe)?$/.test(path.basename(command))
+    || /\.[cm]?[jt]s$/.test(command)
+    || /\.[cm]?[jt]s$/.test(scriptArg);
+  if (isNode) {
+    const nodeSdkRoot = path.resolve(import.meta.dirname, '../../../../sdks/node-client');
+    const nodeSdkEntry = path.join(nodeSdkRoot, 'src', 'index.mjs');
+    const nodeModulesPath = path.join(nodeSdkRoot, 'node_modules');
+    env.OPL_NODE_SDK_ROOT = nodeSdkRoot;
+    env.OPL_NODE_SDK_ENTRY = nodeSdkEntry;
+    env.NODE_PATH = env.NODE_PATH ? nodeModulesPath + path.delimiter + env.NODE_PATH : nodeModulesPath;
+  }
+
+  return runModuleOrCommandEntrypoint(root, effectiveHandler, request, { env });
 }
 
 export interface ContributionReadRequest {

@@ -1,6 +1,6 @@
 {
   "name": "opl-framework",
-  "version": "0.3.34",
+  "version": "0.3.35",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -19,6 +19,7 @@
     "packages/mcp-app-shared/assets",
     "extensions",
     "sdks/python-client",
+    "sdks/node-client",
     "contracts/opl-package.v2.schema.json",
     "contracts/opl-framework/dependency-release-sources.json",
     "scripts/dependency-release-resolution.ts",

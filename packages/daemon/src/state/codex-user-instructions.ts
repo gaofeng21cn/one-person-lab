@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { KernelError, withAdvisoryLockSync } from '@opl/core';
-import { resolveConfiguredCodexHome } from '@opl/pack';
+import { mirrorUserInstructionsToAgyHome, resolveConfiguredCodexHome } from '@opl/pack';
 
 const MAX_EDITABLE_BYTES = 256 * 1024;
 const sha256 = (bytes: Buffer | string) => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -28,8 +28,9 @@ export function readCodexUserInstructions() {
   return readInstructions(path.join(resolveConfiguredCodexHome(), 'AGENTS.md'));
 }
 
-// Writes are restricted to the daemon's effective Codex home. A Fleet node can
-// bind its reviewed target to the same directory even when reusing a daemon.
+// Writes are restricted to the daemon's effective Codex home. Also mirror the
+// saved canonical AGENTS.md into the managed AGY home (GEMINI.md + AGENTS.md)
+// so both Codex CLI and AGY CLI share identical global user instructions.
 export function writeCodexUserInstructions(stateDir: string, payload: Record<string, unknown>, dryRun: boolean) {
   const target = path.join(resolveConfiguredCodexHome(), 'AGENTS.md');
   if (payload.expected_path !== undefined && payload.expected_path !== target) {
@@ -79,7 +80,6 @@ export function writeCodexUserInstructions(stateDir: string, payload: Record<str
         checkCurrent();
         fs.renameSync(stage, target);
       } else {
-        // A file created since the reviewed absence must not be overwritten.
         fs.linkSync(stage, target);
       }
     } finally {
@@ -87,8 +87,10 @@ export function writeCodexUserInstructions(stateDir: string, payload: Record<str
     }
     const readback = readInstructions(target);
     if (readback.sha256 !== next) throw new KernelError('REVISION_CONFLICT', 'User instructions changed during readback.');
+    const agyMirror = mirrorUserInstructionsToAgyHome({ content, stateDir });
     return { codex_user_instructions_write: {
       ...receipt(current.sha256), status: 'saved', backup_path: backup, readback,
+      agy_mirror: agyMirror,
     } };
   });
 }

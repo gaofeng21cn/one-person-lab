@@ -107,7 +107,7 @@ OPL 的公开 registry 与授权私有 OCI 源是同一个 OPL Package 目录的
 
 ## Carrier 与宿主位置
 
-Codex 原生载体负责 Agent Package 的实际插件安装与回读；OPL App 桌面安装包由 App updater 或发行载体维护。Homebrew Tap 原生软件管理与多安装切换已退役，不再属于 v2 软件目录与设置产品面。
+Codex 原生载体（`carriers/codex-sync`）与 AGY 原生载体（`carriers/agy-sync`）共同负责 Agent Package 及能力包的双后端同构投射：安装、启停、修复与卸载时，除同步至 `~/.opl/carriers/codex-marketplace` 外，同时向 `~/.opl/carriers/agy-plugins` 投射标准插件目录（兼容 `agy plugin install` 及会话级 `--settings` 的 `skillDirs` / `mcpServers` 运行时直挂），确保同一 Package 的 `SKILL.md`、标准智能体入口（后端中立 `entry_id` + 兼容 `codex_visible_entry`）与声明的 MCP 在 Codex CLI 与 AGY CLI 下行为一致。用户全局指令（`AGENTS.md`）在更新时同步镜像至 `$CODEX_HOME/AGENTS.md` 与受管 AGY 目录 `agy-home/GEMINI.md`（及 `AGENTS.md`）。OPL App 桌面安装包由 App updater 或发行载体维护。Homebrew Tap 原生软件管理与多安装切换已退役，不再属于 v2 软件目录与设置产品面。
 
 ## 下载进度与后台安装
 
