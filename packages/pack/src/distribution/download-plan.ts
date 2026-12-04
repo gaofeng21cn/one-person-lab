@@ -49,6 +49,8 @@ export async function planOciPackageDownload(input: {
   readonly authHeader?: string;
   readonly fetchImpl?: RegistryFetch;
   readonly signal?: AbortSignal;
+  readonly mirrorOrigin?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
 }): Promise<PackageDownloadPlan> {
   const availableDiskBytes = freeDiskBytes(input.cacheRoot);
   const resolved = await resolveOciArtifact({
@@ -57,6 +59,8 @@ export async function planOciPackageDownload(input: {
     authHeader: input.authHeader,
     fetchImpl: input.fetchImpl,
     signal: input.signal,
+    mirrorOrigin: input.mirrorOrigin,
+    env: input.env,
   });
 
   const cacheDir = packageDownloadCacheDir(input.cacheRoot, resolved.digest);

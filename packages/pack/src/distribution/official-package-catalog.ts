@@ -5,6 +5,7 @@ import semver from 'semver';
 import { isRecord, txImmediate, type SqliteDb } from '@opl/core';
 import { PackError } from '../errors.ts';
 import { KebabIdSchema } from '../manifest/schema.ts';
+import { effectiveMirrorOrigin } from './mirror.ts';
 import { packageRegistryNamespace, parseOciRef, sha256File } from './registry-client.ts';
 import { privateSourceOwner } from './private-package-source-store.ts';
 import type { InstallSourceSpec } from '../types.ts';
@@ -36,6 +37,7 @@ export interface OfficialPackageCatalogOptions {
   /** Full contributes a verified local byte source. Explicit null uses online sources only. */
   readonly runtimeRoot?: string | null;
   readonly env?: NodeJS.ProcessEnv;
+  readonly mirrorOrigin?: string | null;
   readonly fetchImpl?: typeof fetch;
   readonly db?: SqliteDb;
   readonly nowIso?: () => string;
@@ -103,12 +105,36 @@ export async function readOfficialCatalogSelection(options: OfficialPackageCatal
     } catch { /* An absent or invalid seed cannot accelerate an online install. */ }
   }
   let index: unknown;
-  let online: Map<string, OfficialPackageCatalogEntry>;
+  let online: Map<string, OfficialPackageCatalogEntry> | undefined;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const mirrorOrigin = effectiveMirrorOrigin({
+    mirrorOrigin: options.mirrorOrigin,
+    env: options.env,
+    hasCustomFetch: Boolean(options.fetchImpl && options.fetchImpl !== fetch),
+  });
   try {
-    const response = await (options.fetchImpl ?? fetch)(catalogRoot + 'catalog-index.json', { signal: catalogSignal(10_000, options.signal) });
-    if (!response.ok) throw new PackError('PACK_DOWNLOAD_FAILED', 'Official Package catalog returned HTTP ' + response.status + '.');
-    index = await response.json();
-    online = parseEntries(index);
+    if (mirrorOrigin) {
+      try {
+        const mirrorRes = await fetchImpl(`${mirrorOrigin}/catalog/catalog-index.json`, {
+          signal: catalogSignal(5_000, options.signal),
+        });
+        if (!mirrorRes.ok) {
+          throw new PackError('PACK_DOWNLOAD_FAILED', `Mirror Package catalog returned HTTP ${mirrorRes.status}.`);
+        }
+        const candidate = await mirrorRes.json();
+        online = parseEntries(candidate);
+        index = candidate;
+      } catch {
+        options.signal?.throwIfAborted();
+        online = undefined;
+      }
+    }
+    if (!online) {
+      const response = await fetchImpl(catalogRoot + 'catalog-index.json', { signal: catalogSignal(10_000, options.signal) });
+      if (!response.ok) throw new PackError('PACK_DOWNLOAD_FAILED', 'Official Package catalog returned HTTP ' + response.status + '.');
+      index = await response.json();
+      online = parseEntries(index);
+    }
   } catch (error) {
     options.signal?.throwIfAborted();
     const cached = options.db && readCachedOfficialPackageCatalog(options.db);
@@ -263,10 +289,31 @@ export function officialPackageInstallSource(
 // The index retains the legacy payload for older clients. The v2 release
 // refers to immutable payload JSON whose archive_sha256 pins the OCI source.
 export async function readOfficialV2Source(
-  entry: OfficialPackageCatalogEntry, fetchImpl: typeof fetch = fetch, signal?: AbortSignal,
+  entry: OfficialPackageCatalogEntry,
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
+  options?: { readonly mirrorOrigin?: string | null; readonly env?: NodeJS.ProcessEnv },
 ) {
   const release = selectedV2Release(entry);
   if (!release) return null;
+  const mirrorOrigin = effectiveMirrorOrigin({
+    mirrorOrigin: options?.mirrorOrigin,
+    env: options?.env,
+    hasCustomFetch: fetchImpl !== fetch,
+  });
+  if (mirrorOrigin) {
+    try {
+      const mirrorRes = await fetchImpl(`${mirrorOrigin}/catalog/packages/${release.path}`, {
+        signal: catalogSignal(10_000, signal),
+      });
+      if (!mirrorRes.ok) {
+        throw new PackError('PACK_DOWNLOAD_FAILED', `Mirror Catalog v2 payload returned HTTP ${mirrorRes.status}.`);
+      }
+      return verifyV2Payload(entry, release, Buffer.from(await mirrorRes.arrayBuffer()));
+    } catch {
+      signal?.throwIfAborted();
+    }
+  }
   const response = await fetchImpl(catalogRoot + 'packages/' + release.path, { signal: catalogSignal(30_000, signal) });
   if (!response.ok) throw new PackError('PACK_DOWNLOAD_FAILED', `Catalog v2 payload for '${entry.package_id}' returned HTTP ${response.status}.`);
   return verifyV2Payload(entry, release, Buffer.from(await response.arrayBuffer()));
