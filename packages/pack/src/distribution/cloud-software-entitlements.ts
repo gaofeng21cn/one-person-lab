@@ -33,7 +33,9 @@ export interface CloudEntitledPackage {
   readonly sha256?: string;
   readonly expires_at?: string;
   readonly display_name?: string;
+  readonly display_name_i18n?: Readonly<Record<string, string>>;
   readonly description?: string;
+  readonly description_i18n?: Readonly<Record<string, string>>;
   readonly software_type?: string;
 }
 
@@ -115,6 +117,16 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
   }
 }
 
+function normalizeI18nRecord(raw: unknown): Readonly<Record<string, string>> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const entries = Object.entries(raw).flatMap(([key, value]) => {
+    if (typeof value !== 'string') return [];
+    const trimmed = value.trim();
+    return trimmed ? [[key, trimmed] as const] : [];
+  });
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
 function normalizeEntitledPackage(item: unknown, nowMs: number): CloudEntitledPackage | null {
   if (!isRecord(item)) return null;
   const packageId = typeof item.package_id === 'string'
@@ -152,11 +164,13 @@ function normalizeEntitledPackage(item: unknown, nowMs: number): CloudEntitledPa
     : typeof item.displayName === 'string'
       ? item.displayName
       : undefined;
+  const displayNameI18n = normalizeI18nRecord(item.display_name_i18n ?? item.displayNameI18n);
   const description = typeof item.description === 'string'
     ? item.description
     : typeof item.summary === 'string'
       ? item.summary
       : undefined;
+  const descriptionI18n = normalizeI18nRecord(item.description_i18n ?? item.descriptionI18n);
   const softwareType = typeof item.software_type === 'string'
     ? item.software_type
     : typeof item.softwareType === 'string'
@@ -169,7 +183,9 @@ function normalizeEntitledPackage(item: unknown, nowMs: number): CloudEntitledPa
     ...(sha256 ? { sha256 } : {}),
     ...(expiresAt ? { expires_at: expiresAt } : {}),
     ...(displayName ? { display_name: displayName } : {}),
+    ...(displayNameI18n ? { display_name_i18n: displayNameI18n } : {}),
     ...(description ? { description } : {}),
+    ...(descriptionI18n ? { description_i18n: descriptionI18n } : {}),
     ...(softwareType ? { software_type: softwareType } : {}),
   };
 }

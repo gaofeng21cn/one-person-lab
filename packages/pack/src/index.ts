@@ -1,5 +1,6 @@
 export { PackError, type PackErrorCode } from './errors.ts';
 export type {
+  AgySyncProjectionResult,
   BuildPackageResult,
   CodexSyncProjectionResult,
   ExternalCodexPluginSummary,
@@ -186,6 +187,28 @@ export {
   type ImportedExternalPluginRecord,
   type SyncPackageToCodexOptions,
 } from './carriers/codex-sync/sync.ts';
+
+export {
+  collectEnabledAgyOverlay,
+  getAgyCarrierPaths,
+  mirrorUserInstructionsToAgyHome,
+  projectPackageToAgyCarrier,
+  removeAgyCarrierProjection,
+  resolveAgyCarrierRoot,
+  resolveAgyManagedHome,
+  resolveAgyPluginName,
+  shouldSyncToAgy,
+  syncAgyManagedHomeSettings,
+  type AgyCarrierPaths,
+} from './carriers/agy-sync/project.ts';
+
+export {
+  syncPackageToAgy,
+  unsyncPackageFromAgy,
+  type AgyCarrierRunner,
+  type AgyCommandResult,
+  type SyncPackageToAgyOptions,
+} from './carriers/agy-sync/sync.ts';
 
 export {
   migrateV1Package,

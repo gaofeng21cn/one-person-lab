@@ -17,12 +17,21 @@ export async function reconcileGatewayManagedKey(input: {
   installation: GatewayInstallationState;
   accountState: GatewayAccountState | null;
   groupId?: string | null;
+  keyNameOverride?: string;
+  existingKeyIdOverride?: string | null;
+  idempotencyNamespace?: string;
 }) {
   const { accessToken, accountUserId, installation, accountState } = input;
-  if (accountState?.key_id) {
-    const byId = await getGatewayKey(accessToken, accountState.key_id);
+  const expectedName = input.keyNameOverride ?? installation.canonical_key_name;
+  const existingKeyId = input.existingKeyIdOverride !== undefined
+    ? input.existingKeyIdOverride
+    : accountState?.key_id;
+  const idempotencyNamespace = input.idempotencyNamespace ?? 'opl-app-key-create';
+
+  if (existingKeyId) {
+    const byId = await getGatewayKey(accessToken, existingKeyId);
     if (byId) {
-      if (byId.name !== installation.canonical_key_name) {
+      if (byId.name !== expectedName) {
         throw keyError('managed_key_identity_drift', 'The OPL App managed key was renamed in OPL Gateway.');
       }
       if (byId.status === 'active' || byId.status === 'enabled') return { key: byId, mutation: 'none' as const };
@@ -33,8 +42,8 @@ export async function reconcileGatewayManagedKey(input: {
     }
   }
 
-  const exactMatches = (await listGatewayKeys(accessToken, installation.canonical_key_name))
-    .filter((key) => key.name === installation.canonical_key_name);
+  const exactMatches = (await listGatewayKeys(accessToken, expectedName))
+    .filter((key) => key.name === expectedName);
   if (exactMatches.length > 1) {
     throw keyError('managed_key_conflict', 'More than one exact OPL App managed key exists for this installation.');
   }
@@ -48,12 +57,35 @@ export async function reconcileGatewayManagedKey(input: {
   }
 
   const key = await createGatewayKey(accessToken, {
-    name: installation.canonical_key_name,
+    name: expectedName,
     group_id: input.groupId,
-    idempotency_key: `opl-app-key-create:${accountUserId}:${installation.installation_id}`,
+    idempotency_key: `${idempotencyNamespace}:${accountUserId}:${installation.installation_id}`,
   });
   if (!key) throw keyError('managed_key_missing', 'OPL Gateway did not return the newly created managed key.');
   return { key, mutation: 'created' as const };
+}
+
+export function buildGeminiCanonicalKeyName(installation: Pick<GatewayInstallationState, 'canonical_key_name'>): string {
+  return `${installation.canonical_key_name}-gemini`;
+}
+
+export async function reconcileGatewayGeminiManagedKey(input: {
+  accessToken: string;
+  accountUserId: string;
+  installation: GatewayInstallationState;
+  accountState: GatewayAccountState | null;
+  groupId: string;
+}) {
+  return reconcileGatewayManagedKey({
+    accessToken: input.accessToken,
+    accountUserId: input.accountUserId,
+    installation: input.installation,
+    accountState: input.accountState,
+    groupId: input.groupId,
+    keyNameOverride: buildGeminiCanonicalKeyName(input.installation),
+    existingKeyIdOverride: input.accountState?.gemini_key_id ?? null,
+    idempotencyNamespace: 'opl-app-gemini-key-create',
+  });
 }
 
 export async function disableGatewayManagedKey(input: {

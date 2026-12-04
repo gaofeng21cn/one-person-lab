@@ -286,6 +286,6 @@ input, textarea { caret-color: var(--accent); }
 input, textarea { caret-color: var(--accent); }
 h1, .reader-heading h2, .composer-top h2 { font: var(--dsw-font-l-20); }
 .message-body, .reply-editor, .task-workbench p { font: var(--dsw-font-markdown-base); }
-.dsh-input { max-width: 100%; }
-textarea.dsh-input { height: auto; }
+.opl-input, .dsh-input { max-width: 100%; }
+textarea.opl-input, textarea.dsh-input { height: auto; }
 .media-frame, .media-placeholder p { color: var(--text); }

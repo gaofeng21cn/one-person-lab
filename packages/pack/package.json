@@ -8,6 +8,11 @@
       "opl-source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./migrate": {
+      "opl-source": "./src/migrate/migrate-v1.ts",
+      "types": "./dist/migrate/migrate-v1.d.ts",
+      "default": "./dist/migrate/migrate-v1.js"
     }
   },
   "files": [

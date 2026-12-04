@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { isExecutableFile, posixGuiFallbackPathDirs } from '@opl/core';
 import { RunwayError } from '../../errors.ts';
@@ -68,6 +69,22 @@ export function resolveAgyBinary(
     }
   }
   return resolveAgyFromGuiFallbackDirs(env);
+}
+
+export function observedAgyVersion(binaryPath: string | null | undefined): string | null {
+  if (!binaryPath || !isExecutableFile(binaryPath)) return null;
+  try {
+    const out = spawnSync(binaryPath, ['--version'], {
+      encoding: 'utf8',
+      timeout: 2500,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const combined = `${out.stdout ?? ''}\n${out.stderr ?? ''}`.trim();
+    const match = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(combined);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
 }
 
 export function parseAgyModelsOutput(stdout: string): Array<{ readonly id: string; readonly label: string }> {

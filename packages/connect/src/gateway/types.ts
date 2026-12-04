@@ -1,5 +1,6 @@
 export const OPL_GATEWAY_CONTROL_BASE_URL = 'https://gateway.medopl.com/api/v1';
 export const OPL_GATEWAY_INFERENCE_BASE_URL = 'https://gateway.medopl.com/v1';
+export const OPL_GATEWAY_GEMINI_BASE_URL = 'https://gateway.medopl.com';
 export const OPL_GATEWAY_CACHE_TTL_MS = 15 * 60 * 1000;
 
 export type GatewayAccountStatus =
@@ -35,6 +36,24 @@ export type GatewayAccountSnapshot = {
   day_timezone: string;
 };
 
+export type GatewayAgyBinding = {
+  credential_file: string;
+  managed_key_fingerprint: string;
+  base_url: string;
+  activated: boolean;
+};
+
+export type GatewayGeminiCredentialState = {
+  surface_kind: 'opl_gateway_gemini_credentials.v1';
+  api_key: string;
+  key_id: string;
+  key_name: string;
+  group_id: string | null;
+  base_url: string;
+  managed_key_fingerprint: string;
+  activated: boolean;
+};
+
 export type GatewayAccountState = {
   surface_kind: 'opl_gateway_account_state.v1';
   status: GatewayAccountStatus;
@@ -43,12 +62,17 @@ export type GatewayAccountState = {
   key_id: string | null;
   key_status: string | null;
   key_group_id: string | null;
+  gemini_key_name?: string | null;
+  gemini_key_id?: string | null;
+  gemini_key_status?: string | null;
+  gemini_key_group_id?: string | null;
   available_groups: Array<{ group_id: string; label: string }>;
   snapshot: GatewayAccountSnapshot | null;
   observed_at: string | null;
   stale_after: string | null;
   last_error_code: string | null;
   codex_binding: GatewayCodexBinding | null;
+  agy_binding?: GatewayAgyBinding | null;
   transaction_stage: string | null;
 };
 

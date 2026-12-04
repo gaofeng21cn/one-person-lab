@@ -129,6 +129,7 @@ export {
 } from './executors/codex/adapter.ts';
 
 export {
+  observedAgyVersion,
   parseAgyModelsOutput,
   resolveAgyBinary,
   type AgyBinaryInfo,

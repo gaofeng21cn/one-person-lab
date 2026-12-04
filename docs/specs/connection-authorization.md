@@ -82,6 +82,10 @@ Framework v2 的桌面登录通过认证后的本机 daemon socket 调用 `conne
 
 可信 App 与 CLI 在 daemon 握手时提交当前 Codex 配置目录。登录后的模型配置、手工 Key 保存和设置回读按该连接解析目录，多个配置可共用一个 daemon。每个 Gateway 安装账号保存一个自动绑定的恢复快照，在另一份 Codex 配置激活账号前，先断开原绑定。
 
+为支撑 OPL App 双后端（Codex CLI + AGY CLI）无感模型路由，OPL Gateway 账号登录、完成初始化（`completeSetup`）、设为模型访问方式（`useForModelAccess`）、刷新（`refresh`）与修复（`repair`）统一执行 **`codex` 与 `gemini` 双分组托管 Key 幂等协调**：
+- **Codex 分组槽位**：匹配标签含 `codex` 的分组，沿用存量幂等键 `opl-app-key-create:<account_user_id>:<installation_id>` 与名称 `<canonical_key_name>`，绑定 `$CODEX_HOME/config.toml`。
+- **Gemini 分组槽位**：当账号可见分组中存在标签含 `gemini` 的分组时，使用幂等键 `opl-app-key-create:<account_user_id>:<installation_id>:gemini` 与名称 `<canonical_key_name>-gemini` 自动创建或重激活托管 Key，并将密钥独立写入受保护私有文件 `<state_dir>/connect/gateway-gemini-credential.json`（目录 `0700`、文件 `0600`，绝不进入公开 `opl_gateway_account_read_model.v1` 或 CLI 标准输出）。若账号暂未开通 `gemini` 分组，登录不阻断 Codex 主链路，按后端独立投影就绪状态。宿主拉起 `agy` 子进程时通过 `buildAgyGatewayEnv()` 剥离本机 `GOOGLE_API_KEY` 与 Vertex 冲突环境变量，注入 `GOOGLE_GEMINI_BASE_URL=https://gateway.medopl.com`（不含 `/v1`）与 `GEMINI_API_KEY`。
+
 Framework 在现有账号锁内轮换会话并持久化 refresh token，再兑换 Relay 专用凭据。凭据只写入调用者拥有的 0700 目录中的全新 0600 文件；已有文件、符号链接和宽权限目录在联网前拒绝。Studio 导入后删除临时文件。标准输出仅含已写入状态、固定服务地址、scope 和电脑 ID；Gateway bearer、密码、模型 Key 与 Relay token 不进入 Renderer、CLI 输出或通用连接注册表。
 
 这次兑换仅授权传输。手机仍须通过电脑公钥固定的 Noise 通道完成账号认领或兑换 120 秒单次配对码；会话、审批、工作区及设备撤销继续由 Studio 和已有 Codex owner 执行。产品和互联网合同由 [App](https://github.com/gaofeng21cn/one-person-lab-app/blob/main/contracts/app-remote-companion-internet.json) 持有。

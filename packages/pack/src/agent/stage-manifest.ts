@@ -127,6 +127,10 @@ export function readAgentStageManifest(
       ...(!policy.valid ? ['policy_ref'] : []),
       ...(!policies.valid ? ['policy_refs'] : []),
     ];
+    const mergedPolicyRefs = [
+      ...(policy.valid && policy.value ? [policy.value] : []),
+      ...(policies.valid && policies.value ? policies.value : []),
+    ].filter((val, idx, arr) => arr.indexOf(val) === idx);
     stages.push({
       stage_id: stageId,
       ...(executorId ? { executor_id: executorId } : {}),
@@ -134,7 +138,7 @@ export function readAgentStageManifest(
       ...(role ? { role } : {}),
       ...(prompt.valid && prompt.value ? { prompt_ref: prompt.value } : {}),
       ...(policy.valid && policy.value ? { policy_ref: policy.value } : {}),
-      ...(policies.valid && policies.value ? { policy_refs: policies.value } : {}),
+      ...(mergedPolicyRefs.length ? { policy_refs: mergedPolicyRefs } : {}),
       ...(skillRefs ? { skill_refs: skillRefs } : {}),
       ...(scholarSkillIds ? { scholar_skill_ids: scholarSkillIds } : {}),
       ...(dependencySkillIds ? { dependency_skill_ids: dependencySkillIds } : {}),

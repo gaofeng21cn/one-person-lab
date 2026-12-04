@@ -30,6 +30,8 @@ import {
 } from '../carriers/codex-sync/sync.ts';
 import { resolveCodexMarketplaceRoot, resolveCodexPluginName, shouldSyncToCodex } from '../carriers/codex-sync/project.ts';
 import { createProcessCodexRunner, type CodexCarrierRunner, type CodexPluginListResponse } from '../carriers/codex-sync/readback.ts';
+import { resolveAgyPluginName } from '../carriers/agy-sync/project.ts';
+import { syncPackageToAgy, unsyncPackageFromAgy, type AgyCarrierRunner } from '../carriers/agy-sync/sync.ts';
 import { extractPackageSourceArchive, packageSourceArchiveDigest } from '../distribution/archive.ts';
 import type { DownloadTransport } from '../distribution/download-worker.ts';
 import { copyDirectoryPhysical, downloadOciSource } from '../distribution/source-files.ts';
@@ -40,6 +42,7 @@ import {
 import type { OplPackageManifestV2 } from '../manifest/schema.ts';
 import { isWithinDirectory } from '../manifest/validate.ts';
 import type {
+  AgySyncProjectionResult,
   BuildPackageResult,
   CodexSyncProjectionResult,
   InstallSourceSpec,
@@ -78,8 +81,11 @@ export interface CreatePackServiceOptions {
   readonly db: SqliteDb;
   readonly stateDir?: string;
   readonly marketplaceRoot?: string;
+  readonly agyRoot?: string;
+  readonly agyHome?: string;
   readonly eventBus?: PackEventBus;
   readonly codexRunner?: CodexCarrierRunner;
+  readonly agyRunner?: AgyCarrierRunner;
   readonly fetchImpl?: RegistryFetch;
   readonly downloadTransport?: DownloadTransport;
   readonly nowIso?: () => string;
@@ -91,6 +97,7 @@ export interface InstallPackageResult {
   readonly operation: PackageOperationRecord;
   readonly reload_mode: ReloadMode;
   readonly codex_sync: CodexSyncProjectionResult;
+  readonly agy_sync?: AgySyncProjectionResult;
 }
 
 export interface BatchOperationResult {
@@ -215,7 +222,10 @@ export class PackService {
   readonly packagesRoot: string;
   readonly cacheRoot: string;
   readonly marketplaceRoot?: string;
+  readonly agyRoot?: string;
+  readonly agyHome?: string;
   readonly #codexRunner?: CodexCarrierRunner;
+  readonly #agyRunner?: AgyCarrierRunner;
   readonly #fetchImpl?: RegistryFetch;
   readonly #downloadTransport?: DownloadTransport;
   readonly #resolveOfficialUpdate?: OfficialUpdateResolver;
@@ -236,7 +246,10 @@ export class PackService {
     this.packagesRoot = path.join(this.stateDir, 'packages');
     this.cacheRoot = path.join(this.stateDir, 'cache', 'downloads');
     this.marketplaceRoot = options.marketplaceRoot;
+    this.agyRoot = options.agyRoot;
+    this.agyHome = options.agyHome;
     this.#codexRunner = options.codexRunner;
+    this.#agyRunner = options.agyRunner;
     this.#fetchImpl = options.fetchImpl;
     this.#resolveOfficialUpdate = options.resolveOfficialUpdate;
     this.#resolveOfficialUpdateVersion = options.resolveOfficialUpdateVersion;
@@ -574,6 +587,7 @@ export class PackService {
           plugin_dir: null,
           verified_by_readback: false,
         };
+        let agySync: AgySyncProjectionResult | undefined;
         let installed: InstalledPackageRecord;
         fs.renameSync(tmpDest, destDir);
         movedToDest = true;
@@ -587,6 +601,16 @@ export class PackService {
             stateDir: this.stateDir,
             runner: this.#codexRunner,
           });
+          agySync = await syncPackageToAgy({
+            manifest,
+            installPath: destDir,
+            enabled,
+            action: input.action,
+            agyRoot: this.agyRoot,
+            agyHome: this.agyHome,
+            stateDir: this.stateDir,
+            runner: this.#agyRunner,
+          });
         }
 
         installed = this.store.upsertInstalledPackage({
@@ -596,7 +620,7 @@ export class PackService {
           install_path: fs.realpathSync(destDir),
           content_digest: digest,
           enabled,
-          carrier_synced: codexSync.synced,
+          carrier_synced: codexSync.synced || Boolean(agySync?.synced),
           source: input.updateSource ?? (input.source.path
             ? { ...input.source, path: path.resolve(input.source.path) } : input.source),
         });
@@ -615,6 +639,7 @@ export class PackService {
         return {
           package: installed,
           codex_sync: codexSync,
+          ...(agySync ? { agy_sync: agySync } : {}),
           reload_mode: reloadMode,
           operation: opRecord,
         };
@@ -848,6 +873,7 @@ export class PackService {
         plugin_dir: null,
         verified_by_readback: false,
       };
+      let agySync: AgySyncProjectionResult | undefined;
       if (input.syncCodex !== false) {
         codexSync = await syncPackageToCodex({
           manifest,
@@ -858,6 +884,16 @@ export class PackService {
           stateDir: this.stateDir,
           runner: this.#codexRunner,
         });
+        agySync = await syncPackageToAgy({
+          manifest,
+          installPath: realRoot,
+          enabled: true,
+          action: 'link',
+          agyRoot: this.agyRoot,
+          agyHome: this.agyHome,
+          stateDir: this.stateDir,
+          runner: this.#agyRunner,
+        });
       }
 
       const record = this.store.upsertInstalledPackage({
@@ -867,7 +903,7 @@ export class PackService {
         install_path: realRoot,
         content_digest: digest,
         enabled: true,
-        carrier_synced: codexSync.synced,
+        carrier_synced: codexSync.synced || Boolean(agySync?.synced),
       });
 
       const reloadMode = classifyReloadMode(manifest, { action: 'link' });
@@ -882,6 +918,7 @@ export class PackService {
         operation: op,
         reload_mode: reloadMode,
         codex_sync: codexSync,
+        ...(agySync ? { agy_sync: agySync } : {}),
       };
     } catch (error) {
       this.store.transitionOperation(opId, {
@@ -955,6 +992,14 @@ export class PackService {
         marketplaceRoot: this.marketplaceRoot,
         stateDir: this.stateDir,
         runner: this.#codexRunner,
+      });
+      await unsyncPackageFromAgy({
+        packageId: existing.package_id,
+        pluginName: resolveAgyPluginName(existing.manifest),
+        agyRoot: this.agyRoot,
+        agyHome: this.agyHome,
+        stateDir: this.stateDir,
+        runner: this.#agyRunner,
       });
 
       const { removed, revoked_grants } = this.store.deleteInstalledPackageAndRevokeGrants(
@@ -1049,7 +1094,20 @@ export class PackService {
         stateDir: this.stateDir,
         runner: this.#codexRunner,
       });
-      const finalRecord = this.store.setPackageCarrierSynced(input.packageId, syncResult.synced);
+      const agySyncResult = await syncPackageToAgy({
+        manifest: updated.manifest,
+        installPath: updated.install_path,
+        enabled: updated.enabled,
+        action: 'sync',
+        agyRoot: this.agyRoot,
+        agyHome: this.agyHome,
+        stateDir: this.stateDir,
+        runner: this.#agyRunner,
+      });
+      const finalRecord = this.store.setPackageCarrierSynced(
+        input.packageId,
+        syncResult.synced || agySyncResult.synced,
+      );
       return {
         package: finalRecord,
         reload_mode: classifyReloadMode(finalRecord.manifest, { action: 'toggle' }),
@@ -1143,7 +1201,17 @@ export class PackService {
         stateDir: this.stateDir,
         runner,
       });
-      this.store.setPackageCarrierSynced(pkg.package_id, res.synced);
+      const agyRes = await syncPackageToAgy({
+        manifest: pkg.manifest,
+        installPath: pkg.install_path,
+        enabled: pkg.enabled,
+        action: 'sync',
+        agyRoot: this.agyRoot,
+        agyHome: this.agyHome,
+        stateDir: this.stateDir,
+        runner: this.#agyRunner,
+      });
+      this.store.setPackageCarrierSynced(pkg.package_id, res.synced || agyRes.synced);
       synced.push(res);
     }
 

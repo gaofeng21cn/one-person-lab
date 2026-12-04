@@ -22,6 +22,36 @@ const ESCAPE_MAP: Readonly<Record<string, string>> = {
 export const escape = (value: unknown): string =>
   String(value ?? '').replace(/[&<>"']/g, (char) => ESCAPE_MAP[char] ?? char);
 
+export class SafeHtml {
+  readonly html: string;
+  constructor(html: string) {
+    this.html = html;
+  }
+  toString(): string {
+    return this.html;
+  }
+}
+
+export const rawHtml = (trustedMarkup: string): SafeHtml => new SafeHtml(trustedMarkup);
+
+export function safeHtml(strings: TemplateStringsArray, ...values: unknown[]): SafeHtml {
+  let out = strings[0] ?? '';
+  for (let i = 0; i < values.length; i += 1) {
+    const val = values[i];
+    if (val instanceof SafeHtml) {
+      out += val.html;
+    } else if (Array.isArray(val)) {
+      out += val.map((item) => (item instanceof SafeHtml ? item.html : escape(item))).join('');
+    } else if (val === null || val === undefined || val === false) {
+      out += '';
+    } else {
+      out += escape(val);
+    }
+    out += strings[i + 1] ?? '';
+  }
+  return new SafeHtml(out);
+}
+
 const LABELS: Readonly<Record<string, string>> = {
   title: '标题',
   summary: '摘要',
@@ -219,7 +249,7 @@ export function renderArtifact(rawItem: unknown): string {
     ${item.summary ? `<p>${escape(item.summary)}</p>` : ''}
     ${item.artifact_kind || item.media_type ? `<p class="subtitle">${escape(item.artifact_kind || item.media_type)}</p>` : ''}
     ${item.quality_debt || item.unresolved_quality_debt ? `<div class="quality-debt"><h4>待完善项</h4>${renderFields(item.quality_debt || item.unresolved_quality_debt)}</div>` : ''}
-    <div class="detail-actions">${available && url ? `<button type="button" class="dsh-button action" data-open-link="${escape(url)}">${escape(presentation.title || '打开产物')}</button>` : ''}${ref ? `<button type="button" class="source-ref" data-source-ref="${escape(refAttrValue)}">查看产物引用</button>` : ''}</div>
+    <div class="detail-actions">${available && url ? `<button type="button" class="opl-button dsh-button action" data-open-link="${escape(url)}">${escape(presentation.title || '打开产物')}</button>` : ''}${ref ? `<button type="button" class="source-ref" data-source-ref="${escape(refAttrValue)}">查看产物引用</button>` : ''}</div>
     ${renderSources(item.evidence_refs || item.source_refs)}${rawRecord(item)}</article>`;
 }
 

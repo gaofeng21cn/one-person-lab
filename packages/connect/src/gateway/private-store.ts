@@ -9,6 +9,7 @@ import { buildGatewayInstallation } from './identity.ts';
 import type {
   GatewayAccountState,
   GatewayCredentialState,
+  GatewayGeminiCredentialState,
   GatewayInstallationState,
 } from './types.ts';
 
@@ -62,7 +63,7 @@ function migrateLegacyGateway(directory: string) {
   assertPrivatePath(legacy, 'directory');
   const staged = fs.mkdtempSync(path.join(path.dirname(directory), '.gateway-import-'));
   try {
-    for (const name of ['installation.json', 'credentials.json', 'account.json']) {
+    for (const name of ['installation.json', 'credentials.json', 'gemini-credentials.json', 'account.json']) {
       const source = path.join(legacy, name);
       if (!lstatOrNull(source)) continue;
       assertPrivatePath(source, 'file');
@@ -85,9 +86,6 @@ export function ensureGatewayPrivateDir() {
   const parent = path.dirname(paths.gateway_account_dir);
   fs.mkdirSync(parent, { recursive: true });
   migrateLegacyGateway(paths.gateway_account_dir);
-  // Multiple startup readers can initialize the same state root at once.
-  // Recursive creation makes the directory operation idempotent and leaves
-  // the existing ownership, symlink, type and permission checks authoritative.
   fs.mkdirSync(paths.gateway_account_dir, { recursive: true, mode: 0o700 });
   assertPrivatePath(paths.gateway_account_dir, 'directory');
   return paths;
@@ -168,32 +166,38 @@ export function writeGatewayCredentials(value: GatewayCredentialState) {
   writePrivateJson(ensureGatewayPrivateDir().gateway_credentials_file, value);
 }
 
+export function readGatewayGeminiCredentials() {
+  const value = readPrivateJson(ensureGatewayPrivateDir().gateway_gemini_credentials_file);
+  return isRecord(value) && value.surface_kind === 'opl_gateway_gemini_credentials.v1'
+    && typeof value.api_key === 'string'
+    ? value as GatewayGeminiCredentialState
+    : null;
+}
+
+export function writeGatewayGeminiCredentials(value: GatewayGeminiCredentialState) {
+  writePrivateJson(ensureGatewayPrivateDir().gateway_gemini_credentials_file, value);
+}
+
+export function removeGatewayGeminiCredentials() {
+  const paths = ensureGatewayPrivateDir();
+  fs.rmSync(paths.gateway_gemini_credentials_file, { force: true });
+}
+
 export function removeGatewayAccountPrivateState() {
   const paths = ensureGatewayPrivateDir();
   fs.rmSync(paths.gateway_account_file, { force: true });
   fs.rmSync(paths.gateway_credentials_file, { force: true });
+  fs.rmSync(paths.gateway_gemini_credentials_file, { force: true });
 }
 
 function delay(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// A lock whose owner record is incomplete cannot be attributed to anyone: the
-// writer may have died between creating the file and recording its process, so
-// its age is the only available evidence. New locks never reach this state
-// because the record is published atomically, but a lock left by an interrupted
-// older writer still has to be reclaimable or every later operation stays
-// blocked forever.
 const UNATTRIBUTED_LOCK_GRACE_MS = 5 * 60_000;
 
 type GatewayAccountLockOwner = 'gone' | 'alive' | 'unattributed';
 
-// Reclaiming a lock is only safe when the recorded owner is provably absent.
-// `process.kill(pid, 0)` failing with ESRCH is that proof; EPERM means the
-// process exists but belongs to someone else, and an unreadable or partially
-// written record proves nothing. A PID that has been reused by an unrelated
-// process is deliberately reported as alive, which keeps a still-running owner
-// from being evicted.
 function gatewayAccountLockOwner(lockPath: string): GatewayAccountLockOwner {
   let raw: string;
   try {
@@ -214,10 +218,6 @@ function gatewayAccountLockOwner(lockPath: string): GatewayAccountLockOwner {
 }
 
 function publishGatewayAccountLock(lockPath: string) {
-  // Creating the lock and recording its owner in one atomic step is what keeps
-  // `gatewayAccountLockOwner` able to distinguish "owner is gone" from "owner
-  // record is not written yet": a concurrent reader can only ever observe a
-  // lock that already carries a complete owner record.
   const stagedPath = `${lockPath}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.staged`;
   const handle = fs.openSync(stagedPath, 'wx', 0o600);
   try {
@@ -236,8 +236,6 @@ function publishGatewayAccountLock(lockPath: string) {
 function releaseGatewayAccountLock(lockPath: string, handle: number) {
   const held = fs.fstatSync(handle);
   fs.closeSync(handle);
-  // Another process may have reclaimed the path after the recorded owner was
-  // judged absent; only the inode this call created may be removed.
   const current = lstatOrNull(lockPath);
   if (current && current.ino === held.ino && current.dev === held.dev) {
     fs.rmSync(lockPath, { force: true });
@@ -257,19 +255,13 @@ export async function withGatewayAccountLock<T>(operation: () => Promise<T>): Pr
       try {
         observed = assertPrivatePath(lockPath, 'file');
       } catch (error) {
-        // A competing reclaimer can remove the old path after EEXIST.
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
         throw error;
       }
       const verdict = gatewayAccountLockOwner(lockPath);
       const age = Date.now() - observed.mtimeMs;
-      // A provably absent owner releases the lock immediately. Waiting for the
-      // unattributed grace period instead is what turned a crashed operation
-      // into "every Gateway sign-in fails" for the next five minutes.
       if (verdict === 'gone' || (verdict === 'unattributed' && age > UNATTRIBUTED_LOCK_GRACE_MS)) {
         const current = lstatOrNull(lockPath);
-        // Ownership evidence applies only to the inode inspected above. A
-        // competing operation may already have published its live lock.
         if (current && current.ino === observed.ino && current.dev === observed.dev
           && current.mtimeMs === observed.mtimeMs && current.size === observed.size) {
           fs.rmSync(lockPath, { force: true });

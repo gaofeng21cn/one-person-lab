@@ -203,7 +203,7 @@ function inferIntent(
   }
   const surfaceKind = typeof old.surface_kind === 'string' ? old.surface_kind : '';
   if (old.kind === 'agent' || surfaceKind.includes('agent_package')) return 'agent';
-  if (id === 'opl-relay' || (presentation && isRecord(presentation.miniapp))) return 'app';
+  if (old.kind === 'app' || id === 'opl-relay' || (presentation && isRecord(presentation.miniapp))) return 'app';
   return 'extension';
 }
 
@@ -807,7 +807,7 @@ export function migrateV1Package(options: MigrateV1Options): MigrateV1Result {
     }
   }
 
-  // 5. Permissions (array in redcube-ai vs object)
+  // 5. Permissions (legacy array form vs object form)
   let permissions: OplPackageManifestV2['permissions'] | undefined;
   if (Array.isArray(old.permissions)) {
     const items = old.permissions.filter(isRecord);

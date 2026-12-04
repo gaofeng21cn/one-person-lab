@@ -5,7 +5,6 @@ import {
   buildPackage,
   createPackageSourceArchive,
   ExactPackageReleaseSchema,
-  migrateV1Package,
   readPackageManifestFromDir,
   verifyReleaseLock,
 } from '@opl/pack';
@@ -861,6 +860,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           }
           const apply = !getBoolFlag(parsed, '--dry-run');
           const clean = !getBoolFlag(parsed, '--no-clean');
+          const { migrateV1Package } = await import('@opl/pack/migrate');
           const migrated = migrateV1Package({ repoDir, apply, clean });
           emitOutput(migrated, parsed);
           return 0;

@@ -1,10 +1,54 @@
 import { sharedPanelEntry } from '@opl/mcp-app-shared/bridge';
 import fs from 'node:fs';
 import semver from 'semver';
-import { assertRequiredPackageDependency, resolveCodexPluginName, verifyManifestPathsExist, type InstalledPackageRecord, type PackStore } from '@opl/pack';
+import { assertRequiredPackageDependency, resolveCodexPluginName, resolveSafePackagePath, verifyManifestPathsExist, type InstalledPackageRecord, type PackStore } from '@opl/pack';
 
 import { isOfficialCatalogPackage, projectCatalogEntries, type SoftwareCatalogSnapshot } from './package-catalog.ts';
 import type { readAppPackagePreferences } from './app-package-preferences.ts';
+
+const MAX_INLINE_PACKAGE_ICON_BYTES = 256 * 1024;
+
+function detectSafeRasterMime(bytes: Buffer): 'image/png' | 'image/webp' | 'image/jpeg' | undefined {
+  if (
+    bytes.length >= 8
+    && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    bytes.length >= 12
+    && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  return undefined;
+}
+
+function readSafePackageIconDataUrl(pkg: InstalledPackageRecord): string | undefined {
+  const iconRel = pkg.manifest.identity.icon;
+  if (!iconRel) return undefined;
+  try {
+    const absIcon = resolveSafePackagePath(pkg.install_path, iconRel, {
+      allowSymlinks: pkg.install_mode === 'dev_link',
+    });
+    const stat = fs.statSync(absIcon);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_INLINE_PACKAGE_ICON_BYTES) {
+      return undefined;
+    }
+    const bytes = fs.readFileSync(absIcon);
+    if (bytes.length > MAX_INLINE_PACKAGE_ICON_BYTES) return undefined;
+    const mime = detectSafeRasterMime(bytes);
+    if (!mime) return undefined;
+    return `data:${mime};base64,${bytes.toString('base64')}`;
+  } catch {
+    return undefined;
+  }
+}
 
 type AppPreferences = ReturnType<typeof readAppPackagePreferences>;
 
@@ -53,11 +97,14 @@ function projectHomeShortcuts(pkg: InstalledPackageRecord, prefs: AppPreferences
     // the installed carrier's unique default skill when no exact match exists.
     const skill = skills.find(entry => entry.id === shortcut.target.ref)
       ?? (defaults.length === 1 ? defaults[0] : undefined);
+    const entryId = resolveCodexPluginName(pkg.manifest) + ':' + (skill?.id ?? '');
     const route = enabled && pkg.carrier_synced && shortcut.target.kind === 'agent' && skill
       ? {
           route_kind: 'agent_package_shortcut',
           executor: 'codex_cli',
-          codex_visible_entry: resolveCodexPluginName(pkg.manifest) + ':' + skill.id,
+          codex_visible_entry: entryId,
+          entry_id: entryId,
+          supported_executors: ['codex_cli', 'agy_cli'] as const,
         }
       : undefined;
     return {
@@ -114,8 +161,16 @@ export function projectPackageDirectory(
     ];
     if (enabled && home.length) availableActions.push(rowAction(preferences, 'preferences', { package_id: pkg.package_id }));
     if (pkg.origin !== 'external') availableActions.push(rowAction(uninstall, 'uninstall', { package_id: pkg.package_id }));
-    const description = identity.description ?? identity.summary;
+    const rawDescription = identity.description ?? identity.summary;
     const catalogEntry = catalog.entries.get(pkg.package_id);
+    const mergedDisplayNameI18n = {
+      ...(catalogEntry?.display_name_i18n ?? {}),
+      ...identity.name,
+    };
+    const mergedDescriptionI18n = {
+      ...(catalogEntry?.description_i18n ?? {}),
+      ...rawDescription,
+    };
     const managed = pkg.origin === 'opl' && pkg.install_mode === 'release';
     const updateSource = managed ? store.getInstallSource(pkg.package_id) : null;
     const hasOfficialSource = updateSource?.kind === 'official' && updateSource.package_id === pkg.package_id;
@@ -123,8 +178,7 @@ export function projectPackageDirectory(
     const official = officialRepository || hasOfficialSource;
     const selectedVersion = official && hasOfficialSource ? catalogEntry?.selected_version : undefined;
     const currentness = projectPackageCurrentness(pkg.package_id, pkg.version, selectedVersion ?? undefined);
-    const dependency = catalogEntry?.catalog_scope === 'dependency' || pkg.intent === 'extension'
-      || ['mac-media-assets', 'mas-scholar-skills'].includes(pkg.package_id);
+    const dependency = catalogEntry?.catalog_scope === 'dependency' || pkg.intent === 'extension';
     const missingDependencies = (pkg.manifest.dependencies?.packages ?? []).flatMap(requirement => {
       const provider = installedById.get(requirement.id);
       try {
@@ -141,7 +195,7 @@ export function projectPackageDirectory(
       || pkg.manifest.ui?.mcp_apps?.length || pkg.manifest.ui?.dsh_client
       || (pkg.carrier_synced && (pkg.manifest.provides?.skills?.length || pkg.origin === 'external')),
     );
-    // DSH consumes the first visible Agent route for each Package.
+    // Host clients consume the first visible Agent route for each Package.
     const presetSkill = resolvedShortcuts.find(({ skill, visible }) => visible && skill)?.skill;
     const codexVisible = pkg.intent === 'agent' && presetSkill !== undefined && presetSkill.exposure !== 'opt_in';
     const presetReady = codexVisible && callable;
@@ -153,13 +207,15 @@ export function projectPackageDirectory(
     if (currentness.update) availableActions.push(currentness.update);
     const repairAction = managed ? rowAction(repair, 'repair', { package_id: pkg.package_id }) : undefined;
     if (repairAction) availableActions.push(repairAction);
+    const iconDataUrl = files ? readSafePackageIconDataUrl(pkg) : undefined;
     return {
       package_id: pkg.package_id,
-      display_name: identity.name['en-US'] ?? pkg.package_id,
-      display_name_i18n: identity.name,
-      description: description['en-US'],
-      description_i18n: description,
+      display_name: mergedDisplayNameI18n['en-US'] ?? identity.name['en-US'] ?? pkg.package_id,
+      display_name_i18n: mergedDisplayNameI18n,
+      description: mergedDescriptionI18n['en-US'] ?? rawDescription['en-US'],
+      description_i18n: mergedDescriptionI18n,
       session_routing_summary_i18n: identity.routing_summary,
+      ...(identity.default_prompts?.length ? { default_prompts: identity.default_prompts } : {}),
       publisher: identity.publisher,
       installed: true,
       installed_version: pkg.version,
@@ -187,6 +243,7 @@ export function projectPackageDirectory(
         visibility: 'public', status: 'unknown', discover_allowed: true, download_allowed: false,
       },
       ...((identity.icon || catalogEntry?.icon_ref) && { icon_ref: identity.icon ?? catalogEntry?.icon_ref }),
+      ...(iconDataUrl && { icon_data_url: iconDataUrl }),
       readiness: enabled
         ? { status: 'installed', ...(presetReady && { launch_allowed: true, operational_ready: true }) }
         : { status: 'disabled', launch_allowed: false },

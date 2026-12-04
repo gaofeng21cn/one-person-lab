@@ -67,7 +67,11 @@ function projectEntry(entry: OfficialPackageCatalogEntry, runtimeRoot: string | 
     description: descriptions['en-US'] ?? descriptions['zh-CN'] ?? '',
     description_i18n: descriptions,
     software_type: entry.software_type,
-    catalog_scope: entry.software_type === 'dependency' || ['mac-media-assets', 'mas-scholar-skills'].includes(entry.package_id) ? 'dependency' : 'software',
+    catalog_scope:
+      entry.software_type === 'dependency'
+      || (entry.software_type === 'extension' && manifest.package_role === 'capability_package')
+        ? 'dependency'
+        : 'software',
     management_scope: 'opl_packages',
     deployment_target: 'local',
     dependency_readiness: { status: 'unknown' },
@@ -125,12 +129,25 @@ function buildRestrictedInstallAction(packageId: string) {
 function buildUnlistedEntitledEntry(pkg: CloudEntitledPackage) {
   const installAction = buildRestrictedInstallAction(pkg.package_id);
   const displayName = pkg.display_name || pkg.package_id;
+  const hasCjk = (text: string) => /[\u3400-\u9fff]/.test(text);
+  const rawDescription = pkg.description?.trim() ?? '';
+  const descriptionI18n: Record<string, string> = {
+    ...(rawDescription
+      ? (hasCjk(rawDescription) ? { 'zh-CN': rawDescription } : { 'en-US': rawDescription })
+      : {}),
+    ...(pkg.description_i18n ?? {}),
+  };
+  const displayNameI18n: Record<string, string> = {
+    'en-US': displayName,
+    ...(hasCjk(displayName) ? { 'zh-CN': displayName } : {}),
+    ...(pkg.display_name_i18n ?? {}),
+  };
   return {
     package_id: pkg.package_id,
     display_name: displayName,
-    display_name_i18n: { 'en-US': displayName, 'zh-CN': displayName },
-    description: pkg.description ?? '',
-    description_i18n: pkg.description ? { 'en-US': pkg.description, 'zh-CN': pkg.description } : {},
+    display_name_i18n: displayNameI18n,
+    description: descriptionI18n['en-US'] ?? rawDescription,
+    description_i18n: descriptionI18n,
     software_type: pkg.software_type ?? 'agent',
     catalog_scope: pkg.software_type === 'dependency' ? 'dependency' : 'software',
     management_scope: 'opl_packages',

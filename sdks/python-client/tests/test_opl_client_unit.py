@@ -15,7 +15,14 @@ from opl_client import (
     AppContributionError,
     OplClient,
     OplRpcError,
+    action_response_envelope,
+    atomic_write_json,
+    exclusive_file_lock,
+    is_within_directory,
+    parse_frontmatter,
+    read_contained_json,
     ready_envelope,
+    resolve_contained_path,
     resolve_session_path,
     resolve_state_dir,
     resolve_workspace_root,
@@ -209,6 +216,9 @@ class ClientLifecycleAndIpcTests(unittest.TestCase):
         self.tmpdir = Path(self.tmp.name)
         try:
             self.srv = MockDaemonServer(self.tmpdir)
+        except PermissionError as exc:
+            self.tmp.cleanup()
+            self.skipTest(f"AF_UNIX bind restricted in sandbox: {exc}")
         except Exception:
             self.tmp.cleanup()
             raise
@@ -276,6 +286,14 @@ class ClientLifecycleAndIpcTests(unittest.TestCase):
             self.assertEqual(inv["echo_method"], "connect.invoke")
             self.assertEqual(cli.daemon_health()["echo_method"], "daemon.health")
 
+class HelpersModuleTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="opl-py-helpers-")
+        self.tmpdir = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
     def test_helpers_module(self) -> None:
         self.assertEqual(sha256_bytes(b"abc"), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         f = self.tmpdir / "sample.txt"
@@ -306,6 +324,28 @@ class ClientLifecycleAndIpcTests(unittest.TestCase):
         with self.assertRaises(AppContributionError) as bad_ctx:
             verify_work_item_identity({"work_item_identity": {"identity_state": "pending"}})
         self.assertEqual(bad_ctx.exception.reason_code, "app_contribution_invalid")
+
+        ws_dir = self.tmpdir / "ws"
+        outside_dir = self.tmpdir / "outside"
+        ws_dir.mkdir()
+        outside_dir.mkdir()
+        written = atomic_write_json(ws_dir / "sub" / "data.json", {"k": "v"}, root_dir=ws_dir)
+        self.assertTrue(is_within_directory(ws_dir, written))
+        self.assertEqual(read_contained_json(ws_dir, "sub/data.json"), {"k": "v"})
+        self.assertIsNone(resolve_contained_path(ws_dir, "../outside/secret.json"))
+        secret = outside_dir / "secret.json"
+        secret.write_text('{"secret": true}', encoding="utf-8")
+        (ws_dir / "escape.json").symlink_to(secret)
+        self.assertIsNone(read_contained_json(ws_dir, "escape.json"))
+        with self.assertRaises(AppContributionError):
+            atomic_write_json(outside_dir / "bad.json", {"x": 1}, root_dir=ws_dir)
+        with exclusive_file_lock(ws_dir / ".opl.lock") as lock_file:
+            self.assertTrue(lock_file.exists())
+        fm, body = parse_frontmatter("---\ntitle: Demo Agent\ntags: [alpha, beta]\n---\n# Heading\nBody\n")
+        self.assertEqual(fm.get("title"), "Demo Agent")
+        self.assertEqual(fm.get("tags"), ["alpha", "beta"])
+        self.assertIn("# Heading", body)
+        self.assertTrue(action_response_envelope(package_id="demo", ref="demo#act", result={"ok": 1})["ok"])
 
 
 if __name__ == "__main__":

@@ -455,6 +455,24 @@ export const OplPackageManifestV2Schema = z
             capabilities: z.array(z.string().trim().min(1).max(128)).optional(),
           })
           .optional(),
+        agy: z
+          .object({
+            sync_enabled: z.boolean().optional(),
+            plugin_name: z
+              .string()
+              .trim()
+              .min(1)
+              .max(128)
+              .regex(
+                CODEX_PLUGIN_NAME_REGEX,
+                'Must be a single-segment safe plugin identifier without path traversal',
+              )
+              .optional(),
+            category: z.string().trim().min(1).max(64).optional(),
+            brand_color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
+            capabilities: z.array(z.string().trim().min(1).max(128)).optional(),
+          })
+          .optional(),
       })
       .optional(),
   })

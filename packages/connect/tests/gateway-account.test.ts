@@ -7,6 +7,11 @@ import nodeTest from 'node:test';
 import { CAN_BIND_LOOPBACK } from '../../core/tests/helpers/socket-capability.ts';
 const test: typeof nodeTest = CAN_BIND_LOOPBACK ? nodeTest : Object.assign(((...args: Parameters<typeof nodeTest>) => (nodeTest.skip as any)(...args)) as any, nodeTest);
 import { ConnectError } from '../src/errors.ts';
+import {
+  SCRUBBED_AGY_ENV_VARS,
+  buildAgyGatewayEnv,
+  readLocalAgyGatewayAccessState,
+} from '../src/gateway/agy-binding.ts';
 import { readLocalCodexAccessState, withClientCodexHome } from '../src/gateway/codex-binding.ts';
 import {
   disconnectOplGatewayAccount,
@@ -15,25 +20,30 @@ import {
   readOplGatewayAccount,
   refreshOplGatewayAccount,
   repairOplGatewayAccount,
+  selectOplGatewayGeminiGroup,
   selectOplGatewayManagedGroup,
   useOplGatewayForModelAccess,
   withGatewayStateDirectory,
   withOplGatewayAccessToken,
 } from '../src/gateway/account.ts';
-import { OPL_GATEWAY_INFERENCE_BASE_URL } from '../src/gateway/types.ts';
+import { OPL_GATEWAY_GEMINI_BASE_URL, OPL_GATEWAY_INFERENCE_BASE_URL } from '../src/gateway/types.ts';
 
 function json(response: http.ServerResponse, value: unknown, status = 200) {
   response.writeHead(status, { 'content-type': 'application/json' });
   response.end(JSON.stringify(value));
 }
 
-test('gateway account login, refresh and disconnect keep secrets private and disable only the managed key', async () => {
+test('gateway account login, refresh and disconnect keep secrets private and provision both Codex and Gemini group keys', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-gateway-account-'));
   const stateDir = path.join(root, 'state');
   const codexHome = path.join(root, 'codex');
   let refreshCount = 0;
   let keyStatus = 'active';
-  let createIdempotency = '';
+  let geminiKeyStatus = 'active';
+  let createCodexIdempotency = '';
+  let createGeminiIdempotency = '';
+  let createdCodexKeyName = '';
+  let createdGeminiKeyName = '';
   let refreshUnauthorized = false;
   let refreshFailureStatus: number | null = null;
   const requests: Array<{ method: string; url: string; body: Record<string, unknown> }> = [];
@@ -82,12 +92,26 @@ test('gateway account login, refresh and disconnect keep secrets private and dis
     ] });
     if (route.startsWith('/api/v1/keys?')) return json(response, { code: 0, data: { items: [] } });
     if (route === '/api/v1/keys' && request.method === 'POST') {
-      createIdempotency = String(request.headers['idempotency-key'] ?? '');
       assert.equal(typeof body.group_id, 'number');
+      if (body.group_id === 4) {
+        createGeminiIdempotency = String(request.headers['idempotency-key'] ?? '');
+        createdGeminiKeyName = String(body.name ?? '');
+        return json(response, { code: 0, data: {
+          id: 100,
+          name: createdGeminiKeyName,
+          key: 'managed-gemini-secret',
+          status: geminiKeyStatus,
+          group_id: 4,
+          ip_whitelist: ['127.0.0.1'],
+          ip_blacklist: [],
+        } });
+      }
       assert.equal(body.group_id, 3);
+      createCodexIdempotency = String(request.headers['idempotency-key'] ?? '');
+      createdCodexKeyName = String(body.name ?? '');
       return json(response, { code: 0, data: {
         id: 99,
-        name: body.name,
+        name: createdCodexKeyName,
         key: 'managed-api-secret',
         status: keyStatus,
         group_id: 3,
@@ -97,10 +121,19 @@ test('gateway account login, refresh and disconnect keep secrets private and dis
     }
     if (route === '/api/v1/keys/99' && request.method === 'GET') return json(response, { code: 0, data: {
       id: 99,
-      name: requests.find((entry) => entry.url === '/api/v1/keys' && entry.method === 'POST')?.body.name,
+      name: createdCodexKeyName,
       key: 'managed-api-secret',
       status: keyStatus,
       group_id: 3,
+      ip_whitelist: ['127.0.0.1'],
+      ip_blacklist: [],
+    } });
+    if (route === '/api/v1/keys/100' && request.method === 'GET') return json(response, { code: 0, data: {
+      id: 100,
+      name: createdGeminiKeyName,
+      key: 'managed-gemini-secret',
+      status: geminiKeyStatus,
+      group_id: 4,
       ip_whitelist: ['127.0.0.1'],
       ip_blacklist: [],
     } });
@@ -112,6 +145,17 @@ test('gateway account login, refresh and disconnect keep secrets private and dis
       assert.equal(body.group_id, 3);
       return json(response, { code: 0, data: {
         id: 99, name: body.name, key: 'managed-api-secret', status: keyStatus, group_id: 3,
+        ip_whitelist: body.ip_whitelist, ip_blacklist: body.ip_blacklist,
+      } });
+    }
+    if (route === '/api/v1/keys/100' && request.method === 'PUT') {
+      geminiKeyStatus = String(body.status);
+      assert.deepEqual(body.ip_whitelist, ['127.0.0.1']);
+      assert.equal('key' in body, false);
+      assert.equal(typeof body.group_id, 'number');
+      assert.equal(body.group_id, 4);
+      return json(response, { code: 0, data: {
+        id: 100, name: body.name, key: 'managed-gemini-secret', status: geminiKeyStatus, group_id: 4,
         ip_whitelist: body.ip_whitelist, ip_blacklist: body.ip_blacklist,
       } });
     }
@@ -128,11 +172,13 @@ test('gateway account login, refresh and disconnect keep secrets private and dis
     home: process.env.HOME,
     control: process.env.OPL_GATEWAY_CONTROL_BASE_URL,
     nodeEnv: process.env.NODE_ENV,
+    geminiKey: process.env.GEMINI_API_KEY,
   };
   process.env.OPL_STATE_DIR = stateDir;
   process.env.CODEX_HOME = codexHome;
   process.env.HOME = root;
   process.env.NODE_ENV = 'test';
+  delete process.env.GEMINI_API_KEY;
   process.env.OPL_GATEWAY_CONTROL_BASE_URL = `http://127.0.0.1:${address.port}/api/v1`;
   try {
     const login = await loginOplGatewayAccount({
@@ -145,16 +191,52 @@ test('gateway account login, refresh and disconnect keep secrets private and dis
     assert.equal(login.gateway_account.account?.email, 'user@example.test');
     assert.equal(login.gateway_account.usage?.today_actual_cost, 0.12);
     assert.equal(login.gateway_account.managed_key?.ownership, 'opl_app_managed');
-    assert.equal(requests.find((entry) => entry.url === '/api/v1/keys' && entry.method === 'POST')?.body.group_id, 3);
-    assert.match(createIdempotency, /^opl-app-key-create:42:/);
+
+    const postKeyGroupIds = requests
+      .filter((entry) => entry.url === '/api/v1/keys' && entry.method === 'POST')
+      .map((entry) => entry.body.group_id);
+    assert.deepEqual(postKeyGroupIds, [3, 4]);
+    assert.match(createCodexIdempotency, /^opl-app-key-create:42:/);
+    assert.match(createGeminiIdempotency, /^opl-app-gemini-key-create:42:/);
+    assert.equal(createdGeminiKeyName, `${createdCodexKeyName}-gemini`);
+
     assert.equal(
       fs.existsSync(path.join(codexHome, 'config.toml')),
       false,
-      'account login must not bind model access before the explicit use action',
+      'account login must not bind Codex config.toml before explicit use action',
     );
 
+    const agyAccess = readLocalAgyGatewayAccessState({});
+    assert.equal(agyAccess.model_access_ready, true);
+    assert.equal(agyAccess.model_access_source, 'opl_gateway');
+    assert.equal(agyAccess.provider_base_url, OPL_GATEWAY_GEMINI_BASE_URL);
+    assert.equal(JSON.stringify(agyAccess).includes('managed-gemini-secret'), false);
+
+    const dirtyEnv: NodeJS.ProcessEnv = {
+      PATH: '/usr/bin',
+      GOOGLE_API_KEY: 'stale-google-key',
+      GOOGLE_APPLICATION_CREDENTIALS: '/tmp/adc.json',
+      GOOGLE_GENAI_USE_VERTEXAI: 'true',
+      GOOGLE_CLOUD_PROJECT: 'proj-1',
+      GOOGLE_CLOUD_LOCATION: 'us-central1',
+      GOOGLE_CLOUD_QUOTA_PROJECT: 'quota-1',
+      CLOUDSDK_CORE_PROJECT: 'sdk-1',
+      GCLOUD_PROJECT: 'gcloud-1',
+      VERTEX_PROJECT: 'vtx-1',
+      VERTEXAI_PROJECT: 'vtxai-1',
+      VERTEXAI_LOCATION: 'asia-east1',
+    };
+    const agyEnv = buildAgyGatewayEnv(dirtyEnv);
+    assert.equal(agyEnv.source, 'opl_gateway');
+    assert.equal(agyEnv.env.GOOGLE_GEMINI_BASE_URL, OPL_GATEWAY_GEMINI_BASE_URL);
+    assert.equal(agyEnv.env.GEMINI_API_KEY, 'managed-gemini-secret');
+    assert.equal(agyEnv.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+    for (const scrubbed of SCRUBBED_AGY_ENV_VARS) {
+      assert.equal(scrubbed in agyEnv.env, false, `${scrubbed} must be scrubbed`);
+    }
+
     const publicJson = JSON.stringify(login);
-    for (const secret of ['login-secret', 'refresh-login', 'managed-api-secret', 'access-login']) {
+    for (const secret of ['login-secret', 'refresh-login', 'managed-api-secret', 'managed-gemini-secret', 'access-login']) {
       assert.equal(publicJson.includes(secret), false);
     }
     const gatewayDir = path.join(stateDir, 'gateway');
@@ -162,11 +244,12 @@ test('gateway account login, refresh and disconnect keep secrets private and dis
     const other = withGatewayStateDirectory(otherState, readOplGatewayAccount);
     assert.equal(other.status, 'not_connected');
     assert.equal(fs.statSync(gatewayDir).mode & 0o777, 0o700);
-    for (const file of ['installation.json', 'account.json', 'credentials.json']) {
+    for (const file of ['installation.json', 'account.json', 'credentials.json', 'gemini-credentials.json']) {
       assert.equal(fs.statSync(path.join(gatewayDir, file)).mode & 0o777, 0o600);
     }
     const accountDisk = fs.readFileSync(path.join(gatewayDir, 'account.json'), 'utf8');
     assert.equal(accountDisk.includes('managed-api-secret'), false);
+    assert.equal(accountDisk.includes('managed-gemini-secret'), false);
     assert.equal(accountDisk.includes('refresh-login'), false);
 
     const firstUse = await useOplGatewayForModelAccess();
@@ -242,9 +325,12 @@ test('gateway account login, refresh and disconnect keep secrets private and dis
     const disconnected = await disconnectOplGatewayAccount();
     assert.equal(disconnected.gateway_account.status, 'not_connected');
     assert.equal(keyStatus, 'inactive');
+    assert.equal(geminiKeyStatus, 'inactive');
     assert.equal(fs.existsSync(path.join(gatewayDir, 'credentials.json')), false);
+    assert.equal(fs.existsSync(path.join(gatewayDir, 'gemini-credentials.json')), false);
     assert.equal(fs.existsSync(configPath), false);
     assert.equal(readOplGatewayAccount().status, 'not_connected');
+    assert.equal(readLocalAgyGatewayAccessState({}).model_access_ready, false);
     assert.equal(readGatewayAccountUserId(), null);
     await assert.rejects(withOplGatewayAccessToken(async () => 'never'), (error: unknown) =>
       error instanceof ConnectError && error.reason_code === 'reauth_required');
@@ -254,7 +340,8 @@ test('gateway account login, refresh and disconnect keep secrets private and dis
         : key === 'codex' ? 'CODEX_HOME'
           : key === 'home' ? 'HOME'
             : key === 'control' ? 'OPL_GATEWAY_CONTROL_BASE_URL'
-              : 'NODE_ENV';
+              : key === 'geminiKey' ? 'GEMINI_API_KEY'
+                : 'NODE_ENV';
       if (value === undefined) delete process.env[envKey];
       else process.env[envKey] = value;
     }
@@ -358,10 +445,17 @@ test('repair migrates pre-existing legacy gflabtoken config and preserves restor
   }
 });
 
-test('group resolution leaves ambiguous Gateway choices with the user', () => {
+test('group resolution leaves ambiguous Gateway choices with the user and resolves unique Gemini group', () => {
   assert.equal(selectOplGatewayManagedGroup([]), null);
   assert.equal(selectOplGatewayManagedGroup([{ group_id: 'a', label: 'research' }]), 'a');
   const group = (label: string) => ({ group_id: label, label });
   assert.equal(selectOplGatewayManagedGroup(['research', 'science'].map(group)), null);
   assert.equal(selectOplGatewayManagedGroup(['my CODEX', 'Team Codex A'].map(group)), null);
+  assert.equal(selectOplGatewayGeminiGroup([
+    { group_id: '3', label: 'Codex' },
+    { group_id: '4', label: 'Gemini' },
+  ]), '4');
+  assert.equal(selectOplGatewayGeminiGroup([
+    { group_id: '3', label: 'Codex' },
+  ]), null);
 });

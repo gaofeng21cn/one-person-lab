@@ -1,6 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { codexRuntimeRoot, codexStartupReady, managedCodexBinary, observedCodexVersion, resolveCodexBinary } from '@opl/runway';
+import {
+  codexRuntimeRoot,
+  codexStartupReady,
+  managedCodexBinary,
+  observedAgyVersion,
+  observedCodexVersion,
+  resolveAgyBinary,
+  resolveCodexBinary,
+} from '@opl/runway';
 import type { PackService } from '@opl/pack';
 import type { ConnectService } from '@opl/connect';
 import type { WorkspaceService } from '@opl/workspace';
@@ -21,6 +29,21 @@ export function projectCodexRuntime() {
     runtime_root: runtimeRoot,
     runtime_binary_path: selected?.path ?? null,
     managed_binary_path: managed,
+  };
+}
+
+export function projectAgyRuntime() {
+  let selected: ReturnType<typeof resolveAgyBinary> = null;
+  try { selected = resolveAgyBinary(); } catch { /* Invalid configured executable. */ }
+  const selectedVersion = selected ? observedAgyVersion(selected.path) : null;
+  return {
+    installed_version: selectedVersion,
+    selected_version: selectedVersion,
+    parsed_version: selectedVersion,
+    startup_ready: selected !== null,
+    executable_status: selected ? 'executable' as const : 'unavailable' as const,
+    runtime_binary_path: selected?.path ?? null,
+    source: selected?.source ?? null,
   };
 }
 
