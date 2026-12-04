@@ -108,9 +108,25 @@ async function spawnDetachedDaemonSerialized(paths: StatePaths): Promise<DaemonS
     const logFd = fs.openSync(logFile, 'a', 0o600);
 
     const daemonBin = resolveDaemonEntrypointPath();
+    const home = process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || '';
+    const extraPathDirs = process.platform === 'win32'
+      ? []
+      : [
+          home ? path.join(home, '.local', 'bin') : '',
+          home ? path.join(home, '.bun', 'bin') : '',
+          '/opt/homebrew/bin',
+          '/usr/local/bin',
+          '/Applications/Codex.app/Contents/Resources',
+          '/Applications/Antigravity.app/Contents/Resources/app/bin',
+        ].filter(Boolean);
+    const existingPathEntries = (process.env.PATH ?? '')
+      .split(path.delimiter)
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    const mergedPath = [...new Set([...existingPathEntries, ...extraPathDirs])].join(path.delimiter);
     const child = spawn(daemonBin.command, daemonBin.args, {
       cwd: paths.state_dir,
-      env: { ...process.env, OPL_STATE_DIR: paths.state_dir },
+      env: { ...process.env, PATH: mergedPath, OPL_STATE_DIR: paths.state_dir },
       detached: true,
       stdio: ['ignore', logFd, logFd],
     });

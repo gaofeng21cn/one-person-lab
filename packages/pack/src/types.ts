@@ -118,7 +118,7 @@ export interface CodexSyncProjectionResult {
   readonly package_id: string;
   readonly plugin_name: string;
   readonly synced: boolean;
-  readonly skipped_reason?: 'sync_disabled' | 'no_codex_surface';
+  readonly skipped_reason?: 'sync_disabled' | 'no_codex_surface' | 'carrier_binary_missing';
   readonly marketplace_root: string;
   readonly marketplace_manifest_path: string;
   readonly plugin_dir: string | null;

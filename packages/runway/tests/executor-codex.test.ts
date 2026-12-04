@@ -33,6 +33,25 @@ test('resolveCodexBinary precedence and fail-closed on invalid OPL_CODEX_BIN', (
     () => resolveCodexBinary(undefined, { OPL_CODEX_BIN: '/nonexistent/codex-bin' }),
     (err: unknown) => err instanceof RunwayError && err.code === 'EXECUTOR_UNAVAILABLE',
   );
+
+  // GUI minimal PATH fallback via HOME/.local/bin when OPL_ENABLE_GUI_PATH_FALLBACK=1
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-gui-home-'));
+  try {
+    const localBin = path.join(fakeHome, '.local', 'bin');
+    fs.mkdirSync(localBin, { recursive: true });
+    const fakeCodex = path.join(localBin, 'codex');
+    fs.writeFileSync(fakeCodex, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    assert.equal(resolveCodexBinary(undefined, { PATH: '/usr/bin:/bin', HOME: fakeHome }), null);
+    const guiFallback = resolveCodexBinary(undefined, {
+      PATH: '/usr/bin:/bin',
+      HOME: fakeHome,
+      OPL_ENABLE_GUI_PATH_FALLBACK: '1',
+    });
+    assert.equal(guiFallback?.path, fakeCodex);
+    assert.equal(guiFallback?.source, 'path');
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
 });
 
 test('buildCodexExecArgs & buildCodexExecResumeArgs never pass --sandbox, --cd, or --add-dir on resume', () => {

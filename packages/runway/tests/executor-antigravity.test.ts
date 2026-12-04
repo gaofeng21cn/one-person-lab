@@ -8,11 +8,32 @@ import { isProcessAlive } from '@opl/core';
 import {
   AntigravityExecutorAdapter,
   buildAgyArgs,
+  resolveAgyBinary,
   type ExecutorEvent,
 } from '../src/index.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STUB_AGY_PATH = path.join(HERE, 'helpers', 'stub-agy.mjs');
+
+test('resolveAgyBinary supports GUI minimal PATH fallback when OPL_ENABLE_GUI_PATH_FALLBACK=1', () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-agy-gui-home-'));
+  try {
+    const localBin = path.join(fakeHome, '.local', 'bin');
+    fs.mkdirSync(localBin, { recursive: true });
+    const fakeAgy = path.join(localBin, 'agy');
+    fs.writeFileSync(fakeAgy, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    assert.equal(resolveAgyBinary(undefined, { PATH: '/usr/bin:/bin', HOME: fakeHome }), null);
+    const resolved = resolveAgyBinary(undefined, {
+      PATH: '/usr/bin:/bin',
+      HOME: fakeHome,
+      OPL_ENABLE_GUI_PATH_FALLBACK: '1',
+    });
+    assert.equal(resolved?.path, fakeAgy);
+    assert.equal(resolved?.source, 'path');
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
 
 test('buildAgyArgs enforces --mode plan --sandbox for reviewer or read-only', () => {
   const reviewerArgs = buildAgyArgs({

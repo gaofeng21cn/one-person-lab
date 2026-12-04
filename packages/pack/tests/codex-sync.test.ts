@@ -847,3 +847,50 @@ test('installed presence reads the configured carrier and files without writing 
   assert.deepEqual(await inspect(), { carrier_ready: false, files_present: false });
   assert.equal(reads, 6);
 });
+
+test('syncPackageToCodex degrades gracefully with carrier_binary_missing when codex CLI is absent (ENOENT)', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-pack-no-codex-'));
+  const pkgDir = path.join(tmpDir, 'pkg');
+  const marketplaceRoot = path.join(tmpDir, 'marketplace');
+  try {
+    const manifestObj = {
+      schema_version: 'opl.package.v2',
+      identity: {
+        id: 'bare-floor-pkg',
+        version: '0.1.0',
+        intent: 'extension',
+        name: { 'zh-CN': '裸机包', 'en-US': 'Bare Floor Pkg' },
+        summary: { 'zh-CN': '摘要', 'en-US': 'Summary' },
+        publisher: 'one-person-lab',
+      },
+      provides: {
+        skills: [{ id: 'bare-floor-pkg', path: './skills/my-pkg' }],
+      },
+    };
+    createTempPackage(pkgDir, manifestObj);
+    const manifest = parsePackageManifestV2(manifestObj);
+    const enoentErr = Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' });
+    const missingRunner: CodexCarrierRunner = {
+      async runCli() {
+        return { status: null, stdout: '', stderr: '', error: enoentErr };
+      },
+      async listPlugins() {
+        throw new PackError('PACK_CODEX_SYNC_FAILED', "Failed to spawn 'codex': spawn codex ENOENT", {}, { cause: enoentErr });
+      },
+    };
+    const res = await syncPackageToCodex({
+      manifest,
+      installPath: pkgDir,
+      enabled: true,
+      marketplaceRoot,
+      runner: missingRunner,
+      env: { PATH: '/usr/bin:/bin' },
+    });
+    assert.equal(res.synced, false);
+    assert.equal(res.skipped_reason, 'carrier_binary_missing');
+    assert.equal(res.verified_by_readback, false);
+    assert.ok(res.plugin_dir && fs.existsSync(path.join(res.plugin_dir, '.codex-plugin', 'plugin.json')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

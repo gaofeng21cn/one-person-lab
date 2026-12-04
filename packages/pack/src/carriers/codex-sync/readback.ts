@@ -232,10 +232,45 @@ function terminateProcessGroup(child: ChildProcess, signal: NodeJS.Signals): voi
   }
 }
 
+function resolveDefaultCodexCarrierBinary(env: NodeJS.ProcessEnv = process.env): string {
+  const envBin = env.OPL_CODEX_BIN?.trim() || process.env.OPL_CODEX_BIN?.trim();
+  if (envBin) return envBin;
+  const exeName = process.platform === 'win32' ? 'codex.exe' : 'codex';
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || process.env.HOME?.trim() || '';
+  const pathEntries = (env.PATH ?? '')
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const fallbackDirs = process.platform === 'win32'
+    ? []
+    : (env === process.env || env.OPL_ENABLE_GUI_PATH_FALLBACK === '1')
+      ? [
+          home ? path.join(home, '.local', 'bin') : '',
+          home ? path.join(home, '.bun', 'bin') : '',
+          '/opt/homebrew/bin',
+          '/usr/local/bin',
+          '/Applications/Codex.app/Contents/Resources',
+          home ? path.join(home, 'Library', 'Application Support', 'OPL', 'runtime', 'current', 'bin') : '',
+        ].filter(Boolean)
+      : [];
+  for (const dir of [...pathEntries, ...fallbackDirs]) {
+    const candidate = path.join(dir, exeName);
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        if (process.platform !== 'win32') fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      }
+    } catch {
+      // Ignore unreadable candidates.
+    }
+  }
+  return 'codex';
+}
+
 export function createProcessCodexRunner(
   options: { readonly binary?: string; readonly timeoutMs?: number; readonly readbackSignal?: AbortSignal } = {},
 ): CodexCarrierRunner {
-  const binary = options.binary ?? process.env.OPL_CODEX_BIN?.trim() ?? 'codex';
+  const resolveBinary = (env: NodeJS.ProcessEnv) => options.binary ?? resolveDefaultCodexCarrierBinary(env);
   const timeoutMs = options.timeoutMs ?? 8_000;
 
   async function readList<T extends object>(
@@ -246,6 +281,7 @@ export function createProcessCodexRunner(
   ): Promise<T> {
     const signal = options.readbackSignal;
     signal?.throwIfAborted();
+    const binary = resolveBinary(env);
     const codexHome = resolveConfiguredCodexHome(env);
     const snapshot = captureCodexCarrierTmpSnapshot(codexHome);
     return new Promise<T>((resolve, reject) => {
@@ -384,6 +420,7 @@ export function createProcessCodexRunner(
 
   return {
     async runCli(args, env = process.env) {
+      const binary = resolveBinary(env);
       const codexHome = resolveConfiguredCodexHome(env);
       const snapshot = captureCodexCarrierTmpSnapshot(codexHome);
       return new Promise<CodexCommandResult>((resolve) => {

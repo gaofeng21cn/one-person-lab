@@ -153,38 +153,56 @@ export async function syncPackageToCodex(
   });
 
   let verifiedByReadback = false;
+  let skippedReason: 'carrier_binary_missing' | undefined;
   if (options.runner) {
-    await ensureMarketplaceAvailable({
-      marketplaceName: OPL_LOCAL_MARKETPLACE_NAME,
-      marketplaceSource: marketplaceRoot,
-      action: options.action ?? 'sync',
-      runner: options.runner,
-      env: options.env,
-    });
+    try {
+      await ensureMarketplaceAvailable({
+        marketplaceName: OPL_LOCAL_MARKETPLACE_NAME,
+        marketplaceSource: marketplaceRoot,
+        action: options.action ?? 'sync',
+        runner: options.runner,
+        env: options.env,
+      });
 
-    const pluginId = `${pluginName}@${OPL_LOCAL_MARKETPLACE_NAME}`;
-    const installRes = await options.runner.runCli(
-      ['plugin', 'add', pluginId, '--json'],
-      options.env,
-    );
-    if (installRes.status !== 0 || installRes.error) {
-      throw new PackError(
-        'PACK_CODEX_SYNC_FAILED',
-        `Codex plugin add failed for '${pluginId}': ${installRes.stderr || installRes.error?.message || 'unknown error'}`,
+      const pluginId = `${pluginName}@${OPL_LOCAL_MARKETPLACE_NAME}`;
+      const installRes = await options.runner.runCli(
+        ['plugin', 'add', pluginId, '--json'],
+        options.env,
       );
-    }
+      if (installRes.status !== 0 || installRes.error) {
+        if ((installRes.error as NodeJS.ErrnoException | null)?.code === 'ENOENT' && !options.env?.OPL_CODEX_BIN) {
+          throw Object.assign(new Error(installRes.error?.message || 'spawn codex ENOENT'), { code: 'ENOENT' });
+        }
+        throw new PackError(
+          'PACK_CODEX_SYNC_FAILED',
+          `Codex plugin add failed for '${pluginId}': ${installRes.stderr || installRes.error?.message || 'unknown error'}`,
+        );
+      }
 
-    const problem = await codexPluginPresenceProblem({
-      manifest: options.manifest, marketplaceRoot, runner: options.runner, env: options.env,
-    });
-    if (problem) throw new PackError('PACK_CODEX_SYNC_FAILED', problem);
-    verifiedByReadback = true;
+      const problem = await codexPluginPresenceProblem({
+        manifest: options.manifest, marketplaceRoot, runner: options.runner, env: options.env,
+      });
+      if (problem) throw new PackError('PACK_CODEX_SYNC_FAILED', problem);
+      verifiedByReadback = true;
+    } catch (err) {
+      const cause = (err as { cause?: unknown } | null)?.cause;
+      const isMissingDefaultCodex =
+        !options.env?.OPL_CODEX_BIN
+        && (
+          (err as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+          || (cause as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+          || (err instanceof PackError && /\bcodex\b.*ENOENT|ENOENT.*\bcodex\b/i.test(err.message))
+        );
+      if (!isMissingDefaultCodex) throw err;
+      skippedReason = 'carrier_binary_missing';
+    }
   }
 
   return {
     package_id: options.manifest.identity.id,
     plugin_name: pluginName,
-    synced: true,
+    synced: skippedReason ? false : true,
+    ...(skippedReason ? { skipped_reason: skippedReason } : {}),
     marketplace_root: marketplaceRoot,
     marketplace_manifest_path: paths.agents_marketplace_json,
     plugin_dir: projected.plugin_dir,

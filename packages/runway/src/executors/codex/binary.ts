@@ -70,6 +70,26 @@ export function resolveCodexFromRuntime(env: NodeJS.ProcessEnv = process.env): C
   return { path: candidate, source: 'runtime' };
 }
 
+function resolveCodexFromGuiFallbackDirs(env: NodeJS.ProcessEnv): CodexBinaryInfo | null {
+  if (process.platform === 'win32') return null;
+  if (env !== process.env && env.OPL_ENABLE_GUI_PATH_FALLBACK !== '1') return null;
+  const home = resolveHomeDir(env);
+  const fallbackDirs = [
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.bun', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/Applications/Codex.app/Contents/Resources',
+  ];
+  for (const dir of fallbackDirs) {
+    const candidate = path.join(dir, 'codex');
+    if (isExecutableFile(candidate)) {
+      return { path: candidate, source: 'path' };
+    }
+  }
+  return null;
+}
+
 export function resolveCodexBinary(
   explicitBinaryPath?: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -98,5 +118,5 @@ export function resolveCodexBinary(
     return { path: envCandidate, source: 'env' };
   }
 
-  return resolveCodexFromPath(env) ?? resolveCodexFromRuntime(env);
+  return resolveCodexFromPath(env) ?? resolveCodexFromRuntime(env) ?? resolveCodexFromGuiFallbackDirs(env);
 }
