@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { createDaemonRpcRouter } from '../src/rpc/router.ts';
 import type { AppStateSnapshot } from '../src/state/app-state-cache.ts';
@@ -207,18 +208,21 @@ test('Zero-touch Open Base: unseen standard agents + companion extension dynamic
     }),
   );
 
-  // 3. Author a second unseen Python standard v2 agent (`synth-patent-drafter`) importing `opl_client`
+  // 3. Author a second unseen Python standard v2 agent (`synth-patent-drafter`) via an
+  // extensionless PATH-safe launcher (`./bin/patent-helper`) importing `opl_client`
   const pyAgentId = 'synth-patent-drafter';
   const pyAgentRoot = path.join(root, pyAgentId);
   fs.mkdirSync(path.join(pyAgentRoot, 'skills', 'patent-claim'), { recursive: true });
-  fs.mkdirSync(path.join(pyAgentRoot, 'runtime'), { recursive: true });
+  fs.mkdirSync(path.join(pyAgentRoot, 'bin'), { recursive: true });
   fs.writeFileSync(
     path.join(pyAgentRoot, 'skills', 'patent-claim', 'SKILL.md'),
     '---\nname: patent-claim\ndescription: Draft patent claims.\n---\n# Patent Claim\n',
   );
+  const pyHelperPath = path.join(pyAgentRoot, 'bin', 'patent-helper');
   fs.writeFileSync(
-    path.join(pyAgentRoot, 'runtime', 'handler.py'),
+    pyHelperPath,
     [
+      '#!/usr/bin/env python3',
       'import opl_client',
       'from opl_client import helpers',
       'req = helpers.read_stdin_json()',
@@ -233,6 +237,7 @@ test('Zero-touch Open Base: unseen standard agents + companion extension dynamic
       '    helpers.write_json_stdout(helpers.ready_envelope(package_id="synth-patent-drafter", data=data))',
     ].join('\n'),
   );
+  fs.chmodSync(pyHelperPath, 0o755);
   const pyLabel = { 'zh-CN': '专利权利要求起草师', 'en-US': 'Patent Claim Drafter' };
   fs.writeFileSync(
     path.join(pyAgentRoot, 'opl-package.json'),
@@ -248,7 +253,7 @@ test('Zero-touch Open Base: unseen standard agents + companion extension dynamic
       },
       provides: {
         skills: [{ id: 'patent-claim', path: './skills/patent-claim', exposure: 'default' }],
-        contribution_handler: { kind: 'cli', argv: ['python3', './runtime/handler.py'] },
+        contribution_handler: { kind: 'cli', argv: ['./bin/patent-helper'] },
       },
       ui: {
         declarative: {
@@ -360,4 +365,94 @@ test('Zero-touch Open Base: unseen standard agents + companion extension dynamic
     claim: 'Claim-1-Modular-Bus',
     sdk_ok: true,
   });
+});
+
+test('Foundry v2.3 scaffold -> validate -> eval -> opld zero-touch projection E2E', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-foundry-open-e2e-'));
+  const homeDir = path.join(root, 'home');
+  const oplHome = path.join(homeDir, '.opl');
+  const stateDir = path.join(root, 'state');
+  const marketplaceDir = path.join(oplHome, 'carriers', 'codex-marketplace');
+  const configDir = path.join(root, 'config');
+  const codexHome = path.join(root, 'codex');
+  const stubLogDir = path.join(root, 'logs');
+  for (const d of [homeDir, oplHome, stateDir, marketplaceDir, configDir, codexHome, stubLogDir]) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+
+  const savedEnv = new Map<string, string | undefined>();
+  const envOverrides: Record<string, string> = {
+    HOME: homeDir,
+    USERPROFILE: homeDir,
+    OPL_HOME: oplHome,
+    OPL_STATE_DIR: stateDir,
+    OPL_CODEX_MARKETPLACE_DIR: marketplaceDir,
+    OPL_CONFIG_DIR: configDir,
+    CODEX_HOME: codexHome,
+    OPL_STUB_LOG_DIR: stubLogDir,
+    OPL_CODEX_BIN: E2E_CODEX_STUB,
+    OPL_AGY_BIN: E2E_AGY_STUB,
+  };
+  for (const [k, v] of Object.entries(envOverrides)) {
+    savedEnv.set(k, process.env[k]);
+    process.env[k] = v;
+  }
+
+  const foundryCliUrl = pathToFileURL(path.resolve(import.meta.dirname, '..', '..', '..', 'extensions', 'foundry', 'src', 'cli.mjs')).href;
+  const foundryCliMod = await import(foundryCliUrl);
+  const foundry = foundryCliMod.registerFoundryCli({ caller_cwd: root });
+  const scaffoldDir = path.join(root, 'synth-foundry-auditor');
+  const foundryStateDir = path.join(root, 'foundry-state');
+
+  const initRes = foundry.handlers.init([scaffoldDir], { id: 'synth-foundry-auditor', 'pkg-version': '0.1.0' });
+  assert.equal(initRes.ok, true);
+
+  const valRes = foundry.handlers.validate([scaffoldDir], {});
+  assert.equal(valRes.ok, true, JSON.stringify(valRes.errors));
+  assert.deepEqual(valRes.warnings, []);
+
+  const evalRes = foundry.handlers.eval([scaffoldDir], { 'state-dir': foundryStateDir });
+  assert.equal(evalRes.ok, true);
+  assert.equal(evalRes.qualified, true);
+
+  const runtime = DaemonRuntime.start({ stateDir });
+  await runtime.initializeAsync();
+  const router = createDaemonRpcRouter(runtime);
+  t.after(async () => {
+    await runtime.shutdown().catch(() => {});
+    for (const [k, v] of savedEnv.entries()) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const trustedCtx = {
+    sessionId: 'sess-foundry-open-e2e',
+    clientContext: {
+      client_kind: 'opl_app',
+      trusted_host: true,
+      api_version: '2.0',
+      connected_at: new Date().toISOString(),
+    },
+  } as const;
+  const callRpc = (method: string, params: Record<string, unknown> = {}) => {
+    const fn = router.get(method);
+    assert.ok(fn);
+    return fn(params, trustedCtx as any);
+  };
+
+  await callRpc('pack.link', { dir: scaffoldDir });
+  const state = (await callRpc('app.state.get', { profile: 'fast' })) as AppStateSnapshot;
+  const entry = state.app_state.agent_packages.directory.entries.find(
+    (e) => e.package_id === 'synth-foundry-auditor',
+  ) as Record<string, any> | undefined;
+
+  assert.ok(entry, 'Foundry-scaffolded agent must appear in opld directory projection');
+  assert.equal(entry.package_role, 'standard_agent');
+  assert.equal(entry.codex_visible, true);
+  assert.deepEqual(entry.readiness, { status: 'installed', launch_allowed: true, operational_ready: true });
+  assert.match(String(entry.icon_data_url || ''), /^data:image\/png;base64,/);
+  assert.ok(Array.isArray(entry.default_prompts) && entry.default_prompts.length > 0);
+  assert.equal(entry.home_shortcuts?.[0]?.route?.codex_visible_entry, 'synth-foundry-auditor:synth-foundry-auditor');
 });

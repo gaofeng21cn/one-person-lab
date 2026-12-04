@@ -2,7 +2,7 @@
   "schema_version": "opl.package.v2",
   "identity": {
     "id": "opl-foundry",
-    "version": "2.0.0",
+    "version": "2.0.1",
     "intent": "extension",
     "name": {
       "zh-CN": "OPL Foundry 智能体工坊",

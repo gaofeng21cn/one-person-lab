@@ -33,33 +33,20 @@ function invokeHandler(root: string, handler: ModuleOrCommandEntrypoint, request
   const mergedPath = mergePosixGuiFallbackPath(baseEnv);
   const env: NodeJS.ProcessEnv = mergedPath ? { ...baseEnv, PATH: mergedPath } : baseEnv;
   const effectiveHandler = resolvePythonHandlerEntrypoint(root, handler);
-  const command = effectiveHandler.kind === 'cli' ? effectiveHandler.argv[0] ?? '' : '';
-  const scriptArg = effectiveHandler.kind === 'cli' ? effectiveHandler.argv[1] ?? '' : effectiveHandler.module;
 
-  const isPython =
-    /^python(?:[23](?:\.\d+)?)?(?:\.exe)?$/i.test(path.basename(command))
-    || command.endsWith('.py')
-    || scriptArg.endsWith('.py');
-  if (isPython) {
-    const sdkRoot = path.resolve(import.meta.dirname, '../../../../sdks/python-client');
-    const sdkSource = path.join(sdkRoot, 'src');
-    env.OPL_PYTHON_SDK_ROOT = sdkRoot;
-    env.PYTHONPATH = env.PYTHONPATH ? sdkSource + path.delimiter + env.PYTHONPATH : sdkSource;
-  }
+  // Inject both Python and Node Guest SDK roots unconditionally so extensionless
+  // PATH-safe launchers (e.g. ./bin/<id>-helper) hit the Guest SDK ceiling too.
+  const sdkRoot = path.resolve(import.meta.dirname, '../../../../sdks/python-client');
+  const sdkSource = path.join(sdkRoot, 'src');
+  env.OPL_PYTHON_SDK_ROOT = sdkRoot;
+  env.PYTHONPATH = env.PYTHONPATH ? sdkSource + path.delimiter + env.PYTHONPATH : sdkSource;
 
-  const isNode =
-    effectiveHandler.kind === 'esm_module'
-    || /^node(?:\.exe)?$/.test(path.basename(command))
-    || /\.[cm]?[jt]s$/.test(command)
-    || /\.[cm]?[jt]s$/.test(scriptArg);
-  if (isNode) {
-    const nodeSdkRoot = path.resolve(import.meta.dirname, '../../../../sdks/node-client');
-    const nodeSdkEntry = path.join(nodeSdkRoot, 'src', 'index.mjs');
-    const nodeModulesPath = path.join(nodeSdkRoot, 'node_modules');
-    env.OPL_NODE_SDK_ROOT = nodeSdkRoot;
-    env.OPL_NODE_SDK_ENTRY = nodeSdkEntry;
-    env.NODE_PATH = env.NODE_PATH ? nodeModulesPath + path.delimiter + env.NODE_PATH : nodeModulesPath;
-  }
+  const nodeSdkRoot = path.resolve(import.meta.dirname, '../../../../sdks/node-client');
+  const nodeSdkEntry = path.join(nodeSdkRoot, 'src', 'index.mjs');
+  const nodeModulesPath = path.join(nodeSdkRoot, 'node_modules');
+  env.OPL_NODE_SDK_ROOT = nodeSdkRoot;
+  env.OPL_NODE_SDK_ENTRY = nodeSdkEntry;
+  env.NODE_PATH = env.NODE_PATH ? nodeModulesPath + path.delimiter + env.NODE_PATH : nodeModulesPath;
 
   return runModuleOrCommandEntrypoint(root, effectiveHandler, request, { env });
 }
