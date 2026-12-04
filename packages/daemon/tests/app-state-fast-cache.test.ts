@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, it } from 'node:test';
+import { afterEach, describe, it as _node_it } from 'node:test';
+import { CAN_BIND_UNIX_SOCKET } from '../../core/tests/helpers/socket-capability.ts';
+const it: typeof _node_it = CAN_BIND_UNIX_SOCKET ? _node_it : Object.assign(((...args: any[]) => (_node_it.skip as any)(...args)) as any, _node_it);
 import {
   TestRpcClient,
   connectTestRpc,

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test as _node_test } from 'node:test';
+import { CAN_BIND_UNIX_SOCKET } from '../../core/tests/helpers/socket-capability.ts';
+const test: typeof _node_test = CAN_BIND_UNIX_SOCKET ? _node_test : Object.assign(((...args: any[]) => (_node_test.skip as any)(...args)) as any, _node_test);
 import { connectTestRpc, createDaemonSandbox } from './helpers/sandbox.ts';
 
 test('Gateway App actions preserve explicit confirmation, request scope and owner results over the daemon socket', async t => {

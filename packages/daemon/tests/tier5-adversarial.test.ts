@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import nodeTest from 'node:test';
+import { CAN_BIND_UNIX_SOCKET } from '../../core/tests/helpers/socket-capability.ts';
+const test: typeof nodeTest = CAN_BIND_UNIX_SOCKET ? nodeTest : Object.assign(((...args: Parameters<typeof nodeTest>) => (nodeTest.skip as any)(...args)) as any, nodeTest);
 
 import { isProcessAlive, resolveStatePaths } from '@opl/core';
 import { spawnDetachedDaemon, stopDaemonGracefully } from '../src/cli/client.ts';

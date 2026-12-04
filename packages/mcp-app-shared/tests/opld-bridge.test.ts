@@ -1,3 +1,4 @@
+import { CAN_BIND_UNIX_SOCKET } from '../../core/tests/helpers/socket-capability.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -183,7 +184,7 @@ test('OpldContributionBridge and host adapter implement Gate 7 loopback and fail
   assert.equal(confirmedExec.isError, false);
 });
 
-test('connectOpldRpcSession performs NDJSON handshake, multiplexes RPCs, handles Server-Push events, and maps errors', async () => {
+(CAN_BIND_UNIX_SOCKET ? test : test.skip)('connectOpldRpcSession performs NDJSON handshake, multiplexes RPCs, handles Server-Push events, and maps errors', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-mcp-shared-rpc-'));
   const sockPath = path.join(tmpDir, 'opld.sock');
   const sessionPath = path.join(tmpDir, 'opld.session.json');

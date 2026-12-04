@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test as _node_test } from 'node:test';
+import { CAN_BIND_UNIX_SOCKET } from '../../core/tests/helpers/socket-capability.ts';
+const test: typeof _node_test = CAN_BIND_UNIX_SOCKET ? _node_test : Object.assign(((...args: any[]) => (_node_test.skip as any)(...args)) as any, _node_test);
 import { setTimeout as delay } from 'node:timers/promises';
 import type { readSystemInitialize } from '../src/state/initialize.ts';
 import { connectTestRpc, createDaemonSandbox, E2E_CODEX_STUB } from './helpers/sandbox.ts';

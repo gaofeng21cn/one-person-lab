@@ -1,3 +1,4 @@
+import { CAN_BIND_UNIX_SOCKET } from '../../core/tests/helpers/socket-capability.ts';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import os from 'node:os';
@@ -13,7 +14,7 @@ import {
 } from '../src/index.ts';
 import type { OpldRpcTransport } from '../src/types.ts';
 
-test('T5-MCP-01 (G2-13): NodeSocketRpcTransport.waitForEvent filters by predicate, times out, and rejects on close()', async () => {
+(CAN_BIND_UNIX_SOCKET ? test : test.skip)('T5-MCP-01 (G2-13): NodeSocketRpcTransport.waitForEvent filters by predicate, times out, and rejects on close()', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 't5-mcp-sock-'));
   const sockPath = path.join(tmpDir, 'mock.sock');
   const server = net.createServer((conn) => {

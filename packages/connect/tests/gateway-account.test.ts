@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import nodeTest from 'node:test';
+import { CAN_BIND_LOOPBACK } from '../../core/tests/helpers/socket-capability.ts';
+const test: typeof nodeTest = CAN_BIND_LOOPBACK ? nodeTest : Object.assign(((...args: Parameters<typeof nodeTest>) => (nodeTest.skip as any)(...args)) as any, nodeTest);
 import { ConnectError } from '../src/errors.ts';
 import { readLocalCodexAccessState, withClientCodexHome } from '../src/gateway/codex-binding.ts';
 import {

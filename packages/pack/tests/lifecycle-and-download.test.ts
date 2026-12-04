@@ -1,3 +1,4 @@
+import { CAN_BIND_LOOPBACK } from '../../core/tests/helpers/socket-capability.ts';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -189,7 +190,7 @@ test('normalizes PEP440 versions and classifies reload_mode accurately', () => {
   assert.equal(combineReloadModes(['none', 'renderer_reload', 'restart_required']), 'restart_required');
 });
 
-test('downloadPackageArchive downloads via parallel HTTP 206 Range, verifies SHA-256, and handles cancellation', async () => {
+(CAN_BIND_LOOPBACK ? test : test.skip)('downloadPackageArchive downloads via parallel HTTP 206 Range, verifies SHA-256, and handles cancellation', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-pack-dl-'));
   const pkgSrc = path.join(tmpDir, 'src');
   const archiveSrc = path.join(tmpDir, 'source.tar.gz');
@@ -483,7 +484,7 @@ test('PackService SQLite lifecycle: install, update invalidating Connect grants,
   }
 });
 
-test('PackService enforces update ID & digest checks, deletes release dirs under symlinked stateDir, verifies dev_link internal symlinks, checks npm integrity & dep semver, and caps fetchFull maxBytes', async () => {
+(CAN_BIND_LOOPBACK ? test : test.skip)('PackService enforces update ID & digest checks, deletes release dirs under symlinked stateDir, verifies dev_link internal symlinks, checks npm integrity & dep semver, and caps fetchFull maxBytes', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-pack-r2-hard-'));
   const realStateDir = path.join(tmpDir, 'real-state');
   const symlinkStateDir = path.join(tmpDir, 'sym-state');
@@ -693,7 +694,7 @@ test('PackService enforces update ID & digest checks, deletes release dirs under
   }
 });
 
-test('PackService.uninstall cleans superseded version dirs and fetchRange rejects non-206 & oversized streams', async () => {
+(CAN_BIND_LOOPBACK ? test : test.skip)('PackService.uninstall cleans superseded version dirs and fetchRange rejects non-206 & oversized streams', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-pack-r3-hard-'));
   const stateDir = path.join(tmpDir, 'state');
   const marketplaceRoot = path.join(tmpDir, 'marketplace');

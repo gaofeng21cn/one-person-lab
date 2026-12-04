@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import test from 'node:test';
+import nodeTest from 'node:test';
+import { CAN_BIND_UNIX_SOCKET } from '../../core/tests/helpers/socket-capability.ts';
+const test: typeof nodeTest = CAN_BIND_UNIX_SOCKET ? nodeTest : Object.assign(((...args: Parameters<typeof nodeTest>) => (nodeTest.skip as any)(...args)) as any, nodeTest);
 import { createDaemonSandbox } from './helpers/sandbox.ts';
 import { buildRunwayWorkbench } from '../src/state/task-projection.ts';
 import { ensureTaskVisibilitySchema, setTaskVisibility } from '../src/state/task-visibility.ts';
