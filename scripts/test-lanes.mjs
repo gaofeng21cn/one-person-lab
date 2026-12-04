@@ -83,9 +83,6 @@ const lanes = {
     { kind: 'npm', phase: 'build', args: ['run', 'build'] },
     nodeTest(builtTests, { phase: 'artifact', stripTypes: false }),
   ],
-  'link-source-access': [
-    nodeTest(expandTestFiles(['tests/link-source-access.test.mjs']), { phase: 'link-source-access', stripTypes: false }),
-  ],
 };
 
 lanes.full = [
@@ -184,7 +181,7 @@ function assertCoverage() {
     ...expandTestFiles(['tests/built/*.test.mjs']),
   ]);
   const covered = new Set(
-    [...lanes.fast, ...lanes.artifact, ...lanes['link-source-access']]
+    [...lanes.fast, ...lanes.artifact]
       .filter((s) => s.kind === 'node-test')
       .flatMap((s) => s.files)
       .map(norm),

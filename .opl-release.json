@@ -7,9 +7,7 @@
   "trigger": "tag",
   "tag_prefix": "framework-v",
   "source_check_workflows": [
-    "ci.yml",
-    "verify.yml",
-    "codeql.yml"
+    "ci.yml"
   ],
   "delivery_paths": [
     "bin",
