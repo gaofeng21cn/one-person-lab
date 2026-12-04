@@ -1,6 +1,6 @@
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isExecutableFile, posixGuiFallbackPathDirs } from '@opl/core';
 import { RunwayError } from '../../errors.ts';
 
 export type CodexBinarySource = 'explicit' | 'env' | 'path' | 'runtime';
@@ -8,20 +8,6 @@ export type CodexBinarySource = 'explicit' | 'env' | 'path' | 'runtime';
 export interface CodexBinaryInfo {
   readonly path: string;
   readonly source: CodexBinarySource;
-}
-
-function isExecutableFile(filePath: string): boolean {
-  try {
-    if (!fs.existsSync(filePath)) return false;
-    const stat = fs.statSync(filePath);
-    if (!stat.isFile()) return false;
-    if (process.platform !== 'win32') {
-      fs.accessSync(filePath, fs.constants.X_OK);
-    }
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function resolveHomeDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -71,16 +57,10 @@ export function resolveCodexFromRuntime(env: NodeJS.ProcessEnv = process.env): C
 }
 
 function resolveCodexFromGuiFallbackDirs(env: NodeJS.ProcessEnv): CodexBinaryInfo | null {
-  if (process.platform === 'win32') return null;
-  if (env !== process.env && env.OPL_ENABLE_GUI_PATH_FALLBACK !== '1') return null;
-  const home = resolveHomeDir(env);
-  const fallbackDirs = [
-    path.join(home, '.local', 'bin'),
-    path.join(home, '.bun', 'bin'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    '/Applications/Codex.app/Contents/Resources',
-  ];
+  const fallbackDirs = posixGuiFallbackPathDirs(env, {
+    requireOptInForCustomEnv: true,
+    extraDirs: ['/Applications/Codex.app/Contents/Resources'],
+  });
   for (const dir of fallbackDirs) {
     const candidate = path.join(dir, 'codex');
     if (isExecutableFile(candidate)) {

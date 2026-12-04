@@ -1,6 +1,5 @@
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { isExecutableFile, posixGuiFallbackPathDirs } from '@opl/core';
 import { RunwayError } from '../../errors.ts';
 
 export type AgyBinarySource = 'explicit' | 'env' | 'path';
@@ -10,31 +9,11 @@ export interface AgyBinaryInfo {
   readonly source: AgyBinarySource;
 }
 
-function isExecutableFile(filePath: string): boolean {
-  try {
-    if (!fs.existsSync(filePath)) return false;
-    const stat = fs.statSync(filePath);
-    if (!stat.isFile()) return false;
-    if (process.platform !== 'win32') {
-      fs.accessSync(filePath, fs.constants.X_OK);
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function resolveAgyFromGuiFallbackDirs(env: NodeJS.ProcessEnv): AgyBinaryInfo | null {
-  if (process.platform === 'win32') return null;
-  if (env !== process.env && env.OPL_ENABLE_GUI_PATH_FALLBACK !== '1') return null;
-  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || os.homedir();
-  const fallbackDirs = [
-    path.join(home, '.local', 'bin'),
-    path.join(home, '.bun', 'bin'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    '/Applications/Antigravity.app/Contents/Resources/app/bin',
-  ];
+  const fallbackDirs = posixGuiFallbackPathDirs(env, {
+    requireOptInForCustomEnv: true,
+    extraDirs: ['/Applications/Antigravity.app/Contents/Resources/app/bin'],
+  });
   for (const dir of fallbackDirs) {
     const candidate = path.join(dir, 'agy');
     if (isExecutableFile(candidate)) {

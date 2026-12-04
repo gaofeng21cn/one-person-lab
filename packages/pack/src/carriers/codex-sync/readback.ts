@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isRecord } from '@opl/core';
+import { isExecutableFile, isRecord, posixGuiFallbackPathDirs } from '@opl/core';
 import { PackError } from '../../errors.ts';
 import { isWithinDirectory } from '../../manifest/validate.ts';
 import {
@@ -241,27 +241,17 @@ function resolveDefaultCodexCarrierBinary(env: NodeJS.ProcessEnv = process.env):
     .split(path.delimiter)
     .map((entry) => entry.trim())
     .filter(Boolean);
-  const fallbackDirs = process.platform === 'win32'
-    ? []
-    : (env === process.env || env.OPL_ENABLE_GUI_PATH_FALLBACK === '1')
-      ? [
-          home ? path.join(home, '.local', 'bin') : '',
-          home ? path.join(home, '.bun', 'bin') : '',
-          '/opt/homebrew/bin',
-          '/usr/local/bin',
-          '/Applications/Codex.app/Contents/Resources',
-          home ? path.join(home, 'Library', 'Application Support', 'OPL', 'runtime', 'current', 'bin') : '',
-        ].filter(Boolean)
-      : [];
+  const fallbackDirs = posixGuiFallbackPathDirs(env, {
+    requireOptInForCustomEnv: true,
+    extraDirs: [
+      '/Applications/Codex.app/Contents/Resources',
+      home ? path.join(home, 'Library', 'Application Support', 'OPL', 'runtime', 'current', 'bin') : '',
+    ],
+  });
   for (const dir of [...pathEntries, ...fallbackDirs]) {
     const candidate = path.join(dir, exeName);
-    try {
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-        if (process.platform !== 'win32') fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
-      }
-    } catch {
-      // Ignore unreadable candidates.
+    if (isExecutableFile(candidate)) {
+      return candidate;
     }
   }
   return 'codex';

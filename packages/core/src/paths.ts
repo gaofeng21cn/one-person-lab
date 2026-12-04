@@ -124,3 +124,57 @@ export function legacyDefaultStateEntry(paths: Pick<StatePaths, 'home_dir' | 'st
   if (process.platform === 'darwin' || path.resolve(paths.state_dir) !== path.resolve(defaultUserStateDir(paths.home_dir))) return null;
   return path.join(paths.home_dir, 'Library', 'Application Support', 'OPL', 'state', name);
 }
+
+/** Check whether a candidate file exists and has executable permissions on POSIX. */
+export function isExecutableFile(filePath: string): boolean {
+  try {
+    if (!fs.existsSync(filePath)) return false;
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return false;
+    if (process.platform !== 'win32') {
+      fs.accessSync(filePath, fs.constants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Shared macOS/POSIX GUI fallback PATH directories when launched outside an interactive shell
+ * (e.g. LaunchAgent, Finder, or Xcode/Electron app bundle).
+ */
+export function posixGuiFallbackPathDirs(
+  env: NodeJS.ProcessEnv = process.env,
+  options: {
+    readonly extraDirs?: readonly string[];
+    readonly requireOptInForCustomEnv?: boolean;
+  } = {},
+): string[] {
+  if (process.platform === 'win32') return [];
+  if (options.requireOptInForCustomEnv && env !== process.env && env.OPL_ENABLE_GUI_PATH_FALLBACK !== '1') {
+    return [];
+  }
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || process.env.HOME?.trim() || os.homedir();
+  const baseDirs = [
+    home ? path.join(home, '.local', 'bin') : '',
+    home ? path.join(home, '.bun', 'bin') : '',
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    ...(options.extraDirs ?? []),
+  ];
+  return [...new Set(baseDirs.map((dir) => dir.trim()).filter(Boolean))];
+}
+
+/** Merge current PATH entries with POSIX GUI fallback directories without duplicates. */
+export function mergePosixGuiFallbackPath(
+  env: NodeJS.ProcessEnv = process.env,
+  extraDirs: readonly string[] = [],
+): string {
+  const existing = (env.PATH ?? '')
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const fallback = posixGuiFallbackPathDirs(env, { extraDirs });
+  return [...new Set([...existing, ...fallback])].join(path.delimiter);
+}
