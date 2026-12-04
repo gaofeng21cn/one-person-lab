@@ -59,7 +59,6 @@ class PackageDailyControlTests(unittest.TestCase):
         for rel in (
             '.github/workflows/daily-package-channel.yml',
             '.github/workflows/daily-package-channel-publication.yml',
-            '.github/workflows/link-source-access.yml',
         ):
             text = (ROOT / rel).read_text()
             self.assertNotIn('app-id:', text, f'Deprecated app-id remains in {rel}')
@@ -266,21 +265,19 @@ class ProductReleaseTests(unittest.TestCase):
     def test_product_source_workflows_ignore_dispatch_but_retain_source_failures(self):
         source = {'id': 10, 'head_sha': self.first, 'path': '.github/workflows/ci.yml',
                   'status': 'completed', 'conclusion': 'success'}
-        verify = {'id': 30, 'head_sha': self.first, 'path': '.github/workflows/verify.yml',
+        verify = {'id': 30, 'head_sha': self.first, 'path': '.github/workflows/ci.yml',
                   'status': 'completed', 'conclusion': 'failure'}
         dispatcher = {'name': 'Dispatch independent Package owner publishers',
                       'status': 'completed', 'conclusion': 'failure'}
         def api(path):
             if '/actions/workflows/ci.yml/runs?' in path:
-                return {'workflow_runs': [source]}
-            if '/actions/workflows/verify.yml/runs?' in path:
-                return {'workflow_runs': [verify]}
+                return {'workflow_runs': [source, verify]}
             if '/check-runs?' in path:
                 return {'check_runs': [dispatcher]}
             return {'statuses': []}
-        workflows = ['ci.yml', 'verify.yml']
+        workflows = ['ci.yml']
         with patch('package_release.owner.gh', side_effect=api):
-            with self.assertRaisesRegex(ReleaseError, 'Source checks failed: verify.yml'):
+            with self.assertRaisesRegex(ReleaseError, 'Source checks failed: ci.yml'):
                 wait_for_checks('gaofeng21cn/fixture', self.first, timeout=0, source_workflows=workflows)
             verify['conclusion'] = 'success'
             wait_for_checks('gaofeng21cn/fixture', self.first, timeout=0, source_workflows=workflows)
@@ -299,16 +296,14 @@ class ProductReleaseTests(unittest.TestCase):
         def api(path):
             if '/actions/workflows/ci.yml/runs?' in path:
                 return {'workflow_runs': runs}
-            if '/actions/workflows/verify.yml/runs?' in path:
-                return {'workflow_runs': []}
             return {'statuses': []}
         with patch('package_release.owner.gh', side_effect=api):
             wait_for_checks('gaofeng21cn/fixture', self.first, timeout=0,
-                            source_workflows=['ci.yml', 'verify.yml'])
+                            source_workflows=['ci.yml'])
             runs[:] = [dict(latest, path='.github/workflows/other-workflow.yml')]
             with self.assertRaisesRegex(ReleaseError, 'not completed'):
                 wait_for_checks('gaofeng21cn/fixture', self.first, timeout=0,
-                                source_workflows=['ci.yml', 'verify.yml'])
+                                source_workflows=['ci.yml'])
 
     def test_scoped_source_workflows_still_reject_commit_status_failures(self):
         def api(path):

@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { LINK_ACCESS as C, LINK_ACCESS_ERROR as E, recipientKey, encryptLinkSourceAccess, decryptLinkSourceAccess, verifyLinkSourceReads } from '../scripts/link-source-access.mjs';
 
 const HTTP = Object.freeze({ OK: 200, FORBIDDEN: 403 });
@@ -68,12 +67,7 @@ test('source token envelope supports 520 to 4096 characters and rejects control,
   rejects(() => encryptLinkSourceAccess({ ...value(), permissions: { ...C.permissions, packages: 'read' } }, pub, { runId, sourceSha, now }), E.ENVELOPE);
 });
 
-test('workflow mints only fixed source read capabilities with the existing App identity', () => {
-  const text = readFileSync(new URL('../.github/workflows/link-source-access.yml', import.meta.url), 'utf8');
-  const requested = [...text.matchAll(/^\s+permission-([a-z-]+): (.+)$/gm)].map((match) => [match[1], match[2]]);
-  assert.deepEqual(requested, [['contents', 'read'], ['actions', 'read']]);
+test('source bridge remains limited to the fixed read capabilities', () => {
   assert.deepEqual(C.permissions, { contents: 'read', actions: 'read' });
-  assert.match(text, /actions\/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc/);
-  assert.match(text, /repositories: \|\n\s+one-person-lab\n\s+opl-studio\n\s+opl-link\n/);
-  assert.match(text, /skip-token-revoke: true/);
+  assert.deepEqual(C.repositories, ['gaofeng21cn/one-person-lab', 'gaofeng21cn/opl-studio', 'gaofeng21cn/opl-link']);
 });

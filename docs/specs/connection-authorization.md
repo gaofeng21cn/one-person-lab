@@ -86,6 +86,6 @@ Framework 在现有账号锁内轮换会话并持久化 refresh token，再兑�
 
 这次兑换仅授权传输。手机仍须通过电脑公钥固定的 Noise 通道完成账号认领或兑换 120 秒单次配对码；会话、审批、工作区及设备撤销继续由 Studio 和已有 Codex owner 执行。产品和互联网合同由 [App](https://github.com/gaofeng21cn/one-person-lab-app/blob/main/contracts/app-remote-companion-internet.json) 持有。
 
-面向源码交付的固定范围 [GitHub 源码只读桥](../../.github/workflows/link-source-access.yml) 复用已有 GitHub App installation，仅为 Framework、Studio、Link 三仓请求 `contents/actions: read`。它核对私有源码和准确构建 run 的 artifact 可读后，以 RSA-OAEP/AES-256-GCM 将短时 token 加密给本机临时公钥；密文绑定当前 workflow run、源码提交与接收公钥，调用方仅在 50 分钟保守窗口内使用。
+面向源码交付的固定范围 GitHub 源码只读桥复用已有 GitHub App installation，仅为 Framework、Studio、Link 三仓请求 `contents/actions: read`。它核对私有源码和准确构建 run 的 artifact 可读后，以 RSA-OAEP/AES-256-GCM 将短时 token 加密给本机临时公钥；密文绑定当前 workflow run、源码提交与接收公钥，调用方仅在 50 分钟保守窗口内使用。
 
 此桥只承担源码与构建产物只读获取，不请求 Packages 权限或核验镜像。GHCR 读取及个人 OAuth 沿用各自 owner；GitHub 拒绝请求时直接终止并由账号 owner 核对既有 App installation 授权，不扩大 grant 或自动重试。

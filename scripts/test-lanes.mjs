@@ -55,7 +55,7 @@ const nodeTest = (files, o = {}) => ({
 const v2PackageTests = expandTestFiles(['packages/*/tests/*.test.ts']);
 const v2PerformanceTests = expandTestFiles(['packages/daemon/tests/performance/*.test.ts']);
 const extensionTests = expandTestFiles(['extensions/*/tests/*.test.mjs']);
-const rootScriptTests = expandTestFiles(['tests/release-note-writer.test.mjs', 'tests/package-publication-authority.test.mjs', 'tests/flow-capability-compiler.test.mjs', 'tests/private-package-source-access.test.mjs']);
+const rootScriptTests = expandTestFiles(['tests/release-note-writer.test.mjs', 'tests/package-publication-authority.test.mjs', 'tests/flow-capability-compiler.test.mjs', 'tests/private-package-source-access.test.mjs', 'tests/link-source-access.test.mjs']);
 const dependencyResolutionTests = expandTestFiles(['tests/dependency-release-resolution.test.ts']);
 const builtTests = expandTestFiles(['tests/built/*.test.mjs']);
 const whitepaperTests = expandTestFiles(['tests/whitepaper/*.test.ts']);
@@ -82,9 +82,6 @@ const lanes = {
   artifact: [
     { kind: 'npm', phase: 'build', args: ['run', 'build'] },
     nodeTest(builtTests, { phase: 'artifact', stripTypes: false }),
-  ],
-  'link-source-access': [
-    nodeTest(expandTestFiles(['tests/link-source-access.test.mjs']), { phase: 'link-source-access', stripTypes: false }),
   ],
 };
 
@@ -184,7 +181,7 @@ function assertCoverage() {
     ...expandTestFiles(['tests/built/*.test.mjs']),
   ]);
   const covered = new Set(
-    [...lanes.fast, ...lanes.artifact, ...lanes['link-source-access']]
+    [...lanes.fast, ...lanes.artifact]
       .filter((s) => s.kind === 'node-test')
       .flatMap((s) => s.files)
       .map(norm),

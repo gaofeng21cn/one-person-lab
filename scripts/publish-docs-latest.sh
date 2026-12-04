@@ -21,5 +21,5 @@ if ! command -v gh >/dev/null 2>&1; then
   exit 1
 fi
 
-gh workflow run whitepaper.yml --ref main -f publish=true
-echo "Requested whitepaper publication. GitHub Environment approval, same-bundle deployment, and exact-byte readback run remotely."
+echo "Canonical source is ready. Dispatch the owning domain's reusable whitepaper workflow." >&2
+exit 2
