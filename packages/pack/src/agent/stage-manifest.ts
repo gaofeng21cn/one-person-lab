@@ -10,6 +10,10 @@ export interface AgentStageDescriptor {
   readonly prompt_ref?: string;
   readonly policy_ref?: string;
   readonly policy_refs?: readonly string[];
+  readonly skill_refs?: readonly string[];
+  readonly scholar_skill_ids?: readonly string[];
+  readonly dependency_skill_ids?: readonly string[];
+  readonly preflight_command?: readonly string[];
   readonly invalid_ref_fields?: readonly string[];
 }
 
@@ -23,6 +27,17 @@ export type AgentStageReadFailure =
 export type AgentStageReadResult =
   | { readonly ok: true; readonly stages: readonly AgentStageDescriptor[] }
   | { readonly ok: false; readonly reason: AgentStageReadFailure };
+
+function readOptionalHintList(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string' || item.includes('\0')) continue;
+    const trimmed = item.trim();
+    if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+  }
+  return out.length > 0 ? out : undefined;
+}
 
 function readStringRef(value: unknown): { readonly valid: true; readonly value?: string } | { readonly valid: false } {
   if (value === undefined || value === null) return { valid: true };
@@ -103,6 +118,10 @@ export function readAgentStageManifest(
     const prompt = readStringRef(record.prompt_ref);
     const policy = readStringRef(record.policy_ref);
     const policies = readStringRefList(record.policy_refs);
+    const skillRefs = readOptionalHintList(record.skill_refs);
+    const scholarSkillIds = readOptionalHintList(record.scholar_skill_ids);
+    const dependencySkillIds = readOptionalHintList(record.dependency_skill_ids);
+    const preflightCommand = readOptionalHintList(record.preflight_command);
     const invalidRefFields = [
       ...(!prompt.valid ? ['prompt_ref'] : []),
       ...(!policy.valid ? ['policy_ref'] : []),
@@ -116,6 +135,10 @@ export function readAgentStageManifest(
       ...(prompt.valid && prompt.value ? { prompt_ref: prompt.value } : {}),
       ...(policy.valid && policy.value ? { policy_ref: policy.value } : {}),
       ...(policies.valid && policies.value ? { policy_refs: policies.value } : {}),
+      ...(skillRefs ? { skill_refs: skillRefs } : {}),
+      ...(scholarSkillIds ? { scholar_skill_ids: scholarSkillIds } : {}),
+      ...(dependencySkillIds ? { dependency_skill_ids: dependencySkillIds } : {}),
+      ...(preflightCommand ? { preflight_command: preflightCommand } : {}),
       ...(invalidRefFields.length ? { invalid_ref_fields: invalidRefFields } : {}),
     });
   }

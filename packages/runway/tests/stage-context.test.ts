@@ -152,3 +152,113 @@ test('Antigravity and Codex both allow large hydrated prompts and empty prompt f
     }
   }
 });
+
+test('Stage execution elastically mounts stage skill_refs, installed companion skills, and best-effort preflight without blocking on missing optional items', async (t) => {
+  const env = createRunwayTestEnv();
+  t.after(() => env.cleanup());
+
+  const capturedRequests: StageExecutionRequest[] = [];
+  class RequestRecorder extends RecordingExecutor {
+    override async execute(request: StageExecutionRequest): Promise<ExecutionOutcome> {
+      capturedRequests.push(request);
+      return super.execute(request);
+    }
+  }
+  const executor = new RequestRecorder('recorder-elastic');
+  env.registry.register(executor);
+
+  const agentRoot = path.join(env.tmpDir, 'elastic-agent');
+  fs.mkdirSync(path.join(agentRoot, 'agent', 'primary_skill'), { recursive: true });
+  fs.mkdirSync(path.join(agentRoot, 'agent', 'professional_skills', 'draft-pro'), { recursive: true });
+  fs.mkdirSync(path.join(agentRoot, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(agentRoot, 'agent', 'primary_skill', 'SKILL.md'), '---\nname: elastic-agent\n---\n');
+  fs.writeFileSync(path.join(agentRoot, 'agent', 'professional_skills', 'draft-pro', 'SKILL.md'), '---\nname: draft-pro\n---\n');
+  fs.writeFileSync(path.join(agentRoot, 'scripts', 'preflight.mjs'), 'process.stdout.write("{\\"canon_terms\\": 12}");\n');
+  fs.writeFileSync(path.join(agentRoot, 'stages.json'), JSON.stringify({
+    stages: [
+      {
+        stage_id: 'draft',
+        role: 'producer',
+        skill_refs: [
+          'agent/professional_skills/draft-pro/SKILL.md',
+          'agent/professional_skills/missing-optional/SKILL.md',
+        ],
+        scholar_skill_ids: ['medical-manuscript-writing', 'non-existent-scholar-skill'],
+        preflight_command: [process.execPath, 'scripts/preflight.mjs'],
+      },
+      {
+        stage_id: 'failing-preflight-stage',
+        preflight_command: [process.execPath, 'scripts/does-not-exist.mjs'],
+      },
+    ],
+  }));
+
+  const agentManifest = parsePackageManifestV2({
+    schema_version: 'opl.package.v2',
+    identity: {
+      id: 'elastic-agent', version: '1.0.0', intent: 'agent', publisher: 'opl',
+      name: { 'en-US': 'Elastic', 'zh-CN': 'Elastic' },
+      summary: { 'en-US': 'Elastic Agent', 'zh-CN': 'Elastic Agent' },
+    },
+    provides: {
+      agent: { stages_ref: './stages.json' },
+      skills: [{ id: 'elastic-agent', path: './agent/primary_skill' }],
+    },
+  });
+  env.packStore.upsertInstalledPackage({
+    manifest: agentManifest, install_path: agentRoot, origin: 'local_dev', install_mode: 'dev_link',
+    content_digest: 'sha256:elastic-agent', enabled: true,
+  });
+
+  const realAgentRoot = fs.realpathSync(agentRoot);
+  const taskNoDep = env.store.createTask({
+    workspace_id: env.workspaceId,
+    agent_id: 'elastic-agent',
+    title: 'Standalone Floor Run',
+    goal_prompt: 'Write draft without optional companion packages',
+    stages: [
+      { stage_id: 'draft', executor_id: executor.executorId },
+      { stage_id: 'failing-preflight-stage', executor_id: executor.executorId },
+    ],
+  });
+  const res1 = await env.runtime.runNextStage(taskNoDep.task_id);
+  assert.equal(res1?.stage_run.status, 'completed');
+  assert.ok(capturedRequests[0]?.skill_dirs.includes(path.join(realAgentRoot, 'agent', 'primary_skill')));
+  assert.ok(capturedRequests[0]?.skill_dirs.includes(path.join(realAgentRoot, 'agent', 'professional_skills', 'draft-pro')));
+  assert.equal(enclosedBody(capturedRequests[0]?.prompt ?? '', 'opl_stage_preflight'), '{"canon_terms": 12}');
+
+  const res2 = await env.runtime.runNextStage(taskNoDep.task_id);
+  assert.equal(res2?.stage_run.status, 'completed');
+  assert.ok(!(capturedRequests[1]?.prompt ?? '').includes('<opl_stage_preflight>'));
+
+  const scholarRoot = path.join(env.tmpDir, 'mas-scholar-skills');
+  fs.mkdirSync(path.join(scholarRoot, 'skills', 'medical-manuscript-writing'), { recursive: true });
+  fs.writeFileSync(path.join(scholarRoot, 'skills', 'medical-manuscript-writing', 'SKILL.md'), '---\nname: medical-manuscript-writing\n---\n');
+  const scholarManifest = parsePackageManifestV2({
+    schema_version: 'opl.package.v2',
+    identity: {
+      id: 'mas-scholar-skills', version: '0.2.37', intent: 'extension', publisher: 'opl',
+      name: { 'en-US': 'Scholar', 'zh-CN': 'Scholar' },
+      summary: { 'en-US': 'Scholar Skills', 'zh-CN': 'Scholar Skills' },
+    },
+    provides: {
+      skills: [{ id: 'medical-manuscript-writing', path: './skills/medical-manuscript-writing' }],
+    },
+  });
+  env.packStore.upsertInstalledPackage({
+    manifest: scholarManifest, install_path: scholarRoot, origin: 'local_dev', install_mode: 'dev_link',
+    content_digest: 'sha256:scholar', enabled: true,
+  });
+
+  const realScholarRoot = fs.realpathSync(scholarRoot);
+  const taskWithDep = env.store.createTask({
+    workspace_id: env.workspaceId,
+    agent_id: 'elastic-agent',
+    title: 'Enriched Ceiling Run',
+    goal_prompt: 'Write draft with installed companion skills',
+    stages: [{ stage_id: 'draft', executor_id: executor.executorId }],
+  });
+  const res3 = await env.runtime.runNextStage(taskWithDep.task_id);
+  assert.equal(res3?.stage_run.status, 'completed');
+  assert.ok(capturedRequests[2]?.skill_dirs.includes(path.join(realScholarRoot, 'skills', 'medical-manuscript-writing')));
+});

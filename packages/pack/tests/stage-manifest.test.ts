@@ -33,3 +33,35 @@ test('shared stage parser rejects unsafe manifest refs', () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('shared stage parser extracts optional skill_refs, scholar_skill_ids, dependency_skill_ids, role, and preflight_command non-blockingly', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-stage-parser-opt-'));
+  try {
+    fs.mkdirSync(path.join(root, 'agent', 'stages'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'agent', 'stages', 'manifest.json'), JSON.stringify({
+      stages: [
+        {
+          stage_id: 'draft',
+          role: 'producer',
+          skill_refs: ['agent/professional_skills/writer/SKILL.md', '', 123],
+          scholar_skill_ids: ['medical-manuscript-writing'],
+          dependency_skill_ids: ['mac-media-assets'],
+          preflight_command: ['python3', 'scripts/preflight.py'],
+        },
+      ],
+    }));
+    const result = readAgentStageManifest(root, 'agent/stages/manifest.json');
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.deepEqual(result.stages[0], {
+      stage_id: 'draft',
+      role: 'producer',
+      skill_refs: ['agent/professional_skills/writer/SKILL.md'],
+      scholar_skill_ids: ['medical-manuscript-writing'],
+      dependency_skill_ids: ['mac-media-assets'],
+      preflight_command: ['python3', 'scripts/preflight.py'],
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

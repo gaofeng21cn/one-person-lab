@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +15,7 @@ import {
   type LedgerEntry,
   type QualityDebtRecord,
 } from '@opl/ledger';
-import { resolveSafePackagePath, type PackStore } from '@opl/pack';
+import { readAgentStageManifest, resolveSafePackagePath, type PackStore } from '@opl/pack';
 import {
   resolveConfinedReadPath,
   resolveConfinedWritePath,
@@ -165,6 +166,7 @@ export interface StageHandoffPacket {
   readonly mcp_servers: readonly StageMcpServerConfig[];
   readonly consumer_bind_token?: string;
   readonly stage_context?: StageContextBundle;
+  readonly preflight_brief?: string;
   readonly prior_artifacts: readonly LedgerEntry<'artifact_ref'>[];
   readonly open_debts: readonly QualityDebtRecord[];
   readonly prior_receipts: readonly LedgerEntry<'owner_receipt'>[];
@@ -373,31 +375,139 @@ export class RunwayRuntime {
     const priorReceipts = queryReceipts(this.#db, { task_id: task.task_id });
     const priorTimeline = queryTimeline(this.#db, { task_id: task.task_id });
 
-    const skillDirs: string[] = [];
+    const skillDirSet = new Set<string>();
     const mcpServers: StageMcpServerConfig[] = [];
     let consumerBindToken: string | undefined;
     let stageContext: StageContextBundle | null = null;
+    let preflightBrief: string | undefined;
+
+    const addResolvedSkillCandidate = (candPath: string): void => {
+      try {
+        if (!fs.existsSync(candPath)) return;
+        const stat = fs.statSync(candPath);
+        if (stat.isDirectory() && fs.existsSync(path.join(candPath, 'SKILL.md'))) {
+          skillDirSet.add(candPath);
+        } else if (stat.isFile() && path.basename(candPath) === 'SKILL.md') {
+          skillDirSet.add(path.dirname(candPath));
+        }
+      } catch {
+        // Elastic best-effort: never block stage execution on optional skill candidates
+      }
+    };
 
     if (task.agent_id && this.#packStore) {
       const pkg = this.#packStore.getInstalledPackage(task.agent_id);
       if (pkg && pkg.enabled) {
+        const allowSymlinks = pkg.install_mode === 'dev_link';
         const stagesRef = pkg.manifest.provides?.agent?.stages_ref;
         if (stagesRef) {
           stageContext = resolveStageContext({
             installPath: pkg.install_path,
             stagesRef,
             stageId: stageRun.stage_id,
-            allowSymlinks: pkg.install_mode === 'dev_link',
+            allowSymlinks,
           });
         }
         for (const skill of pkg.manifest.provides?.skills ?? []) {
           try {
-            const absSkillDir = resolveSafePackagePath(pkg.install_path, skill.path);
+            const absSkillDir = resolveSafePackagePath(pkg.install_path, skill.path, { allowSymlinks });
             if (fs.existsSync(absSkillDir)) {
-              skillDirs.push(absSkillDir);
+              skillDirSet.add(absSkillDir);
             }
           } catch {
             // Skip invalid/escaping paths safely
+          }
+        }
+        if (stagesRef) {
+          const parsedManifest = readAgentStageManifest(pkg.install_path, stagesRef, { allowSymlinks });
+          const activeStage = parsedManifest.ok
+            ? parsedManifest.stages.find((s) => s.stage_id === stageRun.stage_id)
+            : undefined;
+          if (activeStage) {
+            for (const skillRef of activeStage.skill_refs ?? []) {
+              try {
+                const resolved = resolveSafePackagePath(pkg.install_path, skillRef, { allowSymlinks });
+                addResolvedSkillCandidate(resolved);
+              } catch {
+                // Non-blocking fallback when optional local skill_ref cannot resolve
+              }
+            }
+
+            const depSkillIds = [
+              ...(activeStage.scholar_skill_ids ?? []),
+              ...(activeStage.dependency_skill_ids ?? []),
+            ];
+            if (depSkillIds.length > 0) {
+              const declaredDepPackages = pkg.manifest.dependencies?.packages?.map((d) => d.id) ?? [];
+              const candidateDepIds = [...new Set([
+                ...declaredDepPackages,
+                ...(activeStage.scholar_skill_ids?.length ? ['mas-scholar-skills'] : []),
+              ])];
+              for (const depPkgId of candidateDepIds) {
+                try {
+                  const depPkg = this.#packStore.getInstalledPackage(depPkgId);
+                  if (!depPkg || !depPkg.enabled) continue;
+                  const depAllowSymlinks = depPkg.install_mode === 'dev_link';
+                  for (const reqSkillId of depSkillIds) {
+                    const provided = depPkg.manifest.provides?.skills?.find((s) => s.id === reqSkillId);
+                    if (provided) {
+                      try {
+                        addResolvedSkillCandidate(
+                          resolveSafePackagePath(depPkg.install_path, provided.path, { allowSymlinks: depAllowSymlinks }),
+                        );
+                      } catch {
+                        // Ignore invalid provided skill path
+                      }
+                    }
+                    try {
+                      addResolvedSkillCandidate(
+                        resolveSafePackagePath(depPkg.install_path, `skills/${reqSkillId}`, { allowSymlinks: depAllowSymlinks }),
+                      );
+                    } catch {
+                      // Ignore conventional skill lookup miss
+                    }
+                  }
+                } catch {
+                  // Never block if optional companion package is absent
+                }
+              }
+            }
+
+            if (activeStage.preflight_command && activeStage.preflight_command.length > 0) {
+              try {
+                const [cmd, ...rawArgs] = activeStage.preflight_command;
+                const resolvedArgs = rawArgs.map((arg) => {
+                  if (arg.startsWith('-') || path.isAbsolute(arg)) return arg;
+                  try {
+                    const inPkg = resolveSafePackagePath(pkg.install_path, arg, { allowSymlinks });
+                    if (fs.existsSync(inPkg)) return inPkg;
+                  } catch {
+                    // Keep raw arg if not a package-relative file
+                  }
+                  return arg;
+                });
+                const childEnv = { ...process.env };
+                delete childEnv.NODE_TEST_CONTEXT;
+                const rawOut = execFileSync(cmd!, resolvedArgs, {
+                  cwd: workspace.root_path,
+                  timeout: 1500,
+                  maxBuffer: 64 * 1024,
+                  encoding: 'utf8',
+                  stdio: ['ignore', 'pipe', 'ignore'],
+                  env: {
+                    ...childEnv,
+                    OPL_PACKAGE_ROOT: pkg.install_path,
+                    OPL_WORKSPACE_ROOT: workspace.root_path,
+                  },
+                });
+                const trimmed = rawOut.replace(/\0/g, '').trim();
+                if (trimmed) {
+                  preflightBrief = trimmed.slice(0, 4096);
+                }
+              } catch {
+                // Best-effort preflight: silently bypass on missing runtime, timeout, or non-zero exit
+              }
+            }
           }
         }
         for (const srv of pkg.manifest.provides?.mcp_servers ?? []) {
@@ -434,10 +544,11 @@ export class RunwayRuntime {
       seq_no: stageRun.seq_no,
       workspace_root: workspace.root_path,
       knowledge_snapshot_refs: [...snapshotDirSet],
-      skill_dirs: skillDirs,
+      skill_dirs: [...skillDirSet],
       mcp_servers: mcpServers,
       ...(consumerBindToken ? { consumer_bind_token: consumerBindToken } : {}),
       ...(stageContext ? { stage_context: stageContext } : {}),
+      ...(preflightBrief ? { preflight_brief: preflightBrief } : {}),
       prior_artifacts: priorArtifacts,
       open_debts: openDebts,
       prior_receipts: priorReceipts,
@@ -461,6 +572,9 @@ export class RunwayRuntime {
     ];
     if (packet.stage_context) {
       lines.push(...renderStageContextSections(packet.stage_context));
+    }
+    if (packet.preflight_brief) {
+      lines.push(`Stage preflight:\n<opl_stage_preflight>\n${packet.preflight_brief}\n</opl_stage_preflight>`);
     }
     lines.push(`Workspace: ${packet.workspace_root}`);
     if (packet.knowledge_snapshot_refs.length > 0) {
