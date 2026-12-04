@@ -30,7 +30,10 @@ export {
 
 export {
   ensureStateDir,
+  isExecutableFile,
   legacyDefaultStateEntry,
+  mergePosixGuiFallbackPath,
+  posixGuiFallbackPathDirs,
   resolveStatePaths,
   type StatePaths,
 } from './paths.ts';
