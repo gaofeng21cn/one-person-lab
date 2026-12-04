@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import semver from 'semver';
 import { PackError } from '../errors.ts';
+import { effectiveMirrorOrigin, isPublicMirroredOciRepo } from './mirror.ts';
 
 export type PackageVisibility = 'public' | 'authorized_only';
 
@@ -132,6 +133,26 @@ export interface OciManifestLayer {
   readonly size: number;
 }
 
+function parseOciManifestLayers(rawLayersInput: unknown): OciManifestLayer[] {
+  const rawLayers = Array.isArray(rawLayersInput) ? rawLayersInput : [];
+  const layers: OciManifestLayer[] = [];
+  for (const layer of rawLayers) {
+    if (
+      typeof layer?.mediaType === 'string'
+      && typeof layer?.digest === 'string'
+      && Number.isSafeInteger(layer?.size)
+      && Number(layer.size) >= 0
+    ) {
+      layers.push({
+        mediaType: layer.mediaType,
+        digest: layer.digest,
+        size: Number(layer.size),
+      });
+    }
+  }
+  return layers;
+}
+
 export interface ResolvedOciArtifact {
   readonly registry: string;
   readonly repository: string;
@@ -141,6 +162,7 @@ export interface ResolvedOciArtifact {
   readonly digest: string;
   readonly size: number;
   readonly layers: readonly OciManifestLayer[];
+  readonly from_mirror?: boolean;
 }
 
 export const defaultRegistryFetch: RegistryFetch = async (url, init) => {
@@ -161,6 +183,8 @@ export async function resolveOciArtifact(input: {
   readonly authHeader?: string;
   readonly fetchImpl?: RegistryFetch;
   readonly signal?: AbortSignal;
+  readonly mirrorOrigin?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
 }): Promise<ResolvedOciArtifact> {
   const fetchImpl = input.fetchImpl ?? defaultRegistryFetch;
   const parsed = parseOciRef(input.ociRef, input.version ? normalizeDistributionVersion(input.version) : 'latest');
@@ -168,6 +192,48 @@ export async function resolveOciArtifact(input: {
   const baseHttps = parsed.registry.startsWith('http://') || parsed.registry.startsWith('https://')
     ? parsed.registry
     : `https://${parsed.registry}`;
+
+  const mirrorOrigin = effectiveMirrorOrigin({
+    mirrorOrigin: input.mirrorOrigin,
+    env: input.env,
+    hasCustomFetch: Boolean(input.fetchImpl && input.fetchImpl !== defaultRegistryFetch),
+  });
+  if (mirrorOrigin && isPublicMirroredOciRepo(parsed.registry, parsed.repository, Boolean(input.authHeader))) {
+    try {
+      const mirrorSignal = input.signal
+        ? AbortSignal.any([AbortSignal.timeout(5_000), input.signal])
+        : AbortSignal.timeout(5_000);
+      const mirrorManifestUrl = `${mirrorOrigin}/ghcr/v2/${parsed.repository}/manifests/${reference}`;
+      const mirrorRes = await fetchImpl(mirrorManifestUrl, {
+        headers: {
+          Accept: 'application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json',
+        },
+        signal: mirrorSignal,
+      });
+      if (mirrorRes.ok) {
+        const body = (await mirrorRes.json()) as {
+          layers?: Array<{ mediaType?: unknown; digest?: unknown; size?: unknown }>;
+        };
+        const layers = parseOciManifestLayers(body?.layers);
+        const sourceLayer = layers.find((layer) => OPL_OCI_SOURCE_MEDIA_TYPES.has(layer.mediaType));
+        if (sourceLayer && sourceLayer.size > 0) {
+          return {
+            registry: parsed.registry,
+            repository: parsed.repository,
+            reference,
+            token: '',
+            blob_url: `${mirrorOrigin}/ghcr/v2/${parsed.repository}/blobs/${sourceLayer.digest}`,
+            digest: sourceLayer.digest,
+            size: sourceLayer.size,
+            layers,
+            from_mirror: true,
+          };
+        }
+      }
+    } catch {
+      input.signal?.throwIfAborted();
+    }
+  }
 
   let token = '';
   if (parsed.registry === 'ghcr.io') {
@@ -216,22 +282,7 @@ export async function resolveOciArtifact(input: {
   const manifestBody = (await manifestRes.json()) as {
     layers?: Array<{ mediaType?: unknown; digest?: unknown; size?: unknown }>;
   };
-  const rawLayers = Array.isArray(manifestBody?.layers) ? manifestBody.layers : [];
-  const layers: OciManifestLayer[] = [];
-  for (const layer of rawLayers) {
-    if (
-      typeof layer?.mediaType === 'string'
-      && typeof layer?.digest === 'string'
-      && Number.isSafeInteger(layer?.size)
-      && Number(layer.size) >= 0
-    ) {
-      layers.push({
-        mediaType: layer.mediaType,
-        digest: layer.digest,
-        size: Number(layer.size),
-      });
-    }
-  }
+  const layers = parseOciManifestLayers(manifestBody?.layers);
 
   const sourceLayer = layers.find((layer) => OPL_OCI_SOURCE_MEDIA_TYPES.has(layer.mediaType));
   if (!sourceLayer || sourceLayer.size <= 0) {

@@ -53,16 +53,20 @@ export async function downloadOciSource(
     opId?: string;
     fetchImpl?: RegistryFetch;
     authHeader?: string;
+    mirrorOrigin?: string | null;
+    env?: NodeJS.ProcessEnv;
   },
 ): Promise<string> {
   if (!source.ref) throw new PackError('INVALID_INPUT', 'OCI source requires ref.');
-  const { opId, ...downloadOptions } = options;
+  const { opId, mirrorOrigin, env, ...downloadOptions } = options;
   const resolved = await resolveOciArtifact({
     ociRef: source.ref,
     version: source.version,
     authHeader: options.authHeader,
     fetchImpl: options.fetchImpl,
     signal: options.signal,
+    mirrorOrigin,
+    env,
   });
   if (source.expected_digest && resolved.digest !== source.expected_digest) {
     throw new PackError(
@@ -70,15 +74,47 @@ export async function downloadOciSource(
       `OCI digest mismatch: expected ${source.expected_digest}, got ${resolved.digest}.`,
     );
   }
-  return downloadPackageArchive({
-    url: resolved.blob_url,
-    token: resolved.token,
-    digest: resolved.digest,
-    size: resolved.size,
-    packageId: source.package_id ?? resolved.repository,
-    allowInsecureHttp: resolved.blob_url.startsWith('http://127.0.0.1')
-      || resolved.blob_url.startsWith('http://localhost'),
-    ...downloadOptions,
-    ...(opId && { operationId: opId }),
-  });
+  try {
+    return await downloadPackageArchive({
+      url: resolved.blob_url,
+      token: resolved.token,
+      digest: resolved.digest,
+      size: resolved.size,
+      packageId: source.package_id ?? resolved.repository,
+      allowInsecureHttp: resolved.blob_url.startsWith('http://127.0.0.1')
+        || resolved.blob_url.startsWith('http://localhost'),
+      ...downloadOptions,
+      ...(opId && { operationId: opId }),
+    });
+  } catch (error) {
+    if (!resolved.from_mirror || options.signal?.aborted) {
+      throw error;
+    }
+    const direct = await resolveOciArtifact({
+      ociRef: source.ref,
+      version: source.version,
+      authHeader: options.authHeader,
+      fetchImpl: options.fetchImpl,
+      signal: options.signal,
+      mirrorOrigin: null,
+      env,
+    });
+    if (source.expected_digest && direct.digest !== source.expected_digest) {
+      throw new PackError(
+        'PACK_LOCK_MISMATCH',
+        `OCI digest mismatch: expected ${source.expected_digest}, got ${direct.digest}.`,
+      );
+    }
+    return downloadPackageArchive({
+      url: direct.blob_url,
+      token: direct.token,
+      digest: direct.digest,
+      size: direct.size,
+      packageId: source.package_id ?? direct.repository,
+      allowInsecureHttp: direct.blob_url.startsWith('http://127.0.0.1')
+        || direct.blob_url.startsWith('http://localhost'),
+      ...downloadOptions,
+      ...(opId && { operationId: opId }),
+    });
+  }
 }

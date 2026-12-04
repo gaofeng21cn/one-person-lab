@@ -78,7 +78,7 @@ export async function stageOfficialPackageSource(
   release?: { version: string; commit: string; contentDigest: string } | null,
   fetchImpl?: RegistryFetch,
   authHeader?: string,
-  options: Partial<Pick<Parameters<typeof downloadOciSource>[1], 'cacheRoot' | 'opId' | 'signal' | 'onProgress' | 'transport'>> = {},
+  options: Partial<Pick<Parameters<typeof downloadOciSource>[1], 'cacheRoot' | 'opId' | 'signal' | 'onProgress' | 'transport' | 'mirrorOrigin' | 'env'>> = {},
   seed?: { commit?: string; contentDigest?: string },
 ) {
   options.signal?.throwIfAborted();
@@ -94,6 +94,7 @@ export async function stageOfficialPackageSource(
       const archive = await downloadOciSource(source, {
         cacheRoot: options.cacheRoot ?? path.join(tmpRoot, 'download'), fetchImpl, authHeader,
         onProgress: options.onProgress, signal: options.signal, opId: options.opId, transport: options.transport,
+        mirrorOrigin: options.mirrorOrigin, env: options.env,
       });
       extractPackageSourceArchive(archive, pkgRoot);
       pkgRoot = officialArchiveRoot(pkgRoot);

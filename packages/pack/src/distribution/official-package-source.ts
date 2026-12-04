@@ -87,7 +87,12 @@ export function createOfficialPackageResolver(
       throw new PackError('PACK_NOT_FOUND', 'Official catalog has no Package ' + packageId + '.');
     }
     const allowAuthorizedOnly = entry.visibility === 'authorized_only';
-    const stageOptions = { cacheRoot: options.cacheRoot, ...operation };
+    const stageOptions = {
+      cacheRoot: options.cacheRoot,
+      mirrorOrigin: options.mirrorOrigin,
+      env: options.env,
+      ...operation,
+    };
     const seed = selected.seed.get(packageId);
     const facet = entry.manifest?.v2_release;
     const version = officialPackageSelectedVersion(entry);
@@ -130,7 +135,10 @@ export function createOfficialPackageResolver(
       resolveAuthorizedHeader(entry, packageId, options);
     }
     const source = officialPackageInstallSource(entry, null, { allowAuthorizedOnly });
-    const release = await readOfficialV2Source(entry, options.fetchImpl, operation?.signal);
+    const release = await readOfficialV2Source(entry, options.fetchImpl, operation?.signal, {
+      mirrorOrigin: options.mirrorOrigin,
+      env: options.env,
+    });
     if (cloudAvailable && options.downloadEntitledArchive) {
       let cloudError: unknown = null;
       try {
