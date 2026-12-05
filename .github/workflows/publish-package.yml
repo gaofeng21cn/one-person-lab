@@ -159,14 +159,6 @@ jobs:
         with:
           node-version: '26'
 
-      - name: Checkout shared OCI publication tools
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: gaofeng21cn/opl-release
-          ref: 01b13ecf3f01b3e8dda7703a3cfa278e2d741417
-          path: .opl-release-tools
-          persist-credentials: false
-
       - name: Set up ORAS
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
 
@@ -488,7 +480,7 @@ jobs:
           inspect_package_visibility "$PACKAGE_REGISTRY_NAME" before
 
           published_manifest_digest=""
-          immutable_preflight="$(node .opl-release-tools/scripts/oci-publication-preflight.mjs --ref "$IMMUTABLE_REF" "${preflight_args[@]}")"
+          immutable_preflight="$(node scripts/oci-publication-preflight.mjs --ref "$IMMUTABLE_REF" "${preflight_args[@]}")"
           immutable_action="$(jq -r .action <<<"$immutable_preflight")"
           if [ "$immutable_action" = reuse ]; then
             digest="$(jq -er .digest <<<"$immutable_preflight")"
@@ -512,7 +504,7 @@ jobs:
               digest="$(jq -er .digest <<<"$push_result")"
               immutable_result="published"
             else
-              immutable_reconcile="$(node .opl-release-tools/scripts/oci-publication-preflight.mjs --ref "$IMMUTABLE_REF" "${preflight_args[@]}")"
+              immutable_reconcile="$(node scripts/oci-publication-preflight.mjs --ref "$IMMUTABLE_REF" "${preflight_args[@]}")"
               [ "$(jq -r .action <<<"$immutable_reconcile")" = reuse ]
               digest="$(jq -er .digest <<<"$immutable_reconcile")"
               if [ "$(jq -r '.package_manifest_projection_equivalent // false' <<<"$immutable_reconcile")" = true ]; then
@@ -526,9 +518,9 @@ jobs:
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           inspect_package_visibility "$PACKAGE_REGISTRY_NAME" after
 
-          node .opl-release-tools/scripts/oci-publication-preflight.mjs --ref "$IMMUTABLE_REF" "${preflight_args[@]}" \
+          node scripts/oci-publication-preflight.mjs --ref "$IMMUTABLE_REF" "${preflight_args[@]}" \
             --verify-only --expected-digest "$digest" "${readback_args[@]}"
-          node .opl-release-tools/scripts/oci-publication-preflight.mjs --ref "${PACKAGE_IMAGE}@${digest}" "${preflight_args[@]}" \
+          node scripts/oci-publication-preflight.mjs --ref "${PACKAGE_IMAGE}@${digest}" "${preflight_args[@]}" \
             --verify-only --expected-digest "$digest" "${readback_args[@]}"
 
           read_stable_digest() {
@@ -563,12 +555,12 @@ jobs:
             set -e
             stable_result="advanced"
             if [ "$tag_status" -ne 0 ]; then
-              node .opl-release-tools/scripts/oci-publication-preflight.mjs --ref "$LATEST_STABLE_REF" "${preflight_args[@]}" \
+              node scripts/oci-publication-preflight.mjs --ref "$LATEST_STABLE_REF" "${preflight_args[@]}" \
                 --verify-only --expected-digest "$digest" "${readback_args[@]}"
               stable_result="reconciled_after_unknown"
             fi
           fi
-          node .opl-release-tools/scripts/oci-publication-preflight.mjs --ref "$LATEST_STABLE_REF" "${preflight_args[@]}" \
+          node scripts/oci-publication-preflight.mjs --ref "$LATEST_STABLE_REF" "${preflight_args[@]}" \
             --verify-only --expected-digest "$digest" "${readback_args[@]}"
 
           archive_digest="sha256:$(sha256sum "$PACKAGE_ARCHIVE" | cut -d' ' -f1)"
@@ -734,12 +726,12 @@ jobs:
               "$subject" \
               "${PACKAGE_ROOT}/publication-receipt.json:application/vnd.onepersonlab.package.receipt.v1+json")"
             receipt_digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$receipt_result")"
-            node .opl-release-tools/scripts/oci-publication-preflight.mjs --ref "${PACKAGE_IMAGE}@${receipt_digest}" \
+            node scripts/oci-publication-preflight.mjs --ref "${PACKAGE_IMAGE}@${receipt_digest}" \
               --artifact-type application/vnd.onepersonlab.package.receipt.v1 \
               --source-url "$OCI_SOURCE_URL" \
               --layer "${PACKAGE_ROOT}/publication-receipt.json=application/vnd.onepersonlab.package.receipt.v1+json" \
               --verify-only --expected-digest "$receipt_digest" --require-anonymous-denied
-            node .opl-release-tools/scripts/oci-publication-receipt-readback.mjs \
+            node scripts/oci-publication-receipt-readback.mjs \
               --subject "$subject" --package-id "$PACKAGE_ID" --version "$EXPECTED_PACKAGE_VERSION" \
               --source-repo "${OWNER_SOURCE_URL}.git" --source-commit "$EXPECTED_OWNER_SOURCE_COMMIT" \
               --access-policy-ref "$PACKAGE_ACCESS_POLICY_REF" --credential-provider "$PACKAGE_CREDENTIAL_PROVIDER" \

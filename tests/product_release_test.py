@@ -48,6 +48,42 @@ class PackagePublisherCheckoutTests(unittest.TestCase):
         self.assertIn('opl-release-receipt-${{ inputs.package_id }}-oci-${{ github.run_id }}', publish_yml)
         self.assertNotIn('contracts/opl-framework/packages', publish_yml)
 
+    def test_oci_publication_workflows_use_local_framework_helpers(self):
+        publish_package_yml = (ROOT / '.github/workflows/publish-package.yml').read_text()
+        publish_framework_yml = (ROOT / '.github/workflows/publish-framework.yml').read_text()
+        for workflow_name, content in (
+            ('publish-package.yml', publish_package_yml),
+            ('publish-framework.yml', publish_framework_yml),
+        ):
+            self.assertNotIn('.opl-release-tools', content, f'{workflow_name} must use local OCI helper scripts')
+            self.assertIn('node scripts/oci-publication-preflight.mjs', content)
+        self.assertIn('node scripts/oci-publication-receipt-readback.mjs', publish_package_yml)
+
+        for rel in (
+            'scripts/oci-publication-preflight.mjs',
+            'scripts/oci-publication-receipt-readback.mjs',
+        ):
+            script = ROOT / rel
+            self.assertTrue(script.is_file(), f'Missing local OCI publication helper: {rel}')
+            syntax = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
+            self.assertEqual(syntax.returncode, 0, f'{rel}: {syntax.stderr}')
+
+        preflight = subprocess.run(
+            ['node', str(ROOT / 'scripts/oci-publication-preflight.mjs')],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(preflight.returncode, 0)
+        self.assertIn('Usage: oci-publication-preflight.mjs', preflight.stderr)
+
+        readback = subprocess.run(
+            ['node', str(ROOT / 'scripts/oci-publication-receipt-readback.mjs'), '--unknown-flag'],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(readback.returncode, 0)
+        self.assertIn('Unknown or incomplete readback option', readback.stderr)
+
 
 class PackageDailyControlTests(unittest.TestCase):
     def test_daily_workflow_uses_shared_verify_dispatch_client_id_and_receipt(self):
