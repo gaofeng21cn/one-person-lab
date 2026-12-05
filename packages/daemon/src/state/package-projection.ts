@@ -1,7 +1,16 @@
 import { sharedPanelEntry } from '@opl/mcp-app-shared/bridge';
 import fs from 'node:fs';
 import semver from 'semver';
-import { assertRequiredPackageDependency, resolveCodexPluginName, resolveSafePackagePath, verifyManifestPathsExist, type InstalledPackageRecord, type PackStore } from '@opl/pack';
+import {
+  assertRequiredPackageDependency,
+  resolveCodexPluginName,
+  resolveSafePackagePath,
+  shouldSyncToAgy,
+  shouldSyncToCodex,
+  verifyManifestPathsExist,
+  type InstalledPackageRecord,
+  type PackStore,
+} from '@opl/pack';
 
 import { isOfficialCatalogPackage, projectCatalogEntries, type SoftwareCatalogSnapshot } from './package-catalog.ts';
 import type { readAppPackagePreferences } from './app-package-preferences.ts';
@@ -189,11 +198,14 @@ export function projectPackageDirectory(
       }
     });
     const files = enabled && filesPresent(pkg);
+    const carrierSyncRequired = shouldSyncToCodex(pkg.manifest) || shouldSyncToAgy(pkg.manifest);
     const callable = files && missingDependencies.length === 0 && Boolean(
       pkg.manifest.provides?.contribution_handler || pkg.manifest.provides?.cli_extensions?.length
       || pkg.manifest.provides?.cli_bin?.length
+      || pkg.manifest.provides?.mcp_servers?.length
       || pkg.manifest.ui?.mcp_apps?.length || pkg.manifest.ui?.dsh_client
-      || (pkg.carrier_synced && (pkg.manifest.provides?.skills?.length || pkg.origin === 'external')),
+      || ((pkg.carrier_synced || !carrierSyncRequired)
+        && (pkg.manifest.provides?.skills?.length || pkg.origin === 'external')),
     );
     // Host clients consume the first visible Agent route for each Package.
     const presetSkill = resolvedShortcuts.find(({ skill, visible }) => visible && skill)?.skill;

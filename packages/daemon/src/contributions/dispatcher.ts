@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { isExecutableFile, isRecord, mergePosixGuiFallbackPath, type ClientContext } from '@opl/core';
 import type { ConnectService } from '@opl/connect';
@@ -10,29 +11,126 @@ import { runModuleOrCommandEntrypoint } from '../utils/subprocess-esm.ts';
 import type { AppStateCache } from '../state/app-state-cache.ts';
 
 const MAX_WORKSPACE_READ_BYTES = 1024 * 1024;
+const PYTHON_COMMAND_RE = /^python(?:3(?:\.\d+)?)?(?:\.exe)?$/i;
 
-function resolvePythonHandlerEntrypoint(root: string, handler: ModuleOrCommandEntrypoint): ModuleOrCommandEntrypoint {
+function isPythonCommand(command: string): boolean {
+  return command === path.basename(command) && PYTHON_COMMAND_RE.test(command);
+}
+
+function firstExecutable(candidates: readonly string[]): string | undefined {
+  return candidates.find((candidate) => isExecutableFile(candidate));
+}
+
+function fullRuntimePythonCandidates(env: NodeJS.ProcessEnv): string[] {
+  const fullRuntimeHome = env.OPL_FULL_RUNTIME_HOME?.trim();
+  if (!fullRuntimeHome) return [];
+  const pythonRoot = path.join(fullRuntimeHome, 'python');
+  const candidates = [path.join(pythonRoot, 'bin', 'python3')];
+  try {
+    const managedRuntimes = fs.readdirSync(pythonRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith('cpython-'))
+      .map((entry) => entry.name)
+      .sort((left, right) => right.localeCompare(left, undefined, { numeric: true }));
+    for (const runtime of managedRuntimes) {
+      candidates.push(path.join(pythonRoot, runtime, 'bin', 'python3'));
+    }
+  } catch {
+    // Full Runtime is optional; ordinary PATH resolution remains available.
+  }
+  return candidates;
+}
+
+function pathPythonCandidates(env: NodeJS.ProcessEnv): string[] {
+  const systemDirs = new Set(['/usr/bin', '/bin']);
+  return (env.PATH ?? '')
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry && !systemDirs.has(path.resolve(entry)))
+    .flatMap((entry) => [
+      path.join(entry, 'python3'),
+      path.join(entry, 'python'),
+    ]);
+}
+
+function homePythonCandidates(env: NodeJS.ProcessEnv): string[] {
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || os.homedir();
+  return [
+    path.join(home, '.local', 'bin', 'python3'),
+    '/opt/homebrew/bin/python3',
+    '/usr/local/bin/python3',
+  ];
+}
+
+export function resolvePythonHandlerEntrypoint(
+  root: string,
+  handler: ModuleOrCommandEntrypoint,
+  env: NodeJS.ProcessEnv = process.env,
+): ModuleOrCommandEntrypoint {
   if (handler.kind !== 'cli') return handler;
   const cmd = handler.argv[0] ?? '';
-  if (!/^python(?:3(?:\.\d+)?)?(?:\.exe)?$/i.test(path.basename(cmd)) || path.isAbsolute(cmd)) {
+  if (!isPythonCommand(cmd)) {
     return handler;
   }
   const venvCandidates = process.platform === 'win32'
     ? [path.join(root, '.venv', 'Scripts', 'python.exe')]
     : [path.join(root, '.venv', 'bin', 'python3'), path.join(root, '.venv', 'bin', 'python')];
   const resolvedVenvPython = venvCandidates.find((candidate) => isExecutableFile(candidate));
-  if (!resolvedVenvPython) return handler;
-  return {
+  if (resolvedVenvPython) return {
     ...handler,
     argv: [resolvedVenvPython, ...handler.argv.slice(1)],
   };
+  if (process.platform === 'win32') return handler;
+
+  const configuredPython = env.OPL_PYTHON_BIN?.trim();
+  const resolvedPython = firstExecutable([
+    ...(configuredPython ? [path.resolve(configuredPython)] : []),
+    ...fullRuntimePythonCandidates(env),
+    ...pathPythonCandidates(env),
+    ...homePythonCandidates(env),
+    '/usr/bin/python3',
+  ]);
+  return {
+    ...handler,
+    argv: [resolvedPython ?? cmd, ...handler.argv.slice(1)],
+  };
+}
+
+export function prioritizeContributionPath(
+  pathValue: string,
+  pythonExecutable: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (!pythonExecutable || !isPythonCommand(path.basename(pythonExecutable))) return pathValue;
+  const pythonDir = path.dirname(pythonExecutable);
+  const fullRuntimeHome = env.OPL_FULL_RUNTIME_HOME?.trim();
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || os.homedir();
+  const preferredDirs = [
+    pythonDir === '/usr/bin' || pythonDir === '/bin' ? '' : pythonDir,
+    fullRuntimeHome ? path.join(fullRuntimeHome, 'uv', 'bin') : '',
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.local', 'share', 'uv', 'bin'),
+    path.join(home, '.bun', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+  ].filter((dir) => dir && fs.existsSync(dir));
+  const existing = pathValue.split(path.delimiter).map((entry) => entry.trim()).filter(Boolean);
+  return [...new Set([...preferredDirs, ...existing])].join(path.delimiter);
 }
 
 function invokeHandler(root: string, handler: ModuleOrCommandEntrypoint, request: unknown, inherited?: NodeJS.ProcessEnv) {
   const baseEnv: NodeJS.ProcessEnv = { ...(inherited ?? process.env) };
   const mergedPath = mergePosixGuiFallbackPath(baseEnv);
   const env: NodeJS.ProcessEnv = mergedPath ? { ...baseEnv, PATH: mergedPath } : baseEnv;
-  const effectiveHandler = resolvePythonHandlerEntrypoint(root, handler);
+  let effectiveHandler = handler;
+  if (handler.kind === 'cli' && isPythonCommand(handler.argv[0] ?? '')) {
+    const resolved = resolvePythonHandlerEntrypoint(root, handler, env);
+    const resolvedPython = resolved.kind === 'cli' ? resolved.argv[0] : undefined;
+    env.PATH = prioritizeContributionPath(env.PATH ?? '', resolvedPython, env);
+    if (resolvedPython && (path.dirname(resolvedPython) === path.join(root, '.venv', 'bin')
+      || path.dirname(resolvedPython) === path.join(root, '.venv', 'Scripts'))) {
+      effectiveHandler = resolved;
+    }
+  }
 
   // Inject both Python and Node Guest SDK roots unconditionally so extensionless
   // PATH-safe launchers (e.g. ./bin/<id>-helper) hit the Guest SDK ceiling too.

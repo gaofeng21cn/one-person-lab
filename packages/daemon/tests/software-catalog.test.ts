@@ -3,8 +3,9 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import type { InstalledPackageRecord, PackStore } from '@opl/pack';
+import { readPackageManifestFromDir, type InstalledPackageRecord, type PackStore } from '@opl/pack';
 import { projectPackageDirectory } from '../src/state/package-projection.ts';
+import { writeMinimalV2Package } from './helpers/sandbox.ts';
 import {
   OfficialSoftwareCatalog,
   applyAuthorizedPrivatePackageOverlay,
@@ -119,6 +120,63 @@ test('installed official releases keep their selected catalog version after the 
   assert.equal(rowFor(records, 'published')?.selected_version, undefined);
   assert.equal(rowFor([{ ...records[0]!, origin: 'external' }], 'v2-published')?.selected_version, undefined);
   assert.equal(rowFor([{ ...records[0]!, install_mode: 'dev_link' }], 'v2-published')?.selected_version, undefined);
+});
+
+test('dev-linked Packages without carrier sync remain callable through local skills and MCP servers', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'opl-callable-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const catalog = {
+    status: 'ready' as const,
+    entries: new Map(),
+    repositories: new Map(),
+  };
+  const devLinked = (id: string, extraManifest: Record<string, unknown>) => {
+    const installPath = writeMinimalV2Package(path.join(root, id), {
+      id,
+      intent: extraManifest.provides && 'mcp_servers' in (extraManifest.provides as object) ? 'app' : 'agent',
+      extraManifest,
+    });
+    const { manifest } = readPackageManifestFromDir(installPath);
+    return {
+      package_id: id,
+      version: manifest.identity.version,
+      intent: manifest.identity.intent,
+      origin: 'local_dev',
+      install_mode: 'dev_link',
+      install_path: installPath,
+      content_digest: 'sha256:' + 'd'.repeat(64),
+      manifest,
+      manifest_json: JSON.stringify(manifest),
+      enabled: true,
+      carrier_synced: false,
+      codex_synced: false,
+      installed_at: '',
+      updated_at: '',
+    } satisfies InstalledPackageRecord;
+  };
+  const records = [
+    devLinked('local-skills', {
+      host_hints: { codex: { sync_enabled: false } },
+    }),
+    devLinked('local-mcp', {
+      host_hints: { codex: { sync_enabled: false } },
+      provides: {
+        mcp_servers: [{ id: 'local', transport: 'stdio', command: 'node', args: ['-e', ''] }],
+      },
+    }),
+  ];
+  const { directory } = projectPackageDirectory(
+    records,
+    { enabled: new Map(), shortcuts: new Map() },
+    catalog,
+    { getInstallSource: () => null },
+  );
+  for (const packageId of ['local-skills', 'local-mcp']) {
+    assert.deepEqual(
+      directory.entries.find((entry) => entry.package_id === packageId)?.presence,
+      { present: true, callable: true },
+    );
+  }
 });
 
 test('Full keeps unbundled catalog products discoverable without projecting installs that require absent sources', async (t) => {
