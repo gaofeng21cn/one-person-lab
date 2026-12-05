@@ -109,6 +109,9 @@ class Tier5AdversarialTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="opl-py-t5-", dir=tmp_base)
         try:
             self.srv = AdversarialUnixServer(Path(self.tmp.name))
+        except PermissionError as exc:
+            self.tmp.cleanup()
+            self.skipTest(f"AF_UNIX bind restricted in sandbox: {exc}")
         except Exception:
             self.tmp.cleanup()
             raise

@@ -330,13 +330,6 @@ def _parse_simple_yaml_block(frontmatter_text: str) -> dict[str, Any]:
 
 def parse_frontmatter(markdown_text: str) -> tuple[dict[str, Any], str]:
     """Parse Markdown YAML frontmatter using `frontmatter` / `PyYAML` when available, or stdlib floor."""
-    try:
-        frontmatter_mod = importlib.import_module("frontmatter")
-        post = frontmatter_mod.loads(markdown_text)
-        return dict(post.metadata), post.content
-    except ImportError:
-        pass
-
     if not markdown_text.startswith("---"):
         return {}, markdown_text
     lines = markdown_text.splitlines(keepends=True)
@@ -351,11 +344,19 @@ def parse_frontmatter(markdown_text: str) -> tuple[dict[str, Any], str]:
         return {}, markdown_text
     fm_raw = "".join(lines[1:end_idx])
     body = "".join(lines[end_idx + 1 :])
+
+    try:
+        frontmatter_mod = importlib.import_module("frontmatter")
+        post = frontmatter_mod.loads(markdown_text)
+        return dict(post.metadata), post.content
+    except Exception:  # noqa: BLE001 - fall through on missing lib or malformed YAML
+        pass
+
     try:
         yaml_mod = importlib.import_module("yaml")
         loaded = yaml_mod.safe_load(fm_raw)
         return (dict(loaded) if isinstance(loaded, Mapping) else {}), body
-    except ImportError:
+    except Exception:  # noqa: BLE001 - fall back to tolerant line parser on malformed YAML
         return _parse_simple_yaml_block(fm_raw), body
 
 

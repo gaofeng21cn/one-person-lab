@@ -6,6 +6,7 @@ import process from 'node:process';
 export const REQUEST_SCHEMA_VERSION = 'opl-package-app-contribution-request.v1';
 export const RESPONSE_SCHEMA_VERSION = 'opl-package-app-contribution-response.v1';
 export const DEFAULT_MAX_CONTAINED_BYTES = 1024 * 1024;
+const MAX_STDIN_JSON_BYTES = 16 * 1024 * 1024;
 
 export class AppContributionError extends Error {
   constructor(message, { reasonCode = 'app_contribution_invalid', code = 'INVALID_CONTRIBUTION_INPUT' } = {}) {
@@ -53,6 +54,27 @@ function unwrapRootDir(rootOrResult) {
   return '';
 }
 
+function canonicalizeWithNearestExistingAncestor(targetPath) {
+  const absolute = path.resolve(targetPath);
+  const missingSegments = [];
+  let cursor = absolute;
+  while (!fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return null;
+    missingSegments.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  try {
+    const realExisting = fs.realpathSync(cursor);
+    if (missingSegments.length > 0 && !fs.statSync(realExisting).isDirectory()) {
+      return null;
+    }
+    return path.join(realExisting, ...missingSegments);
+  } catch {
+    return null;
+  }
+}
+
 export function resolveContainedPath(rootDir, targetPath, { mustExist = false, disallowRoot = false } = {}) {
   if (typeof targetPath !== 'string' || !targetPath || targetPath.includes('\0')) return null;
   const realRoot = resolveRealDirectory(unwrapRootDir(rootDir));
@@ -68,12 +90,10 @@ export function resolveContainedPath(rootDir, targetPath, { mustExist = false, d
       return null;
     }
   }
-  const parentDir = path.dirname(candidate);
-  const realParent = fs.existsSync(parentDir) ? resolveRealDirectory(parentDir) : (isWithinDirectory(realRoot, parentDir) ? parentDir : null);
-  if (!realParent || !isWithinDirectory(realRoot, realParent)) return null;
-  const joined = path.join(realParent, path.basename(candidate));
-  if (disallowRoot && joined === realRoot) return null;
-  return isWithinDirectory(realRoot, joined) ? joined : null;
+  const canonicalCandidate = canonicalizeWithNearestExistingAncestor(candidate);
+  if (!canonicalCandidate) return null;
+  if (disallowRoot && canonicalCandidate === realRoot) return null;
+  return isWithinDirectory(realRoot, canonicalCandidate) ? canonicalCandidate : null;
 }
 
 export function readContainedJson(rootOrPath, targetOrOptions = {}, maybeOptions = {}) {
@@ -173,14 +193,70 @@ export function resolveWorkspaceRoot(input = {}, { envVar = 'OPL_PROFILE_WORKSPA
   return { ok: false, reason: 'workspace_selection_required', code: 'WORKSPACE_SELECTION_REQUIRED', message: 'A registered workspace selection is required.' };
 }
 
-export function readStdinJson() {
-  const raw = fs.readFileSync(0, 'utf8').trim();
-  if (!raw) return {};
-  const parsed = JSON.parse(raw);
+function parseStdinPayload(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  const parsed = JSON.parse(trimmed);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new AppContributionError('Expected JSON object on stdin.');
   }
   return parsed;
+}
+
+export function readStdinJson({ maxBytes = MAX_STDIN_JSON_BYTES } = {}) {
+  const chunks = [];
+  let totalBytes = 0;
+  const buf = Buffer.allocUnsafe(65536);
+  const waitLock = new Int32Array(new SharedArrayBuffer(4));
+  let retries = 0;
+  while (true) {
+    try {
+      const bytesRead = fs.readSync(0, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      retries = 0;
+      totalBytes += bytesRead;
+      if (totalBytes > maxBytes) {
+        throw new AppContributionError(`Stdin payload exceeds ${maxBytes} bytes limit.`, {
+          reasonCode: 'payload_too_large',
+          code: 'PAYLOAD_TOO_LARGE',
+        });
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    } catch (err) {
+      if (err && (err.code === 'EAGAIN' || err.code === 'EWOULDBLOCK')) {
+        retries += 1;
+        if (retries > 500) {
+          throw new AppContributionError('Timed out reading non-blocking stdin.', {
+            reasonCode: 'stdin_timeout',
+            code: 'STDIN_TIMEOUT',
+          });
+        }
+        Atomics.wait(waitLock, 0, 0, 10);
+        continue;
+      }
+      if (err && err.code === 'EOF') break;
+      throw err;
+    }
+  }
+  return parseStdinPayload(Buffer.concat(chunks, totalBytes).toString('utf8'));
+}
+
+export async function readStdinJsonAsync({ maxBytes = MAX_STDIN_JSON_BYTES } = {}) {
+  if (process.stdin.isTTY) return {};
+  const chunks = [];
+  let totalBytes = 0;
+  for await (const chunk of process.stdin) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+    totalBytes += buf.length;
+    if (totalBytes > maxBytes) {
+      throw new AppContributionError(`Stdin payload exceeds ${maxBytes} bytes limit.`, {
+        reasonCode: 'payload_too_large',
+        code: 'PAYLOAD_TOO_LARGE',
+      });
+    }
+    chunks.push(buf);
+  }
+  return parseStdinPayload(Buffer.concat(chunks, totalBytes).toString('utf8'));
 }
 
 export function writeJsonStdout(payload) {
@@ -217,7 +293,7 @@ export function actionResponseEnvelope({ packageId, ref, ok = true, result = {},
 
 export async function runContributionCli(packageId, handler, { unavailableReason = 'contribution_unavailable' } = {}) {
   try {
-    const request = readStdinJson();
+    const request = await readStdinJsonAsync();
     const out = await handler(request);
     writeJsonStdout(out);
     return 0;
