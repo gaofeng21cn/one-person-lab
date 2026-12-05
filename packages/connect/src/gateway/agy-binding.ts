@@ -57,6 +57,14 @@ export function bindGatewayKeyToAgy(input: {
   };
 }
 
+function isGatewayAccountConnected(account: ReturnType<typeof readGatewayAccountState>): boolean {
+  return Boolean(
+    account
+    && account.status !== 'disconnect_pending'
+    && account.status !== 'reauth_required',
+  );
+}
+
 export function readLocalAgyGatewayAccessState(env: NodeJS.ProcessEnv = process.env) {
   let stored: ReturnType<typeof readGatewayGeminiCredentials> = null;
   let account: ReturnType<typeof readGatewayAccountState> = null;
@@ -68,13 +76,14 @@ export function readLocalAgyGatewayAccessState(env: NodeJS.ProcessEnv = process.
     account = null;
   }
 
-  const manualKey = env.GEMINI_API_KEY?.trim() || null;
+  const gatewayConnected = isGatewayAccountConnected(account);
+  const manualKey = env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim() || null;
   const manualBaseUrl = env.GOOGLE_GEMINI_BASE_URL?.trim()
     ? normalizeGeminiGatewayBaseUrl(env.GOOGLE_GEMINI_BASE_URL)
     : null;
 
   const hasManagedKey = Boolean(stored?.api_key?.trim());
-  const useManagedGateway = hasManagedKey && (stored!.activated || !manualKey);
+  const useManagedGateway = hasManagedKey && (stored!.activated || gatewayConnected || !manualKey);
 
   if (useManagedGateway && stored) {
     return {
@@ -82,10 +91,25 @@ export function readLocalAgyGatewayAccessState(env: NodeJS.ProcessEnv = process.
       model_access_source: 'opl_gateway' as const,
       model_access_ready: true,
       opl_gateway_configured: true,
+      gateway_without_gemini_group: false,
       provider_base_url: stored.base_url,
       managed_key_name: stored.key_name,
       managed_key_status: account?.gemini_key_status ?? 'active',
       group_id: stored.group_id,
+    };
+  }
+
+  if (gatewayConnected && !hasManagedKey && !manualKey) {
+    return {
+      api_key_present: false,
+      model_access_source: 'none' as const,
+      model_access_ready: false,
+      opl_gateway_configured: false,
+      gateway_without_gemini_group: true,
+      provider_base_url: null,
+      managed_key_name: account?.gemini_key_name ?? null,
+      managed_key_status: account?.gemini_key_status ?? 'unavailable',
+      group_id: account?.gemini_key_group_id ?? null,
     };
   }
 
@@ -96,6 +120,7 @@ export function readLocalAgyGatewayAccessState(env: NodeJS.ProcessEnv = process.
       model_access_source: isOplGateway ? 'opl_gateway' as const : 'manual_env' as const,
       model_access_ready: true,
       opl_gateway_configured: isOplGateway,
+      gateway_without_gemini_group: false,
       provider_base_url: manualBaseUrl,
       managed_key_name: null,
       managed_key_status: null,
@@ -108,10 +133,11 @@ export function readLocalAgyGatewayAccessState(env: NodeJS.ProcessEnv = process.
     model_access_source: 'none' as const,
     model_access_ready: false,
     opl_gateway_configured: false,
+    gateway_without_gemini_group: false,
     provider_base_url: null,
-    managed_key_name: account?.gemini_key_name ?? null,
-    managed_key_status: account?.gemini_key_status ?? null,
-    group_id: account?.gemini_key_group_id ?? null,
+    managed_key_name: null,
+    managed_key_status: null,
+    group_id: null,
   };
 }
 
@@ -129,15 +155,20 @@ export function buildAgyGatewayEnv(baseEnv: NodeJS.ProcessEnv = process.env): {
 } {
   const nextEnv: NodeJS.ProcessEnv = { ...baseEnv };
   let stored: ReturnType<typeof readGatewayGeminiCredentials> = null;
+  let account: ReturnType<typeof readGatewayAccountState> = null;
   try {
     stored = readGatewayGeminiCredentials();
+    account = readGatewayAccountState();
   } catch {
     stored = null;
+    account = null;
   }
 
-  const manualKey = baseEnv.GEMINI_API_KEY?.trim() || null;
+  const gatewayConnected = isGatewayAccountConnected(account);
+  const manualGeminiKey = baseEnv.GEMINI_API_KEY?.trim() || null;
+  const manualGoogleKey = baseEnv.GOOGLE_API_KEY?.trim() || null;
   const hasManagedKey = Boolean(stored?.api_key?.trim());
-  const useManagedGateway = hasManagedKey && (stored!.activated || !manualKey);
+  const useManagedGateway = hasManagedKey && (stored!.activated || gatewayConnected || (!manualGeminiKey && !manualGoogleKey));
 
   if (useManagedGateway && stored) {
     for (const key of SCRUBBED_AGY_ENV_VARS) {
@@ -150,16 +181,23 @@ export function buildAgyGatewayEnv(baseEnv: NodeJS.ProcessEnv = process.env): {
     return { env: nextEnv, source: 'opl_gateway', baseUrl };
   }
 
-  if (manualKey) {
+  if (gatewayConnected && !hasManagedKey && !manualGeminiKey && !manualGoogleKey) {
+    applyDeterministicAgyStartupFlags(nextEnv);
+    return { env: nextEnv, source: 'none', baseUrl: null };
+  }
+
+  if (manualGeminiKey || manualGoogleKey) {
     for (const key of SCRUBBED_AGY_ENV_VARS) {
       delete nextEnv[key];
     }
-    nextEnv.GEMINI_API_KEY = manualKey;
+    nextEnv.GEMINI_API_KEY = manualGeminiKey || manualGoogleKey!;
     const baseUrl = baseEnv.GOOGLE_GEMINI_BASE_URL?.trim()
       ? normalizeGeminiGatewayBaseUrl(baseEnv.GOOGLE_GEMINI_BASE_URL)
       : null;
     if (baseUrl) {
       nextEnv.GOOGLE_GEMINI_BASE_URL = baseUrl;
+    } else {
+      delete nextEnv.GOOGLE_GEMINI_BASE_URL;
     }
     applyDeterministicAgyStartupFlags(nextEnv);
     return {

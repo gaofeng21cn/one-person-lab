@@ -32,10 +32,10 @@ import {
 import {
   readGatewayAccountState,
   readGatewayCredentials,
-  readGatewayGeminiCredentials,
   readGatewayInstallation,
   readOrCreateGatewayInstallation,
   removeGatewayAccountPrivateState,
+  removeGatewayGeminiCredentials,
   withGatewayAccountLock,
   writeGatewayAccountState,
   writeGatewayCredentials,
@@ -156,12 +156,13 @@ async function reconcileOptionalGeminiGroupKey(input: {
 }): Promise<GeminiReconcileSummary> {
   const geminiGroupId = selectOplGatewayGeminiGroup(input.availableGroups);
   if (!geminiGroupId) {
+    removeGatewayGeminiCredentials();
     return {
-      gemini_key_name: input.accountState.gemini_key_name ?? null,
-      gemini_key_id: input.accountState.gemini_key_id ?? null,
-      gemini_key_status: input.accountState.gemini_key_status ?? null,
-      gemini_key_group_id: input.accountState.gemini_key_group_id ?? null,
-      agy_binding: input.accountState.agy_binding ?? null,
+      gemini_key_name: null,
+      gemini_key_id: null,
+      gemini_key_status: null,
+      gemini_key_group_id: null,
+      agy_binding: null,
     };
   }
   try {
@@ -178,7 +179,7 @@ async function reconcileOptionalGeminiGroupKey(input: {
       keyId: geminiKey.id,
       keyName: geminiKey.name,
       groupId: geminiKey.group_id ?? geminiGroupId,
-      activated: input.activated,
+      activated: true,
     });
     return {
       gemini_key_name: geminiKey.name,
@@ -188,16 +189,17 @@ async function reconcileOptionalGeminiGroupKey(input: {
       agy_binding: agyBinding,
     };
   } catch (error) {
-    const code = reasonCode(error);
-    if (code === 'auth_expired' || code === 'reauth_required') {
-      throw error;
+    // Strictly fail-open: missing Gemini group permission or Gemini key failure
+    // must never block OPL Gateway login or Codex access, and clears stale keys.
+    if (reasonCode(error) !== 'network_timeout') {
+      removeGatewayGeminiCredentials();
     }
     return {
       gemini_key_name: buildGeminiCanonicalKeyName(input.installation),
-      gemini_key_id: input.accountState.gemini_key_id ?? null,
+      gemini_key_id: null,
       gemini_key_status: 'unavailable',
       gemini_key_group_id: geminiGroupId,
-      agy_binding: input.accountState.agy_binding ?? null,
+      agy_binding: null,
     };
   }
 }
@@ -439,31 +441,15 @@ export async function refreshOplGatewayAccount() {
       if (key && key.name !== state.canonical_key_name) {
         throw gatewayError('managed_key_identity_drift', 'The OPL App managed key was renamed in OPL Gateway.');
       }
-      let geminiSummary: GeminiReconcileSummary | undefined;
-      if (state.gemini_key_id) {
-        const geminiKey = await getGatewayKey(rotated.session.access_token, state.gemini_key_id);
-        const expectedGeminiName = state.gemini_key_name ?? `${state.canonical_key_name}-gemini`;
-        if (geminiKey && geminiKey.name !== expectedGeminiName) {
-          throw gatewayError('managed_key_identity_drift', 'The OPL App Gemini managed key was renamed in OPL Gateway.');
-        }
-        const storedGemini = readGatewayGeminiCredentials();
-        const agyBinding = geminiKey?.key
-          ? bindGatewayKeyToAgy({
-              apiKey: geminiKey.key,
-              keyId: geminiKey.id,
-              keyName: geminiKey.name,
-              groupId: geminiKey.group_id ?? state.gemini_key_group_id ?? null,
-              activated: storedGemini?.activated ?? Boolean(state.codex_binding?.activated),
-            })
-          : state.agy_binding ?? null;
-        geminiSummary = {
-          gemini_key_name: expectedGeminiName,
-          gemini_key_id: geminiKey?.id ?? state.gemini_key_id,
-          gemini_key_status: geminiKey?.status ?? 'missing',
-          gemini_key_group_id: geminiKey?.group_id ?? state.gemini_key_group_id ?? null,
-          agy_binding: agyBinding,
-        };
-      }
+      const geminiSummary = await reconcileOptionalGeminiGroupKey({
+        accessToken: rotated.session.access_token,
+        accountUserId: remote.accountUserId,
+        installation: readOrCreateGatewayInstallation(),
+        accountState: state,
+        availableGroups: remote.availableGroups,
+        primaryGroupId: state.key_group_id,
+        activated: true,
+      });
       const nextStatus = state.status === 'disconnect_pending' || state.status === 'setup_required'
         ? state.status : !key && state.key_id ? 'managed_key_missing' : 'connected';
       const next = stateWithSnapshot(state, remote, key, nextStatus, geminiSummary);
