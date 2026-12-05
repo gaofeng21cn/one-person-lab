@@ -36,6 +36,91 @@ test('only the Package Release App can use the automatic public environment', ()
     'release-stable');
 });
 
+test('inline daily-channel dispatch authorizes when detection succeeded and rejects premature or cancelled runs', () => {
+  const detectName = 'Prepare owner versions and detect independent channels';
+  const dispatchName = 'Dispatch independent Package owner publishers';
+  const baseRun = {
+    repository: { full_name: frameworkRepository }, path: '.github/workflows/daily-package-channel.yml',
+    head_branch: 'main', head_sha: inputs.expected_framework_source_commit, event: 'schedule',
+    status: 'in_progress', conclusion: null, id: 42,
+  };
+  const validInProgressJobs = [
+    { name: detectName, status: 'completed', conclusion: 'success' },
+    { name: dispatchName, status: 'in_progress', conclusion: null },
+  ];
+  const authority = { inputs, manifest, run: baseRun, jobs: validInProgressJobs, callerRepository: frameworkRepository, actorId: '356454848' };
+
+  assert.equal(publicationEnvironment(authority), 'release-stable-automated');
+  assert.equal(publicationEnvironment({
+    ...authority,
+    jobs: [
+      { name: detectName, status: 'completed', conclusion: 'success' },
+      { name: dispatchName, status: 'completed', conclusion: 'success' },
+    ],
+  }), 'release-stable-automated');
+  assert.equal(publicationEnvironment({
+    ...authority,
+    run: { ...baseRun, status: 'completed', conclusion: 'failure' },
+    jobs: [
+      { name: detectName, status: 'completed', conclusion: 'success' },
+      { name: dispatchName, status: 'completed', conclusion: 'failure' },
+    ],
+  }), 'release-stable-automated');
+
+  assert.throws(() => publicationEnvironment({ ...authority, jobs: null }), /successful main daily-channel run/);
+  assert.throws(() => publicationEnvironment({ ...authority, jobs: [] }), /successful main daily-channel run/);
+  assert.throws(() => publicationEnvironment({
+    ...authority,
+    jobs: [
+      { name: detectName, status: 'in_progress', conclusion: null },
+      { name: dispatchName, status: 'in_progress', conclusion: null },
+    ],
+  }), /successful main daily-channel run/);
+  assert.throws(() => publicationEnvironment({
+    ...authority,
+    jobs: [
+      { name: detectName, status: 'completed', conclusion: 'failure' },
+      { name: dispatchName, status: 'in_progress', conclusion: null },
+    ],
+  }), /successful main daily-channel run/);
+  assert.throws(() => publicationEnvironment({
+    ...authority,
+    jobs: [
+      { name: detectName, status: 'completed', conclusion: 'skipped' },
+      { name: dispatchName, status: 'in_progress', conclusion: null },
+    ],
+  }), /successful main daily-channel run/);
+  assert.throws(() => publicationEnvironment({
+    ...authority,
+    jobs: [
+      { name: detectName, status: 'completed', conclusion: 'success' },
+      { name: dispatchName, status: 'queued', conclusion: null },
+    ],
+  }), /successful main daily-channel run/);
+  assert.throws(() => publicationEnvironment({
+    ...authority,
+    jobs: [
+      { name: detectName, status: 'completed', conclusion: 'success' },
+      { name: dispatchName, status: 'completed', conclusion: 'cancelled' },
+    ],
+  }), /successful main daily-channel run/);
+  assert.throws(() => publicationEnvironment({
+    ...authority,
+    jobs: [
+      { name: detectName, status: 'completed', conclusion: 'success' },
+      { name: dispatchName, status: 'completed', conclusion: 'skipped' },
+    ],
+  }), /successful main daily-channel run/);
+  assert.throws(() => publicationEnvironment({
+    ...authority,
+    run: { ...baseRun, status: 'completed', conclusion: 'cancelled' },
+    jobs: [
+      { name: detectName, status: 'completed', conclusion: 'success' },
+      { name: dispatchName, status: 'completed', conclusion: 'cancelled' },
+    ],
+  }), /successful main daily-channel run/);
+});
+
 test('the Catalog summary binds the selected release payload and publisher policy', () => {
   const select = entry => catalogPublication({ packages: [{ package_id: 'demo', manifest: entry }] }, inputs);
   const { binding } = select(manifest);

@@ -8,10 +8,31 @@ const familyOwner = oplFamilyOwner();
 const frameworkRepository = `${familyOwner}/one-person-lab`;
 const catalogRepository = `${familyOwner}/opl-catalog`;
 const packagePublisherActorId = '356454848';
+const dailyDetectJobName = 'Prepare owner versions and detect independent channels';
+const dailyDispatchJobName = 'Dispatch independent Package owner publishers';
 const commitPattern = /^[a-f0-9]{40}$/;
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
 
-export function publicationEnvironment({ inputs, manifest, callerRepository, actorId, run }) {
+function isAuthorizedDailyRun(run, jobs) {
+  if (run.status === 'completed' && run.conclusion === 'success') return true;
+  if (!Array.isArray(jobs)) return false;
+  // Inline dispatch runs inside daily-package-channel.yml after detection succeeds;
+  // while the dispatch job loops (or exits non-zero on unrelated blocked packages),
+  // the workflow run itself is not yet completed/success even though detection succeeded.
+  if (run.status !== 'in_progress' && !(run.status === 'completed' && run.conclusion === 'failure')) {
+    return false;
+  }
+  const detectJobs = jobs.filter(job => job?.name === dailyDetectJobName);
+  const dispatchJobs = jobs.filter(job => job?.name === dailyDispatchJobName);
+  if (detectJobs.length !== 1 || dispatchJobs.length !== 1) return false;
+  const [detectJob] = detectJobs;
+  const [dispatchJob] = dispatchJobs;
+  if (detectJob.status !== 'completed' || detectJob.conclusion !== 'success') return false;
+  return dispatchJob.status === 'in_progress'
+    || (dispatchJob.status === 'completed' && dispatchJob.conclusion !== 'cancelled' && dispatchJob.conclusion !== 'skipped');
+}
+
+export function publicationEnvironment({ inputs, manifest, callerRepository, actorId, run, jobs }) {
   const privatePackage = manifest.visibility === 'authorized_only';
   const publisher = privatePackage
     ? manifest.source_repo.replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '')
@@ -24,7 +45,7 @@ export function publicationEnvironment({ inputs, manifest, callerRepository, act
     || run.path !== '.github/workflows/daily-package-channel.yml'
     || run.head_branch !== 'main' || run.head_sha !== inputs.expected_framework_source_commit
     || !['schedule', 'workflow_dispatch'].includes(run.event)
-    || run.status !== 'completed' || run.conclusion !== 'success') {
+    || !isAuthorizedDailyRun(run, jobs)) {
     throw new Error('Automation requires a successful main daily-channel run at the selected Framework commit.');
   }
   if (privatePackage) return 'release-stable';
@@ -91,10 +112,15 @@ function main() {
 
   const runId = inputs.automation_source_run_id;
   if (runId && !/^[1-9][0-9]*$/.test(String(runId))) throw new Error('Invalid daily source run ID.');
+  const run = runId ? ghJson(`repos/${frameworkRepository}/actions/runs/${runId}`) : null;
+  const jobs = run && !(run.status === 'completed' && run.conclusion === 'success')
+    ? ghJson(`repos/${frameworkRepository}/actions/runs/${runId}/jobs?filter=latest&per_page=100`).jobs
+    : null;
   const environment = publicationEnvironment({
     inputs, manifest: current.manifest, callerRepository: process.env.GITHUB_REPOSITORY,
     actorId: process.env.GITHUB_ACTOR_ID,
-    run: runId ? ghJson(`repos/${frameworkRepository}/actions/runs/${runId}`) : null,
+    run,
+    jobs,
   });
   if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `environment=${environment}\n`);
   console.log(environment);
