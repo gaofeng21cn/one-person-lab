@@ -1,10 +1,42 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test as _node_test } from 'node:test';
 import { CAN_BIND_UNIX_SOCKET } from '../../core/tests/helpers/socket-capability.ts';
 const test: typeof _node_test = CAN_BIND_UNIX_SOCKET ? _node_test : Object.assign(((...args: any[]) => (_node_test.skip as any)(...args)) as any, _node_test);
+import {
+  prioritizeContributionPath,
+  resolvePythonHandlerEntrypoint,
+} from '../src/contributions/dispatcher.ts';
 import { connectTestRpc, createDaemonSandbox, writeMinimalV2Package } from './helpers/sandbox.ts';
+
+test('Python handlers prefer the managed modern runtime over system Python', {
+  skip: process.platform === 'win32',
+}, (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-python-path-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const fullRuntimeHome = path.join(root, 'runtime');
+  const python = path.join(fullRuntimeHome, 'python', 'cpython-3.12.9', 'bin', 'python3');
+  const uvBin = path.join(fullRuntimeHome, 'uv', 'bin');
+  fs.mkdirSync(path.dirname(python), { recursive: true });
+  fs.mkdirSync(uvBin, { recursive: true });
+  fs.writeFileSync(python, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const env = {
+    HOME: path.join(root, 'home'),
+    PATH: ['/usr/bin', '/bin'].join(path.delimiter),
+    OPL_FULL_RUNTIME_HOME: fullRuntimeHome,
+  };
+  const handler = {
+    kind: 'cli' as const,
+    argv: ['python3', './scripts/opl_app_contribution.py'],
+  };
+  const resolved = resolvePythonHandlerEntrypoint(root, handler, env);
+  assert.deepEqual(resolved, { ...handler, argv: [python, handler.argv[1]] });
+  const orderedPath = prioritizeContributionPath(env.PATH, python, env).split(path.delimiter);
+  assert.ok(orderedPath.indexOf(path.dirname(python)) < orderedPath.indexOf('/usr/bin'));
+  assert.ok(orderedPath.indexOf(uvBin) < orderedPath.indexOf('/usr/bin'));
+});
 
 test('App contribution invokes the declared ref with the owner input only after confirmation', async (t) => {
   const sandbox = createDaemonSandbox();
