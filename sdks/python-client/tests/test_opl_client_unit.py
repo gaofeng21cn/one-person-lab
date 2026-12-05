@@ -345,6 +345,9 @@ class HelpersModuleTests(unittest.TestCase):
         self.assertEqual(fm.get("title"), "Demo Agent")
         self.assertEqual(fm.get("tags"), ["alpha", "beta"])
         self.assertIn("# Heading", body)
+        malformed_fm, malformed_body = parse_frontmatter("---\ntitle: Demo: Unquoted\nbroken: [unclosed\n---\nBody line\n")
+        self.assertEqual(malformed_fm.get("title"), "Demo: Unquoted")
+        self.assertEqual(malformed_body, "Body line\n")
         self.assertTrue(action_response_envelope(package_id="demo", ref="demo#act", result={"ok": 1})["ok"])
 
 

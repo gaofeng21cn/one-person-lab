@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +33,15 @@ test('@opl/guest-sdk enforces workspace containment, symlink escape protection, 
   fs.symlinkSync(path.join(outside, 'secret.json'), path.join(root, 'escape-link.json'));
   assert.equal(readContainedJson(root, 'escape-link.json'), null);
 
+  // Nested non-existent paths under a symlinked directory must also be rejected
+  fs.symlinkSync(outside, path.join(root, 'escape-dir'));
+  assert.equal(resolveContainedPath(root, 'escape-dir/deep/sub/out.json', { mustExist: false }), null);
+  assert.throws(
+    () => atomicWriteJson(path.join(root, 'escape-dir', 'deep', 'sub', 'out.json'), { escaped: true }, { rootDir: root }),
+    /escapes workspace root/,
+  );
+  assert.equal(fs.existsSync(path.join(outside, 'deep')), false);
+
   assert.throws(() => atomicWriteJson(path.join(outside, 'bad.json'), { bad: true }, { rootDir: root }));
 
   const wsResolved = resolveWorkspaceRoot({ workspace_path: root });
@@ -40,4 +50,26 @@ test('@opl/guest-sdk enforces workspace containment, symlink escape protection, 
   assert.equal(readyEnvelope({ packageId: 'demo', data: { items: [] } }).status, 'ready');
   assert.equal(unavailableEnvelope({ packageId: 'demo', reason: 'missing' }).status, 'unavailable');
   assert.equal(actionResponseEnvelope({ packageId: 'demo', ref: 'demo#act', result: { done: true } }).ok, true);
+});
+
+test('@opl/guest-sdk runContributionCli handles large piped stdin payloads (>64KB)', () => {
+  const sdkUrl = new URL('../src/index.mjs', import.meta.url).href;
+  const largePad = 'x'.repeat(96 * 1024);
+  const res = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import { runContributionCli, readyEnvelope } from ${JSON.stringify(sdkUrl)};
+       await runContributionCli('demo', (req) => readyEnvelope({ packageId: 'demo', data: { len: req.pad.length } }));`,
+    ],
+    {
+      input: JSON.stringify({ pad: largePad }),
+      encoding: 'utf8',
+    },
+  );
+  assert.equal(res.status, 0);
+  const parsed = JSON.parse(res.stdout.trim());
+  assert.equal(parsed.status, 'ready');
+  assert.equal(parsed.data.len, largePad.length);
 });
