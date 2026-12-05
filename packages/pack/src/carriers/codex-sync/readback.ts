@@ -62,8 +62,15 @@ export interface CodexMarketplaceEntry {
   readonly marketplaceSource: string | null;
 }
 
+export interface CodexInstalledPluginReadback {
+  readonly installed: boolean;
+  readonly enabled: boolean;
+  readonly version: string | null;
+}
+
 export interface CodexCarrierRunner {
   runCli(args: readonly string[], env?: NodeJS.ProcessEnv): Promise<CodexCommandResult>;
+  readInstalledPlugin?(pluginId: string, env?: NodeJS.ProcessEnv): Promise<CodexInstalledPluginReadback | null>;
   readInstalledSkillPaths?(pluginId: string, env?: NodeJS.ProcessEnv): Promise<readonly string[]>;
   listPlugins(
     params?: {
@@ -110,6 +117,33 @@ export function sameMarketplaceSource(a: string | null | undefined, b: string | 
     }
   }
   return a.trim() === b.trim();
+}
+
+export function parseInstalledPluginListOutput(
+  stdout: string,
+  pluginId: string,
+): CodexInstalledPluginReadback | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.installed)) {
+    return null;
+  }
+  const entry = parsed.installed.find(
+    (candidate) => isRecord(candidate) && candidate.pluginId === pluginId,
+  );
+  if (!entry || !isRecord(entry)) {
+    return { installed: false, enabled: false, version: null };
+  }
+  const rawVersion = typeof entry.version === 'string' ? entry.version.trim() : '';
+  return {
+    installed: entry.installed === true,
+    enabled: entry.enabled === true,
+    version: rawVersion || null,
+  };
 }
 
 export function parseMarketplaceListOutput(stdout: string): CodexMarketplaceEntry[] {
@@ -408,53 +442,63 @@ export function createProcessCodexRunner(
     });
   }
 
-  return {
-    async runCli(args, env = process.env) {
-      const binary = resolveBinary(env);
-      const codexHome = resolveConfiguredCodexHome(env);
-      const snapshot = captureCodexCarrierTmpSnapshot(codexHome);
-      return new Promise<CodexCommandResult>((resolve) => {
-        const child = spawn(binary, [...args], {
-          env,
-          stdio: ['ignore', 'pipe', 'pipe'],
-          detached: process.platform !== 'win32',
-        });
-        let stdout = '';
-        let stderr = '';
-        let killTimer: ReturnType<typeof setTimeout> | undefined;
-        let timedOut = false;
-        const terminate = () => {
-          timedOut = true;
-          terminateProcessGroup(child, 'SIGTERM');
-          killTimer ??= setTimeout(() => terminateProcessGroup(child, 'SIGKILL'), 200);
-        };
-        const timer = setTimeout(terminate, timeoutMs);
-        const cleanupTmp = (failed: boolean) => {
-          cleanupCodexCarrierTmpAfterRun(codexHome, snapshot, {
-            aggressiveStagingCleanup: failed || timedOut,
-          });
-        };
-        child.stdout.setEncoding('utf8');
-        child.stderr.setEncoding('utf8');
-        child.stdout.on('data', (chunk: string) => {
-          if (stdout.length < 8 * 1024 * 1024) stdout += chunk;
-        });
-        child.stderr.on('data', (chunk: string) => {
-          if (stderr.length < 2 * 1024 * 1024) stderr += chunk;
-        });
-        child.once('error', (error) => {
-          clearTimeout(timer);
-          if (killTimer) clearTimeout(killTimer);
-          cleanupTmp(true);
-          resolve({ status: null, stdout, stderr, error });
-        });
-        child.once('close', (status) => {
-          clearTimeout(timer);
-          if (killTimer) clearTimeout(killTimer);
-          cleanupTmp(status !== 0);
-          resolve({ status, stdout, stderr, error: null });
-        });
+  async function runCli(args: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<CodexCommandResult> {
+    const binary = resolveBinary(env);
+    const codexHome = resolveConfiguredCodexHome(env);
+    const snapshot = captureCodexCarrierTmpSnapshot(codexHome);
+    return new Promise<CodexCommandResult>((resolve) => {
+      const child = spawn(binary, [...args], {
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
       });
+      let stdout = '';
+      let stderr = '';
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      const terminate = () => {
+        timedOut = true;
+        terminateProcessGroup(child, 'SIGTERM');
+        killTimer ??= setTimeout(() => terminateProcessGroup(child, 'SIGKILL'), 200);
+      };
+      const timer = setTimeout(terminate, timeoutMs);
+      const cleanupTmp = (failed: boolean) => {
+        cleanupCodexCarrierTmpAfterRun(codexHome, snapshot, {
+          aggressiveStagingCleanup: failed || timedOut,
+        });
+      };
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        if (stdout.length < 8 * 1024 * 1024) stdout += chunk;
+      });
+      child.stderr.on('data', (chunk: string) => {
+        if (stderr.length < 2 * 1024 * 1024) stderr += chunk;
+      });
+      child.once('error', (error) => {
+        clearTimeout(timer);
+        if (killTimer) clearTimeout(killTimer);
+        cleanupTmp(true);
+        resolve({ status: null, stdout, stderr, error });
+      });
+      child.once('close', (status) => {
+        clearTimeout(timer);
+        if (killTimer) clearTimeout(killTimer);
+        cleanupTmp(status !== 0);
+        resolve({ status, stdout, stderr, error: null });
+      });
+    });
+  }
+
+  return {
+    runCli,
+    async readInstalledPlugin(pluginId, env = process.env) {
+      const at = pluginId.lastIndexOf('@');
+      const marketplaceName = at > 0 ? pluginId.slice(at + 1).trim() : '';
+      if (!marketplaceName) return null;
+      const res = await runCli(['plugin', 'list', '-m', marketplaceName, '--json'], env);
+      if (res.status !== 0 || res.error) return null;
+      return parseInstalledPluginListOutput(res.stdout, pluginId);
     },
 
     listPlugins(params = { marketplaceKinds: ['local'] }, env = process.env) {

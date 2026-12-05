@@ -10,7 +10,7 @@ import {
   SemverSchema,
   type OplPackageManifestV2,
 } from '../../manifest/schema.ts';
-import { parsePackageManifestV2 } from '../../manifest/validate.ts';
+import { isWithinDirectory, parsePackageManifestV2 } from '../../manifest/validate.ts';
 import type {
   CodexSyncProjectionResult,
   ExternalCodexPluginSummary,
@@ -52,6 +52,21 @@ export async function codexPluginPresenceProblem(options: {
   const { manifest, marketplaceRoot, runner } = options;
   const name = resolveCodexPluginName(manifest);
   const pluginId = `${name}@${OPL_LOCAL_MARKETPLACE_NAME}`;
+  // Query the active installed cache version via read-only `codex plugin list -m`
+  // before app-server `plugin/list`: app-server reports the marketplace source
+  // `localVersion` instead of the cached install and starts an async background
+  // refresh that races with short-lived readback shutdowns.
+  const installedReadback = runner.readInstalledPlugin
+    ? await runner.readInstalledPlugin(pluginId, options.env)
+    : null;
+  if (
+    installedReadback?.installed
+    && installedReadback.enabled
+    && installedReadback.version
+    && installedReadback.version !== manifest.identity.version
+  ) {
+    return `Codex installed plugin version mismatch for '${pluginId}': expected ${manifest.identity.version}, got ${installedReadback.version}.`;
+  }
   const listing = await runner.listPlugins({ marketplaceKinds: ['local'] }, options.env);
   const paths = getCodexMarketplacePaths(marketplaceRoot);
   const absolute = (file: string) => fs.existsSync(file) ? fs.realpathSync(file) : path.resolve(file);
@@ -75,6 +90,9 @@ export async function codexPluginPresenceProblem(options: {
   if (!plugin?.installed || !plugin.enabled) {
     return `Codex plugin/list does not show '${pluginId}' installed and enabled.`;
   }
+  if (installedReadback && (!installedReadback.installed || !installedReadback.enabled)) {
+    return `Codex plugin list does not show '${pluginId}' installed and enabled.`;
+  }
   for (const version of [plugin.version, plugin.localVersion]) {
     if (version && version !== manifest.identity.version) {
       return `Codex plugin/list version mismatch for '${pluginId}': expected ${manifest.identity.version}, got ${version}.`;
@@ -90,6 +108,19 @@ export async function codexPluginPresenceProblem(options: {
   const expected = manifest.provides?.skills?.filter((skill) => skill.exposure !== 'opt_in') ?? [];
   if (expected.length && runner.readInstalledSkillPaths) {
     const skillPaths = await runner.readInstalledSkillPaths(plugin.id, options.env);
+    const configuredHome = resolveConfiguredCodexHome(options.env);
+    const homeVariants = new Set<string>([path.resolve(configuredHome)]);
+    if (fs.existsSync(configuredHome)) homeVariants.add(fs.realpathSync(configuredHome));
+    const pluginCacheRoots = [...homeVariants].map((home) => path.join(home, 'plugins', 'cache', OPL_LOCAL_MARKETPLACE_NAME, name));
+    for (const file of skillPaths) {
+      const resolvedFile = fs.existsSync(file) ? fs.realpathSync(file) : path.resolve(file);
+      const matchedRoot = pluginCacheRoots.find((root) => isWithinDirectory(root, resolvedFile));
+      if (!matchedRoot) continue;
+      const cachedVersion = path.relative(matchedRoot, resolvedFile).split(path.sep)[0];
+      if (cachedVersion && cachedVersion !== manifest.identity.version) {
+        return `Codex skills/list loaded stale cached version '${cachedVersion}' for '${pluginId}': expected ${manifest.identity.version}.`;
+      }
+    }
     const installed = new Set(skillPaths
       .filter((file) => path.basename(file) === 'SKILL.md')
       .map((file) => path.basename(path.dirname(file))));

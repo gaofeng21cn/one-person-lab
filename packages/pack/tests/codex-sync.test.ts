@@ -9,6 +9,8 @@ import {
   createPackService,
   discoverExternalCodexPlugins,
   ensureMarketplaceAvailable,
+  ensurePackage,
+  parseInstalledPluginListOutput,
   parsePackageManifestV2,
   projectPackageToCodexMarketplace,
   removeCodexMarketplaceProjection,
@@ -893,4 +895,138 @@ test('syncPackageToCodex degrades gracefully with carrier_binary_missing when co
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('codex presence detects stale cached plugin version behind marketplace localVersion and ensure reconciles it', async (t) => {
+  assert.deepEqual(
+    parseInstalledPluginListOutput(
+      JSON.stringify({
+        installed: [{ pluginId: 'opl-flow@opl-local', version: '0.1.101', installed: true, enabled: true }],
+      }),
+      'opl-flow@opl-local',
+    ),
+    { installed: true, enabled: true, version: '0.1.101' },
+  );
+  assert.deepEqual(
+    parseInstalledPluginListOutput(JSON.stringify({ installed: [] }), 'opl-flow@opl-local'),
+    { installed: false, enabled: false, version: null },
+  );
+  assert.equal(parseInstalledPluginListOutput('{invalid', 'opl-flow@opl-local'), null);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-pack-stale-cache-'));
+  const marketplaceRoot = path.join(root, 'marketplace');
+  const stateDir = path.join(root, 'state');
+  const codexHome = path.join(root, 'codex-home');
+  const source = path.join(root, 'pkg');
+  const id = 'opl-flow';
+  const pluginDir = path.join(marketplaceRoot, 'plugins', id);
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(codexHome, { recursive: true });
+  const prevCodexHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = codexHome;
+  const db = openSqliteStore(path.join(stateDir, 'opl.db'));
+  t.after(() => {
+    if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = prevCodexHome;
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  createTempPackage(source, {
+    schema_version: 'opl.package.v2',
+    identity: {
+      id, version: '0.1.106', intent: 'extension', publisher: 'opl',
+      name: { 'zh-CN': id, 'en-US': id }, summary: { 'zh-CN': id, 'en-US': id },
+    },
+    provides: { skills: [{ id, path: './skills/my-pkg' }] },
+  });
+
+  let cachedVersion: string | null = '0.1.101';
+  let readInstalledPluginAvailable = true;
+  let listPluginsCalls = 0;
+  const cliCalls: string[][] = [];
+  const ownerPath = path.join(marketplaceRoot, '.agents', 'plugins', 'marketplace.json');
+
+  const runner: CodexCarrierRunner = {
+    async runCli(args) {
+      cliCalls.push([...args]);
+      if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'list') {
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            marketplaces: [{ name: 'opl-local', marketplaceSource: { sourceType: 'local', source: marketplaceRoot } }],
+          }),
+          stderr: '',
+          error: null,
+        };
+      }
+      if (args[0] === 'plugin' && args[1] === 'add' && args[2] === `${id}@opl-local`) {
+        cachedVersion = '0.1.106';
+        return { status: 0, stdout: '{}', stderr: '', error: null };
+      }
+      return { status: 0, stdout: '{}', stderr: '', error: null };
+    },
+    async readInstalledPlugin(pluginId) {
+      assert.equal(pluginId, `${id}@opl-local`);
+      if (!readInstalledPluginAvailable) return null;
+      return cachedVersion
+        ? { installed: true, enabled: true, version: cachedVersion }
+        : { installed: false, enabled: false, version: null };
+    },
+    async readInstalledSkillPaths(pluginId) {
+      assert.equal(pluginId, `${id}@opl-local`);
+      return [path.join(codexHome, 'plugins', 'cache', 'opl-local', id, cachedVersion ?? '0.1.101', 'skills', id, 'SKILL.md')];
+    },
+    async listPlugins() {
+      listPluginsCalls += 1;
+      // Mirrors real `codex app-server plugin/list` behavior for local marketplaces:
+      // `version` is null and `localVersion` reflects the marketplace source, not cache.
+      return {
+        marketplaceLoadErrors: [],
+        marketplaces: [{
+          name: 'opl-local',
+          path: ownerPath,
+          plugins: [{
+            id: `${id}@opl-local`,
+            name: id,
+            version: null,
+            localVersion: '0.1.106',
+            installed: true,
+            enabled: true,
+            interface: null,
+            source: { type: 'local', path: pluginDir },
+            marketplaceName: 'opl-local',
+            marketplacePath: ownerPath,
+          }],
+        }],
+      };
+    },
+  };
+
+  const service = createPackService({ db, stateDir, marketplaceRoot, codexRunner: runner });
+  const linked = await service.link({ dir: source, syncCodex: false });
+  projectPackageToCodexMarketplace({ manifest: linked.package.manifest, installPath: source, marketplaceRoot });
+
+  // 1. Stale cache (0.1.101) behind up-to-date marketplace localVersion (0.1.106) must
+  //    report carrier_ready: false before touching app-server plugin/list.
+  assert.deepEqual(await service.readInstalledPackagePresence(id), { files_present: true, carrier_ready: false });
+  assert.equal(listPluginsCalls, 0);
+
+  // 2. Fallback: even when `codex plugin list -m` is unavailable, stale cache version in
+  //    skills/list paths must still report carrier_ready: false.
+  readInstalledPluginAvailable = false;
+  assert.deepEqual(await service.readInstalledPackagePresence(id), { files_present: true, carrier_ready: false });
+  assert.equal(listPluginsCalls, 1);
+
+  // 3. ensurePackage reconciles the stale cache via `codex plugin add` and confirms readback.
+  readInstalledPluginAvailable = true;
+  const ensured = await ensurePackage(service, {
+    packageId: id,
+    resolveSource: async () => assert.fail('sync-only ensure should not re-resolve source'),
+  });
+  assert.equal(ensured.status, 'reconciled');
+  assert.equal(ensured.changed, true);
+  assert.deepEqual(ensured.packages, [{ package_id: id, action: 'sync' }]);
+  assert.ok(cliCalls.some((args) => args.join(' ') === `plugin add ${id}@opl-local --json`));
+  assert.deepEqual(await service.readInstalledPackagePresence(id), { files_present: true, carrier_ready: true });
 });

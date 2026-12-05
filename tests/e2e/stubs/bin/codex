@@ -274,6 +274,7 @@ if (subTokens[0] === "plugin" && ["add", "remove"].includes(subTokens[1])) {
   }
   const cached = path.join(resolveCodexHome(), "plugins", "cache", managed.name, plugin.name, plugin.localVersion);
   if (action === "add") {
+    fs.rmSync(path.dirname(cached), { recursive: true, force: true });
     fs.cpSync(plugin.source.path, cached, {
       recursive: true,
       filter: (file) => !fs.lstatSync(file).isSymbolicLink(),
@@ -283,6 +284,65 @@ if (subTokens[0] === "plugin" && ["add", "remove"].includes(subTokens[1])) {
   }
   writeNdjson({ pluginId: id, name: plugin.name, marketplaceName: managed.name, installedPath: cached });
   finishWithExit(0, { subcommand: `plugin_${action}` });
+}
+
+if (subTokens[0] === "plugin" && subTokens[1] === "list") {
+  appendStubLog({
+    event: "invocation",
+    tool: "codex",
+    cwd: process.cwd(),
+    argv: rawArgs,
+    subcommand: "plugin_list",
+    mode: "success",
+    stdin_preview: "",
+  });
+  let targetMarketplace = null;
+  for (let i = 0; i < rawArgs.length; i++) {
+    if ((rawArgs[i] === "-m" || rawArgs[i] === "--marketplace") && i + 1 < rawArgs.length) {
+      targetMarketplace = rawArgs[i + 1];
+      break;
+    }
+    if (rawArgs[i].startsWith("--marketplace=")) {
+      targetMarketplace = rawArgs[i].slice("--marketplace=".length);
+      break;
+    }
+  }
+  const { marketplaces } = loadMarketplaceEntries();
+  const installed = [];
+  for (const mp of marketplaces) {
+    if (targetMarketplace && mp.name !== targetMarketplace) continue;
+    for (const plugin of mp.plugins) {
+      const cacheBase = path.join(resolveCodexHome(), "plugins", "cache", mp.name, plugin.name);
+      let cachedVersion = null;
+      if (fs.existsSync(cacheBase)) {
+        const versions = fs.readdirSync(cacheBase).filter((entry) =>
+          fs.existsSync(path.join(cacheBase, entry, ".codex-plugin", "plugin.json")),
+        ).sort();
+        if (versions.length > 0) {
+          const picked = versions[versions.length - 1];
+          try {
+            const pj = JSON.parse(fs.readFileSync(path.join(cacheBase, picked, ".codex-plugin", "plugin.json"), "utf8"));
+            cachedVersion = typeof pj.version === "string" && pj.version ? pj.version : picked;
+          } catch {
+            cachedVersion = picked;
+          }
+        }
+      }
+      if (!cachedVersion) continue;
+      installed.push({
+        pluginId: plugin.id,
+        name: plugin.name,
+        marketplaceName: mp.name,
+        version: cachedVersion,
+        installed: true,
+        enabled: true,
+        source: plugin.source?.type === "local" ? { source: "local", path: plugin.source.path } : plugin.source,
+        marketplaceSource: mp.marketplaceSource || { sourceType: "local", source: "" },
+      });
+    }
+  }
+  writeTextSafe(JSON.stringify({ installed, available: [] }) + "\n");
+  finishWithExit(0, { subcommand: "plugin_list" });
 }
 
 // 2. plugin marketplace list --json
