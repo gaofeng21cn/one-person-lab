@@ -153,6 +153,22 @@ export {
   type RuntimeDepsMirrorManifest,
 } from './executors/runtime-mirror.ts';
 export {
+  acquireEngineLease,
+  engineActiveLeasesDir,
+  engineRootDir,
+  engineVersionsDir,
+  gcEngineSlots,
+  inspectEngineSlots,
+  listActiveEngineLeases,
+  recordEngineLaunchFailure,
+  rollbackEngineSlot,
+  stageAndActivateEngineSlot,
+  type EngineLeaseHandle,
+  type EngineSlotInspection,
+  type EngineSlotReceipt,
+  type ManagedEngineId,
+} from './executors/engine-slots.ts';
+export {
   buildAgyArgs,
   buildAgyEphemeralSettingsPayload,
   inferEffortFromModelId,

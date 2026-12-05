@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import zlib from 'node:zlib';
 import { acquireAdvisoryLock, isExecutableFile, KernelError } from '@opl/core';
 import { RunwayError } from '../../errors.ts';
+import { stageAndActivateEngineSlot } from "../engine-slots.ts";
 import {
   DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
   fetchMirrorJson,
@@ -365,45 +366,37 @@ async function publishGeneration(
 ) {
   const root = agyRuntimeRoot(env);
   const active = managedAgyBinary(env);
-  const generations = path.join(root, 'generations');
-  const binDir = path.dirname(active);
-  await fs.mkdir(root, { recursive: true });
+  const stagingRoot = path.join(root, "staging");
+  await fs.mkdir(stagingRoot, { recursive: true });
   const rootReal = await fs.realpath(root);
-  for (const dir of [generations, path.dirname(binDir), binDir]) {
-    await fs.mkdir(dir, { recursive: true });
-    if (!(await fs.realpath(dir)).startsWith(rootReal + path.sep)) {
-      throw new Error('Antigravity runtime directory resolves outside the OPL runtime.');
-    }
+  if (!(await fs.realpath(stagingRoot)).startsWith(rootReal + path.sep)) {
+    throw new Error("Antigravity runtime directory resolves outside the OPL runtime.");
   }
 
-  const stage = await fs.mkdtemp(path.join(generations, '.prepare-agy-'));
-  const generation = path.join(generations, `agy-${crypto.randomUUID()}`);
-  const next = path.join(binDir, `.agy-${crypto.randomUUID()}`);
-  let published = false;
+  const stage = await fs.mkdtemp(path.join(stagingRoot, ".prepare-agy-"));
   try {
     const payload = await producePayload(stage);
     if (!isExecutableFile(payload.binary)) {
-      throw new Error('Staged Antigravity binary is not executable.');
+      throw new Error("Staged Antigravity binary is not executable.");
     }
     const relativeBinary = path.relative(payload.extractDir, payload.binary);
-    await fs.rename(payload.extractDir, generation);
-    const targetBinary = path.join(generation, relativeBinary);
-    if (process.platform === 'win32') {
-      await fs.copyFile(targetBinary, next);
-    } else {
-      await fs.symlink(path.relative(binDir, targetBinary), next, 'file');
-    }
-    await fs.rename(next, active);
-    published = true;
-    return {
-      status: 'installed' as const,
-      runtime_binary_path: active,
+    const activated = await stageAndActivateEngineSlot({
+      runtimeRoot: root,
+      engineId: "agy",
       version: payload.version,
+      sourceDir: payload.extractDir,
+      binaryRelPath: relativeBinary,
+      source: payload.source,
+    });
+    return {
+      status: "installed" as const,
+      runtime_binary_path: activated.compatBinaryPath || active,
+      version: payload.version,
+      slot_version: activated.version,
+      previous_version: activated.previousVersion,
       source: payload.source,
     };
   } finally {
-    await fs.rm(next, { force: true });
-    if (!published) await fs.rm(generation, { recursive: true, force: true });
     await fs.rm(stage, { recursive: true, force: true });
   }
 }
