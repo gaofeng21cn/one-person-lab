@@ -115,6 +115,13 @@ export function readLocalAgyGatewayAccessState(env: NodeJS.ProcessEnv = process.
   };
 }
 
+function applyDeterministicAgyStartupFlags(targetEnv: NodeJS.ProcessEnv): void {
+  targetEnv.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
+  targetEnv.NO_UPDATE_NOTIFIER = '1';
+  targetEnv.DO_NOT_TRACK = '1';
+  targetEnv.ANTIGRAVITY_SENTRY_SAMPLE_RATE = '0';
+}
+
 export function buildAgyGatewayEnv(baseEnv: NodeJS.ProcessEnv = process.env): {
   env: NodeJS.ProcessEnv;
   source: 'opl_gateway' | 'manual_env' | 'none';
@@ -139,7 +146,7 @@ export function buildAgyGatewayEnv(baseEnv: NodeJS.ProcessEnv = process.env): {
     const baseUrl = normalizeGeminiGatewayBaseUrl(stored.base_url);
     nextEnv.GOOGLE_GEMINI_BASE_URL = baseUrl;
     nextEnv.GEMINI_API_KEY = stored.api_key;
-    nextEnv.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
+    applyDeterministicAgyStartupFlags(nextEnv);
     return { env: nextEnv, source: 'opl_gateway', baseUrl };
   }
 
@@ -154,7 +161,7 @@ export function buildAgyGatewayEnv(baseEnv: NodeJS.ProcessEnv = process.env): {
     if (baseUrl) {
       nextEnv.GOOGLE_GEMINI_BASE_URL = baseUrl;
     }
-    nextEnv.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
+    applyDeterministicAgyStartupFlags(nextEnv);
     return {
       env: nextEnv,
       source: baseUrl === OPL_GATEWAY_GEMINI_BASE_URL ? 'opl_gateway' : 'manual_env',
@@ -162,6 +169,6 @@ export function buildAgyGatewayEnv(baseEnv: NodeJS.ProcessEnv = process.env): {
     };
   }
 
-  nextEnv.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
+  applyDeterministicAgyStartupFlags(nextEnv);
   return { env: nextEnv, source: 'none', baseUrl: null };
 }

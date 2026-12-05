@@ -129,12 +129,29 @@ export {
 } from './executors/codex/adapter.ts';
 
 export {
+  agyRuntimeRoot,
+  managedAgyBinary,
   observedAgyVersion,
   parseAgyModelsOutput,
   resolveAgyBinary,
+  resolveAgyFromRuntime,
   type AgyBinaryInfo,
   type AgyBinarySource,
 } from './executors/antigravity/binary.ts';
+export {
+  ensureAgyRuntime,
+  importAgyRuntime,
+  readActiveAgyPath,
+  stageAgyPayload,
+  type AgyInstallLockOptions,
+} from './executors/antigravity/runtime-install.ts';
+export {
+  DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
+  fetchRuntimeMirrorManifest,
+  resolveRuntimeMirrorBaseUrl,
+  streamVerifiedDownload,
+  type RuntimeDepsMirrorManifest,
+} from './executors/runtime-mirror.ts';
 export {
   buildAgyArgs,
   buildAgyEphemeralSettingsPayload,

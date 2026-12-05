@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+import { buildAgyGatewayEnv } from '@opl/connect';
+import {
+  buildAgyEphemeralSettingsPayload,
+  ensureAgyRuntime,
+  importAgyRuntime,
+  managedAgyBinary,
+  resolveRuntimeMirrorBaseUrl,
+} from '../src/index.ts';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const STUB_AGY_PATH = path.join(HERE, 'helpers', 'stub-agy.mjs');
+
+function stageStubDirectory(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  const target = path.join(dir, 'agy');
+  fs.copyFileSync(STUB_AGY_PATH, target);
+  fs.chmodSync(target, 0o755);
+}
+
+function packTarZst(sourceDir: string, outFile: string): { sha256: string; sizeBytes: number } {
+  fs.mkdirSync(path.dirname(outFile), { recursive: true });
+  const tarFile = `${outFile}.tar`;
+  const res = spawnSync('tar', ['-cf', tarFile, '-C', sourceDir, '.'], {
+    env: { ...process.env, COPYFILE_DISABLE: '1' },
+    encoding: 'utf8',
+  });
+  assert.equal(res.status, 0, res.stderr);
+  const compressed = zlib.zstdCompressSync(fs.readFileSync(tarFile));
+  fs.rmSync(tarFile, { force: true });
+  fs.writeFileSync(outFile, compressed);
+  const sha256 = crypto.createHash('sha256').update(compressed).digest('hex');
+  return { sha256, sizeBytes: compressed.byteLength };
+}
+
+test('buildAgyGatewayEnv and buildAgyEphemeralSettingsPayload enforce deterministic startup settings', () => {
+  const built = buildAgyGatewayEnv({
+    GEMINI_API_KEY: 'test-gemini-key',
+    GOOGLE_API_KEY: 'conflict-key',
+  });
+  assert.equal(built.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+  assert.equal(built.env.NO_UPDATE_NOTIFIER, '1');
+  assert.equal(built.env.DO_NOT_TRACK, '1');
+  assert.equal(built.env.ANTIGRAVITY_SENTRY_SAMPLE_RATE, '0');
+  assert.equal('GOOGLE_API_KEY' in built.env, false);
+
+  const settings = buildAgyEphemeralSettingsPayload({
+    task_id: 't1',
+    stage_run_id: 'sr1',
+    attempt_id: 'att1',
+    stage_id: 's1',
+    role: 'producer',
+    workspace_root: '/tmp',
+    sandbox_mode: 'workspace-write',
+    prompt: 'hi',
+    knowledge_snapshot_refs: [],
+    mcp_servers: [],
+    skill_dirs: [],
+  });
+  assert.deepEqual(settings?.['agy-plugin-marketplaces'], []);
+  assert.equal(settings?.['enable-marketplace-search-tool'], false);
+
+  assert.equal(resolveRuntimeMirrorBaseUrl({ OPL_DL_MIRROR_DISABLED: '1' }), null);
+  const defaultMirror = resolveRuntimeMirrorBaseUrl({});
+  assert.ok(defaultMirror && defaultMirror.startsWith('https://dl.'));
+});
+
+test('ensureAgyRuntime installs from Full agy_offline_seed without network calls', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-agy-full-seed-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const platform = `${process.platform}-${process.arch}`;
+  const stubSrc = path.join(root, 'stub-src');
+  stageStubDirectory(stubSrc);
+
+  const seedRel = `runtime-payloads/agy-cli/1.5.17/agy-${platform}.tar.zst`;
+  const seedAbs = path.join(root, 'full', seedRel);
+  const { sha256, sizeBytes } = packTarZst(stubSrc, seedAbs);
+
+  const manifestPath = path.join(root, 'full', 'manifest', 'full-package-manifest.json');
+  fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+  fs.writeFileSync(manifestPath, JSON.stringify({
+    agy_offline_seed: {
+      schema: 'opl_full_agy_offline_seed.v1',
+      version: '1.5.17',
+      installation_owner: 'one-person-lab',
+      archive: {
+        path: seedRel,
+        sha256,
+        size_bytes: sizeBytes,
+        platform,
+      },
+    },
+  }));
+
+  const runtimeRoot = path.join(root, 'runtime');
+  const env: NodeJS.ProcessEnv = {
+    HOME: root,
+    PATH: '/usr/bin:/bin',
+    OPL_RUNTIME_ROOT: runtimeRoot,
+    OPL_FULL_RUNTIME_HOME: path.join(root, 'full'),
+    OPL_DL_MIRROR_DISABLED: '1',
+  };
+
+  const result = await ensureAgyRuntime(env, {
+    fetchImpl: async () => {
+      throw new Error('Network must not be called when Full agy_offline_seed is present');
+    },
+  });
+
+  assert.equal(result.status, 'installed');
+  assert.equal(result.source, 'bundled_seed');
+  assert.equal(result.version, '1.5.17');
+  assert.equal(result.runtime_binary_path, managedAgyBinary(env));
+  assert.equal(fs.existsSync(managedAgyBinary(env)), true);
+});
+
+test('ensureAgyRuntime verifies SHA-256 on mirror stream and importAgyRuntime imports local archive', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-agy-mirror-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const platform = `${process.platform}-${process.arch}`;
+  const stubSrc = path.join(root, 'mirror-src');
+  stageStubDirectory(stubSrc);
+  const archiveFile = path.join(root, 'agy-1.5.17.tar.zst');
+  const { sha256 } = packTarZst(stubSrc, archiveFile);
+  const archiveBytes = fs.readFileSync(archiveFile);
+
+  let corruptStream = true;
+  const mockFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/runtime-deps/manifest.json')) {
+      return new Response(JSON.stringify({
+        schema: 'opl_runtime_deps_mirror_manifest.v1',
+        agy_cli: {
+          version: '1.5.17',
+          platforms: {
+            [platform]: {
+              url: `/runtime-deps/agy/${platform}/${sha256}/agy.tar.zst`,
+              sha256,
+            },
+          },
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.endsWith(`/runtime-deps/agy/${platform}/${sha256}/agy.tar.zst`)) {
+      return new Response(corruptStream ? Buffer.from('bad-bytes') : archiveBytes, { status: 200 });
+    }
+    throw new Error(`Unreachable upstream: ${url}`);
+  };
+
+  const runtimeRoot = path.join(root, 'runtime');
+  const env: NodeJS.ProcessEnv = {
+    HOME: root,
+    PATH: '/usr/bin:/bin',
+    OPL_RUNTIME_ROOT: runtimeRoot,
+  };
+
+  await assert.rejects(ensureAgyRuntime(env, { fetchImpl: mockFetch }));
+
+  corruptStream = false;
+  const installed = await ensureAgyRuntime(env, { fetchImpl: mockFetch });
+  assert.equal(installed.status, 'installed');
+  assert.equal(installed.source, 'mirror');
+  assert.equal(installed.version, '1.5.17');
+
+  const oplpackPath = path.join(root, 'OPL-Agy-1.5.17.oplpack');
+  const importedMeta = packTarZst(stubSrc, oplpackPath);
+
+  const imported = await importAgyRuntime(
+    { sourcePath: oplpackPath, expectedSha256: importedMeta.sha256 },
+    env,
+  );
+  assert.equal(imported.status, 'installed');
+  assert.equal(imported.source, 'local_import');
+  assert.equal(imported.version, '1.5.17');
+});

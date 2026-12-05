@@ -155,7 +155,8 @@ export {
   readLocalAgyGatewayAccessState,
 } from './gateway/agy-binding.ts';
 export { gatewayStorePaths } from './gateway/state-directory.ts';
-export type {
-  GatewayAgyBinding,
-  GatewayGeminiCredentialState,
+export {
+  OPL_GATEWAY_GEMINI_BASE_URL,
+  type GatewayAgyBinding,
+  type GatewayGeminiCredentialState,
 } from './gateway/types.ts';

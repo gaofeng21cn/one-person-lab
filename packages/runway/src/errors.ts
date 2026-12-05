@@ -16,6 +16,7 @@ export type RunwayErrorCode =
   | 'EXECUTION_ABORTED'
   | 'DB_ERROR'
   | 'CODEX_INSTALL_BUSY'
+  | 'AGY_INSTALL_BUSY'
   | 'ARTIFACT_SNAPSHOT_FAILED';
 
 const RUNWAY_ERROR_RPC_CODE: Record<RunwayErrorCode, number> = {
@@ -36,6 +37,7 @@ const RUNWAY_ERROR_RPC_CODE: Record<RunwayErrorCode, number> = {
   EXECUTION_ABORTED: -32000,
   DB_ERROR: -32000,
   CODEX_INSTALL_BUSY: -32009,
+  AGY_INSTALL_BUSY: -32009,
   ARTIFACT_SNAPSHOT_FAILED: -32000,
 };
 

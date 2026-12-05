@@ -2,12 +2,47 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { isExecutableFile, posixGuiFallbackPathDirs } from '@opl/core';
 import { RunwayError } from '../../errors.ts';
+import { codexRuntimeRoot } from '../codex/binary.ts';
 
-export type AgyBinarySource = 'explicit' | 'env' | 'path';
+export type AgyBinarySource = 'explicit' | 'env' | 'path' | 'runtime';
 
 export interface AgyBinaryInfo {
   readonly path: string;
   readonly source: AgyBinarySource;
+}
+
+export function agyRuntimeRoot(env: NodeJS.ProcessEnv = process.env): string {
+  return codexRuntimeRoot(env);
+}
+
+export function managedAgyBinary(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(agyRuntimeRoot(env), 'current', 'bin', process.platform === 'win32' ? 'agy.exe' : 'agy');
+}
+
+export function resolveAgyFromRuntime(env: NodeJS.ProcessEnv = process.env): AgyBinaryInfo | null {
+  const candidate = managedAgyBinary(env);
+  if (!isExecutableFile(candidate)) return null;
+  return { path: candidate, source: 'runtime' };
+}
+
+function resolveAgyFromPath(env: NodeJS.ProcessEnv): AgyBinaryInfo | null {
+  const pathEntries = (env.PATH ?? '')
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  for (const entry of pathEntries) {
+    const candidate = path.join(entry, process.platform === 'win32' ? 'agy.exe' : 'agy');
+    if (isExecutableFile(candidate)) {
+      return { path: candidate, source: 'path' };
+    }
+    if (process.platform === 'win32') {
+      const cmdCandidate = path.join(entry, 'agy.cmd');
+      if (isExecutableFile(cmdCandidate)) {
+        return { path: cmdCandidate, source: 'path' };
+      }
+    }
+  }
+  return null;
 }
 
 function resolveAgyFromGuiFallbackDirs(env: NodeJS.ProcessEnv): AgyBinaryInfo | null {
@@ -52,23 +87,7 @@ export function resolveAgyBinary(
     return { path: envCandidate, source: 'env' };
   }
 
-  const pathEntries = (env.PATH ?? '')
-    .split(path.delimiter)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-  for (const entry of pathEntries) {
-    const candidate = path.join(entry, process.platform === 'win32' ? 'agy.exe' : 'agy');
-    if (isExecutableFile(candidate)) {
-      return { path: candidate, source: 'path' };
-    }
-    if (process.platform === 'win32') {
-      const cmdCandidate = path.join(entry, 'agy.cmd');
-      if (isExecutableFile(cmdCandidate)) {
-        return { path: cmdCandidate, source: 'path' };
-      }
-    }
-  }
-  return resolveAgyFromGuiFallbackDirs(env);
+  return resolveAgyFromPath(env) ?? resolveAgyFromRuntime(env) ?? resolveAgyFromGuiFallbackDirs(env);
 }
 
 export function observedAgyVersion(binaryPath: string | null | undefined): string | null {

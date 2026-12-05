@@ -93,9 +93,6 @@ export function buildAgyEphemeralSettingsPayload(
 ): Record<string, unknown> | null {
   const mcpList = req.mcp_servers ?? [];
   const skillDirs = req.skill_dirs ?? [];
-  if (mcpList.length === 0 && skillDirs.length === 0) {
-    return null;
-  }
 
   const mcpServers: Record<string, unknown> = {};
   for (const srv of mcpList) {
@@ -114,6 +111,8 @@ export function buildAgyEphemeralSettingsPayload(
   }
 
   return {
+    'agy-plugin-marketplaces': [],
+    'enable-marketplace-search-tool': false,
     ...(Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
     ...(skillDirs.length > 0 ? { skillDirs: [...skillDirs] } : {}),
   };

@@ -11,6 +11,7 @@ import { setTaskVisibility } from '../../state/task-visibility.ts';
 import { executeWorkspaceRootAction } from '../../state/workspace-root.ts';
 import { pickBoolean, pickNumber, pickRecord, pickString } from '../../utils/normalize.ts';
 import { executeAppPackageAction } from '../app-package-actions.ts';
+import { agyImportAction, agyInstallAction, executeAgyImport, executeAgyInstall, readAgyRuntime } from '../agy-runtime.ts';
 import { activateAppCodexRuntime, codexInstallAction, executeCodexInstall, readCodexRuntime } from '../codex-runtime.ts';
 import { connectionActions, executeConnectionAction } from '../connection-actions.ts';
 import { requireClientContext, requireTrustedHost } from '../context.ts';
@@ -45,6 +46,10 @@ export function registerAppRoutes(handlers: Map<string, RpcHandler>, runtime: Da
   handlers.set('app.codexRuntime.get', (_params, conn) => {
     requireTrustedHost(conn, 'app.codexRuntime.get');
     return readCodexRuntime();
+  });
+  handlers.set('app.agyRuntime.get', (_params, conn) => {
+    requireTrustedHost(conn, 'app.agyRuntime.get');
+    return readAgyRuntime();
   });
   handlers.set('app.codexRuntime.activate', async (_params, conn) => {
     requireTrustedHost(conn, 'app.codexRuntime.activate');
@@ -178,6 +183,21 @@ export function registerAppRoutes(handlers: Map<string, RpcHandler>, runtime: Da
       const dryRun = pickBoolean(params, 'dry_run', 'dryRun') === true || params.mode === 'preview';
       try {
         return await executeCodexInstall(payload, dryRun);
+      } finally {
+        if (!dryRun) runtime.appStateCache.invalidate();
+      }
+    }
+    if (actionId === agyInstallAction.action_id || actionId === agyImportAction.action_id) {
+      requireTrustedHost(conn, actionId);
+      const payload = pickRecord(params, 'payload', 'input') ?? {};
+      if (pickString(params, 'package_id', 'packageId') || pickString(payload, 'package_id')) {
+        throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'Antigravity runtime actions do not accept a Package target.');
+      }
+      const dryRun = pickBoolean(params, 'dry_run', 'dryRun') === true || params.mode === 'preview';
+      try {
+        return actionId === agyInstallAction.action_id
+          ? await executeAgyInstall(payload, dryRun)
+          : await executeAgyImport(payload, dryRun);
       } finally {
         if (!dryRun) runtime.appStateCache.invalidate();
       }

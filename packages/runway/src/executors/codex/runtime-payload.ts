@@ -1,7 +1,12 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { extractPackageSourceArchive, packageSourceArchiveDigest, resolveNpmTarball } from '@opl/pack';
+import {
+  DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
+  fetchMirrorJson,
+  resolveRuntimeMirrorBaseUrl,
+  streamVerifiedDownload,
+} from '../runtime-mirror.ts';
 
 const codexPackage = '@openai/codex';
 const targets: Record<string, string> = {
@@ -13,6 +18,7 @@ const targets: Record<string, string> = {
   'win32-x64': 'x86_64-pc-windows-msvc',
 };
 const stableVersion = /^\d+\.\d+\.\d+$/;
+const codexTarballAssetRe = /^codex-\d+\.\d+\.\d+(?:-(?:darwin|linux|win32)-(?:arm64|x64))?\.tgz$/;
 
 interface SeedArchive {
   path: string;
@@ -49,61 +55,143 @@ function copyFullArchive(seed: ReturnType<typeof readFullSeed>, kind: 'package' 
   }
 }
 
-async function downloadNpmArchive(destination: string, version?: string) {
+async function resolveCodexTarballMirrorFirst(
+  version: string | undefined,
+  env: NodeJS.ProcessEnv,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ version: string; tarballUrl: string; integrity: string; mirrorTarballUrl: string | null }> {
+  const mirrorBase = resolveRuntimeMirrorBaseUrl(env);
+  if (mirrorBase) {
+    try {
+      const selector = version ?? 'latest';
+      const meta = await fetchMirrorJson<{
+        version?: string;
+        dist?: { tarball?: string; integrity?: string };
+      }>(`${mirrorBase}/runtime-deps/npm/@openai/codex/${selector}`, {
+        timeoutMs: DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
+        fetchImpl,
+      });
+      const resolvedVersion = meta?.version ?? '';
+      const tarballUrl = meta?.dist?.tarball ?? '';
+      const integrity = meta?.dist?.integrity ?? '';
+      const parsed = tarballUrl ? new URL(tarballUrl) : null;
+      const assetName = parsed ? path.posix.basename(parsed.pathname) : '';
+      if (
+        resolvedVersion
+        && parsed?.origin === 'https://registry.npmjs.org'
+        && codexTarballAssetRe.test(assetName)
+        && /^sha512-[A-Za-z0-9+/]+=*$/.test(integrity)
+      ) {
+        return {
+          version: resolvedVersion,
+          tarballUrl,
+          integrity,
+          mirrorTarballUrl: `${mirrorBase}/runtime-deps/codex/${assetName}`,
+        };
+      }
+    } catch {
+      // Fall back to official npm registry below.
+    }
+  }
+
   const resolved = await resolveNpmTarball({ packageName: codexPackage, version, signal: AbortSignal.timeout(60_000) });
   const url = new URL(resolved.tarball_url);
   if (url.origin !== 'https://registry.npmjs.org' || !/^sha512-[A-Za-z0-9+/]+=*$/.test(resolved.integrity ?? '')) {
     throw new Error('Invalid official Codex npm archive source or integrity.');
   }
-  const download = new AbortController();
-  const idleTimeout = setTimeout(() => download.abort(new Error('Codex npm archive transfer stopped making progress.')), 60_000);
-  try {
-    const response = await fetch(url, { signal: download.signal, redirect: 'error' });
-    if (!response.ok || !response.body) throw new Error(`Codex archive download failed with HTTP ${response.status}.`);
-    const hash = crypto.createHash('sha512');
-    const reader = response.body.getReader();
-    async function* hashedChunks() {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) return;
-        idleTimeout.refresh();
-        hash.update(value);
-        yield value;
-      }
+  const assetName = path.posix.basename(url.pathname);
+  return {
+    version: resolved.version,
+    tarballUrl: resolved.tarball_url,
+    integrity: resolved.integrity!,
+    mirrorTarballUrl: mirrorBase && codexTarballAssetRe.test(assetName)
+      ? `${mirrorBase}/runtime-deps/codex/${assetName}`
+      : null,
+  };
+}
+
+export async function downloadCodexNpmArchive(
+  destination: string,
+  version: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string> {
+  const resolved = await resolveCodexTarballMirrorFirst(version, env, fetchImpl);
+  if (resolved.mirrorTarballUrl) {
+    try {
+      await streamVerifiedDownload({
+        url: resolved.mirrorTarballUrl,
+        destination,
+        expectedSha512Integrity: resolved.integrity,
+        connectTimeoutMs: DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
+        fetchImpl,
+      });
+      return resolved.version;
+    } catch {
+      // Mirror download failed; fall back cleanly to upstream npm tarball.
     }
-    await fs.promises.writeFile(destination, hashedChunks(), { flag: 'wx', mode: 0o600 });
-    if (`sha512-${hash.digest('base64')}` !== resolved.integrity) throw new Error('Codex npm archive integrity mismatch.');
-  } finally {
-    clearTimeout(idleTimeout);
-    download.abort();
   }
+
+  await streamVerifiedDownload({
+    url: resolved.tarballUrl,
+    destination,
+    expectedSha512Integrity: resolved.integrity,
+    connectTimeoutMs: 20_000,
+    redirect: 'error',
+    fetchImpl,
+  });
   return resolved.version;
 }
 
-export async function stageCodexPayload(stage: string, env: NodeJS.ProcessEnv) {
+export async function stageCodexPayload(
+  stage: string,
+  env: NodeJS.ProcessEnv,
+  fetchImpl: typeof fetch = fetch,
+) {
   const platform = `${process.platform}-${process.arch}`;
   const target = targets[platform];
   if (!target) throw new Error(`Unsupported Codex runtime platform: ${platform}.`);
+  const firstRunPkg = env.OPL_FIRST_RUN_CODEX_PACKAGE_TARBALL?.trim();
+  const firstRunPlat = env.OPL_FIRST_RUN_CODEX_PLATFORM_PACKAGE_TARBALL?.trim();
   const fullRoot = env.OPL_FULL_RUNTIME_HOME?.trim();
-  const seed = fullRoot ? readFullSeed(fullRoot) : null;
+  const seed = !firstRunPkg && fullRoot ? readFullSeed(fullRoot) : null;
   const rootArchive = path.join(stage, 'package.tgz');
   const platformArchive = path.join(stage, 'platform.tgz');
-  const version = seed ? seed.version : await downloadNpmArchive(rootArchive);
-  if (!stableVersion.test(version)) throw new Error('Official Codex root version must be stable.');
-  if (seed) copyFullArchive(seed, 'package', rootArchive);
-  const rootDir = path.join(stage, 'root-package');
-  extractPackageSourceArchive(rootArchive, rootDir, { expectedRoot: 'package', strip: 1 });
-  const rootManifest = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const platformVersion = `${version}-${platform}`;
-  if (rootManifest?.name !== codexPackage || rootManifest.version !== version
-    || rootManifest.optionalDependencies?.[`${codexPackage}-${platform}`] !== `npm:${codexPackage}@${platformVersion}`) {
-    throw new Error('Codex root Package does not declare the expected platform dependency.');
+
+  let version: string;
+  if (firstRunPkg && firstRunPlat) {
+    fs.copyFileSync(firstRunPkg, rootArchive, fs.constants.COPYFILE_EXCL);
+    fs.copyFileSync(firstRunPlat, platformArchive, fs.constants.COPYFILE_EXCL);
+    const rootPreviewDir = path.join(stage, 'root-package');
+    extractPackageSourceArchive(rootArchive, rootPreviewDir, { expectedRoot: 'package', strip: 1 });
+    const rootManifest = JSON.parse(fs.readFileSync(path.join(rootPreviewDir, 'package.json'), 'utf8'));
+    version = String(rootManifest?.version ?? '');
+    if (!stableVersion.test(version)) throw new Error('Official Codex root version must be stable.');
+    const platformVersion = `${version}-${platform}`;
+    if (rootManifest?.name !== codexPackage
+      || rootManifest.optionalDependencies?.[`${codexPackage}-${platform}`] !== `npm:${codexPackage}@${platformVersion}`) {
+      throw new Error('Codex root Package does not declare the expected platform dependency.');
+    }
+  } else {
+    version = seed ? seed.version : await downloadCodexNpmArchive(rootArchive, undefined, env, fetchImpl);
+    if (!stableVersion.test(version)) throw new Error('Official Codex root version must be stable.');
+    if (seed) copyFullArchive(seed, 'package', rootArchive);
+    const rootDir = path.join(stage, 'root-package');
+    extractPackageSourceArchive(rootArchive, rootDir, { expectedRoot: 'package', strip: 1 });
+    const rootManifest = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+    const platformVersion = `${version}-${platform}`;
+    if (rootManifest?.name !== codexPackage || rootManifest.version !== version
+      || rootManifest.optionalDependencies?.[`${codexPackage}-${platform}`] !== `npm:${codexPackage}@${platformVersion}`) {
+      throw new Error('Codex root Package does not declare the expected platform dependency.');
+    }
+    if (seed) copyFullArchive(seed, 'platform', platformArchive);
+    else await downloadCodexNpmArchive(platformArchive, platformVersion, env, fetchImpl);
   }
-  if (seed) copyFullArchive(seed, 'platform', platformArchive);
-  else await downloadNpmArchive(platformArchive, platformVersion);
+
   const platformDir = path.join(stage, 'platform-package');
   extractPackageSourceArchive(platformArchive, platformDir, { expectedRoot: 'package', strip: 1 });
   const platformManifest = JSON.parse(fs.readFileSync(path.join(platformDir, 'package.json'), 'utf8'));
+  const platformVersion = `${version}-${platform}`;
   if (platformManifest?.name !== codexPackage || platformManifest.version !== platformVersion) {
     throw new Error('Codex platform Package identity does not match the root Package.');
   }

@@ -14,6 +14,7 @@ import type { ScheduleRunner } from '@opl/runway';
 import type { WorkspaceService } from '@opl/workspace';
 import { knowledgeSourceActions, projectKnowledgeSources } from '../rpc/knowledge-source-actions.ts';
 import { projectAgyRuntime, projectApplicationManagement, projectCodexRuntime, readStorageLifecycle } from './settings-projection.ts';
+import { agyImportAction, agyInstallAction } from '../rpc/agy-runtime.ts';
 import { codexInstallAction } from '../rpc/codex-runtime.ts';
 import { connectionActions } from '../rpc/connection-actions.ts';
 import { gatewayAccountActions } from '../rpc/gateway-actions.ts';
@@ -446,7 +447,7 @@ export class AppStateCache {
         services: { runway },
         agent_packages: { ...agentPackages, sources },
         paths: { ...snapshot.app_state.paths, workspace_root: workspaceRoot, workspace_root_path: workspaceRoot.selected_path },
-        actions: [...(snapshot.app_state.actions ?? []), ...(account ? gatewayAccountActions : []), ...connectionActions, ...knowledgeSourceActions, ...softwareSourceActions, codexInstallAction, ...(workspaceRoot.source === 'env' ? [] : [workspaceRootAction])],
+        actions: [...(snapshot.app_state.actions ?? []), ...(account ? gatewayAccountActions : []), ...connectionActions, ...knowledgeSourceActions, ...softwareSourceActions, codexInstallAction, agyInstallAction, agyImportAction, ...(workspaceRoot.source === 'env' ? [] : [workspaceRootAction])],
         codex_personalization: personalization,
         settings_control_center: {
           status_summary: {

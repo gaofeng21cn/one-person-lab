@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   codexRuntimeRoot,
   codexStartupReady,
+  managedAgyBinary,
   managedCodexBinary,
   observedAgyVersion,
   observedCodexVersion,
@@ -33,16 +34,18 @@ export function projectCodexRuntime() {
 }
 
 export function projectAgyRuntime() {
+  const managed = managedAgyBinary(process.env);
   let selected: ReturnType<typeof resolveAgyBinary> = null;
   try { selected = resolveAgyBinary(); } catch { /* Invalid configured executable. */ }
   const selectedVersion = selected ? observedAgyVersion(selected.path) : null;
   return {
-    installed_version: selectedVersion,
+    installed_version: observedAgyVersion(managed) ?? selectedVersion,
     selected_version: selectedVersion,
     parsed_version: selectedVersion,
     startup_ready: selected !== null,
     executable_status: selected ? 'executable' as const : 'unavailable' as const,
     runtime_binary_path: selected?.path ?? null,
+    managed_binary_path: managed,
     source: selected?.source ?? null,
   };
 }
