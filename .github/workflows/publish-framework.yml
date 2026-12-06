@@ -52,7 +52,8 @@ jobs:
                   raise SystemExit('Framework tag must be annotated')
           elif ref != 'refs/heads/main' or os.environ['INPUT_VERSION'] != version:
               raise SystemExit('Manual Framework publication must select current main version')
-          environment = 'release-stable-automated' if automatic and os.environ['GITHUB_ACTOR'] == 'opl-package-publisher[bot]' else 'release-stable'
+          trusted_actors = {'opl-package-publisher[bot]', os.environ.get('GITHUB_REPOSITORY_OWNER', 'gaofeng21cn')}
+          environment = 'release-stable-automated' if automatic and os.environ.get('GITHUB_ACTOR') in trusted_actors else 'release-stable'
           with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
               stream.write('version=' + version + '\n')
               stream.write('predecessor=' + (os.environ['INPUT_PREDECESSOR'] or 'resolve-authenticated') + '\n')

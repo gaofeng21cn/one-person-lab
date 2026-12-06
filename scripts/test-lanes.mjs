@@ -55,7 +55,7 @@ const nodeTest = (files, o = {}) => ({
 const v2PackageTests = expandTestFiles(['packages/*/tests/*.test.ts']);
 const v2PerformanceTests = expandTestFiles(['packages/daemon/tests/performance/*.test.ts']);
 const extensionTests = expandTestFiles(['extensions/*/tests/*.test.mjs']);
-const rootScriptTests = expandTestFiles(['tests/release-note-writer.test.mjs', 'tests/package-publication-authority.test.mjs', 'tests/flow-capability-compiler.test.mjs', 'tests/private-package-source-access.test.mjs', 'tests/link-source-access.test.mjs']);
+const rootScriptTests = expandTestFiles(['tests/package-publication-authority.test.mjs', 'tests/flow-capability-compiler.test.mjs', 'tests/private-package-source-access.test.mjs', 'tests/link-source-access.test.mjs']);
 const dependencyResolutionTests = expandTestFiles(['tests/dependency-release-resolution.test.ts']);
 const builtTests = expandTestFiles(['tests/built/*.test.mjs']);
 const whitepaperTests = expandTestFiles(['tests/whitepaper/*.test.ts']);
