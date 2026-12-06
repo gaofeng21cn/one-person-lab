@@ -6,7 +6,7 @@
 
 发布日期：2026-11-05
 
-最近修订：2026-12-03
+最近修订：2026-12-06
 
 适用对象：希望理解金融产品、组织个人资产配置、持续复盘投资判断的个人投资者，以及关注决策智能体设计的研究者、开发者与合作者。
 
@@ -232,6 +232,8 @@ OPL Meta Agent（OMA）支持智能体的目标理解、设计依据、蓝图与
 ## 延伸阅读
 
 - [One Person Lab 白皮书](https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-whitepaper.html)：OPL 家族总体愿景与专业工作方式。
+- [OPL Cloud 白皮书](https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-cloud-whitepaper.html)：在线工作空间、权益与远端执行边界。
+- [OPL Flow 白皮书](https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-flow-whitepaper.html)：长期任务协作、恢复与执行支持。
 - [OPL Framework 白皮书](https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-framework-whitepaper.html)：共享运行底座、阶段编排、知识与状态边界。
 - [One Person Lab App 白皮书](https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-app-whitepaper.html)：本地优先的连续工作台与插件生态。
 - [OPL Agent Apps 与 MiniApp 白皮书](https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-miniapp-whitepaper.html)：Agent 原生应用协作与共享知识/连接规范。
