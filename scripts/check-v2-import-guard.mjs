@@ -39,7 +39,7 @@ function moduleReferences(filename) {
         argument = node.source;
         break;
       case 'TSImportType':
-        argument = node.argument;
+        argument = node.source ?? node.argument;
         break;
       case 'TSExternalModuleReference':
         argument = node.expression;
