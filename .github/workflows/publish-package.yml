@@ -331,7 +331,7 @@ jobs:
             --package-id "$PACKAGE_ID" --package-version "$EXPECTED_PACKAGE_VERSION" \
             --source-root "$(jq -er '.source_root' "$payload")" \
             --output-directory "$package_root" > "$prepared"
-          jq -e --arg repo "$source_repo" --arg image "$image" --slurpfile result "$prepared" \
+          if ! jq -e --arg repo "$source_repo" --arg image "$image" --slurpfile result "$prepared" \
             --arg visibility "$PACKAGE_VISIBILITY" --arg policy "$PACKAGE_ACCESS_POLICY_REF" \
             --arg credential "$PACKAGE_CREDENTIAL_PROVIDER" \
             '$result[0] as $build
@@ -343,7 +343,15 @@ jobs:
              and ($build.manifest.distribution.visibility // "public") == $visibility
              and ($build.manifest.distribution.access_policy_ref // "") == $policy
              and ($build.manifest.distribution.credential_provider // "") == $credential' \
-            "$payload" >/dev/null
+            "$payload" >/dev/null; then
+            jq -n --slurpfile cat_payload "$payload" --slurpfile build_res "$prepared" \
+              '{catalog_archive_sha256: $cat_payload[0].archive_sha256, built_archive_sha256: $build_res[0].archive_sha256,
+                catalog_content_digest: $cat_payload[0].content_lock.digest, built_content_digest: $build_res[0].content_digest,
+                catalog_file_count: $cat_payload[0].file_count, built_file_count: $build_res[0].file_count,
+                built_distribution: $build_res[0].manifest.distribution}' >&2
+            echo "::error::Built v2 Package metadata/digest differs from projected opl-catalog payload for ${PACKAGE_ID}@${EXPECTED_PACKAGE_VERSION}."
+            exit 1
+          fi
           archive="$package_root/${PACKAGE_ID}-${EXPECTED_PACKAGE_VERSION}.oplpack"
           jq -e '.v2_release as $release | .version = $release.version
             | .codex_surface.carrier_source_commit = $release.source_commit

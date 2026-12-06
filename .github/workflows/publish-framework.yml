@@ -162,6 +162,7 @@ jobs:
           oras tag "$image@$digest" latest-stable
           node scripts/oci-publication-preflight.mjs --ref "$image:latest-stable" "${args[@]}" --verify-only --expected-digest "$digest" --anonymous
       - name: Attach prebuilt Framework tarball to GitHub Release
+        id: release_tarball
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -174,6 +175,8 @@ jobs:
           shasum -a 256 "$archive" | awk -v name="one-person-lab-framework-${version}.tar.gz" '{print $1 "  " name}' > "$checksum_file"
           tag="framework-v${version}"
           digest="$(oras resolve "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/one-person-lab-framework:${version}")"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" "$archive" "$checksum_file" --clobber --repo "$GITHUB_REPOSITORY"
           else
@@ -183,3 +186,25 @@ jobs:
               --title "OPL Framework v${version}" \
               --notes "Prebuilt OPL Framework v${version} runtime archive (mirror of ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/one-person-lab-framework@${digest})."
           fi
+      - name: Dispatch immediate Homebrew Formula sync
+        if: vars.PACKAGE_RELEASE_APP_ID != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: tap_token
+        with:
+          client-id: ${{ vars.PACKAGE_RELEASE_APP_ID }}
+          private-key: ${{ secrets.PACKAGE_RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: homebrew-one-person-lab
+          permission-contents: write
+      - name: Trigger Sync Framework Formula on homebrew-one-person-lab
+        if: steps.tap_token.outputs.token != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.tap_token.outputs.token }}
+          ARTIFACT_DIGEST: ${{ steps.release_tarball.outputs.digest }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY_OWNER}/homebrew-one-person-lab/dispatches" \
+            --method POST \
+            -f event_type=sync-framework \
+            -f "client_payload[artifact_digest]=${ARTIFACT_DIGEST}"

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { createSync, extractSync, listSync } from 'tar';
 import { PackError } from '../errors.ts';
 
@@ -154,18 +155,40 @@ export function createPackageSourceArchive(
   options: { readonly mtime?: Date } = {},
 ): string {
   const realSource = fs.realpathSync(sourceDir);
-  fs.mkdirSync(path.dirname(archivePath), { recursive: true });
-  createSync(
-    {
-      file: archivePath,
-      cwd: realSource,
-      gzip: true,
-      portable: true,
-      strict: true,
-      follow: false,
-      ...(options.mtime ? { mtime: options.mtime } : {}),
-    },
-    [...paths],
+  const archiveDir = path.dirname(archivePath);
+  fs.mkdirSync(archiveDir, { recursive: true });
+  const tempTarPath = path.join(
+    archiveDir,
+    `.${path.basename(archivePath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tar`,
   );
+  const tempGzPath = `${tempTarPath}.gz`;
+  try {
+    createSync(
+      {
+        file: tempTarPath,
+        cwd: realSource,
+        gzip: false,
+        portable: true,
+        strict: true,
+        follow: false,
+        ...(options.mtime ? { mtime: options.mtime } : {}),
+      },
+      [...paths],
+    );
+    const tarBytes = fs.readFileSync(tempTarPath);
+    const gzBytes = zlib.gzipSync(tarBytes, { level: 9 });
+    // Normalize RFC 1952 GZIP header (MTIME=0, XFL=2, OS=3 Unix) so macOS and Linux
+    // emit bit-for-bit identical .oplpack archives across filesystem chunk sizes.
+    if (gzBytes.length >= 10 && gzBytes[0] === 0x1f && gzBytes[1] === 0x8b && gzBytes[2] === 0x08 && (gzBytes[3]! & 0x02) === 0) {
+      gzBytes.fill(0, 4, 8);
+      gzBytes[8] = 2;
+      gzBytes[9] = 3;
+    }
+    fs.writeFileSync(tempGzPath, gzBytes, { mode: 0o644 });
+    fs.renameSync(tempGzPath, archivePath);
+  } finally {
+    fs.rmSync(tempTarPath, { force: true });
+    fs.rmSync(tempGzPath, { force: true });
+  }
   return packageSourceArchiveDigest(archivePath);
 }

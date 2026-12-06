@@ -7,6 +7,8 @@ import test from 'node:test';
 import {
   DEFAULT_OPL_MIRROR_ORIGIN,
   isPublicMirroredOciRepo,
+  readOplChannelManifest,
+  resolveOplChannelManifestUrls,
   resolveOplMirrorOrigin,
 } from '../src/distribution/mirror.ts';
 import {
@@ -222,4 +224,34 @@ test('OCI manifest & blob use mirror for public packages, Fail-Open to ghcr.io, 
   assert.deepEqual(fs.readFileSync(cachedFile), archiveBytes);
   assert.equal(dlCalls[0], `${mirrorOrigin}/ghcr/v2/gaofeng21cn/one-person-lab-packages/${pkgId}/blobs/${archiveDigest}`);
   assert.equal(dlCalls[1], `https://ghcr.io/v2/gaofeng21cn/one-person-lab-packages/${pkgId}/blobs/${archiveDigest}`);
+});
+
+test('channel manifest reader prefers edge mirror and Fail-Opens to GitHub raw on failure', async () => {
+  const sampleChannel = {
+    schema: 'opl_channel_manifest.v1' as const,
+    channel: 'stable' as const,
+    snapshot_id: '2026-12-06T09-00-00Z-v1.0.0',
+    published_at: '2026-12-06T09:00:00Z',
+    min_shell_abi: 1,
+    desktop_carrier: { display_version: '1.0.0' },
+    opl_base: { version: '0.3.38', min_shell_abi: 1 },
+    dsh_plugins: { composition_id: 'opl-studio-client-0.1.33+opl-agy-native-0.1.7' },
+    runtime_engines: { codex_cli: { version: '0.174.0' }, agy_cli: { version: '1.5.24' } },
+    catalog_snapshot: { index_path: '/catalog/catalog-index.json' },
+  };
+  const urls = resolveOplChannelManifestUrls('stable', { mirrorOrigin });
+  assert.equal(urls.length, 2);
+  assert.equal(urls[0], `${mirrorOrigin}/channels/stable/manifest.json`);
+
+  const seen: string[] = [];
+  const doc = await readOplChannelManifest('stable', {
+    mirrorOrigin,
+    fetchImpl: async url => {
+      seen.push(String(url));
+      if (String(url).startsWith(mirrorOrigin)) return new Response('unavailable', { status: 503 });
+      return Response.json(sampleChannel);
+    },
+  });
+  assert.equal(doc.opl_base.version, '0.3.38');
+  assert.equal(seen.length, 2);
 });

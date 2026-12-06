@@ -60,3 +60,107 @@ export function isPublicMirroredOciRepo(
   if (hasAuthHeader || registry !== 'ghcr.io') return false;
   return PUBLIC_MIRRORED_OCI_REPO_RE.test(repository);
 }
+
+const GITHUB_RAW_ORIGIN = `https://${['raw', 'githubusercontent', 'com'].join('.')}`;
+export const DEFAULT_OPL_CHANNELS_GITHUB_BASE =
+  `${GITHUB_RAW_ORIGIN}/gaofeng21cn/opl-release/main/channels`;
+
+export type OplUpdateChannel = 'stable' | 'canary';
+
+export interface OplChannelManifest {
+  readonly schema: 'opl_channel_manifest.v1';
+  readonly channel: OplUpdateChannel;
+  readonly snapshot_id: string;
+  readonly published_at: string;
+  readonly min_shell_abi: number;
+  readonly desktop_carrier: Record<string, unknown>;
+  readonly opl_base: {
+    readonly version: string;
+    readonly commit?: string;
+    readonly archive_path?: string;
+    readonly sha256?: string;
+    readonly min_shell_abi?: number;
+  };
+  readonly dsh_plugins: {
+    readonly composition_id: string;
+    readonly manifest_path?: string;
+    readonly reload_mode?: string;
+  };
+  readonly runtime_engines: Record<string, unknown>;
+  readonly catalog_snapshot: Record<string, unknown>;
+}
+
+/** Return ordered [mirror?, githubRaw] candidate URLs for a channel manifest. */
+export function resolveOplChannelManifestUrls(
+  channel: OplUpdateChannel,
+  options: {
+    readonly mirrorOrigin?: string | null;
+    readonly env?: NodeJS.ProcessEnv;
+    readonly hasCustomFetch?: boolean;
+  } = {},
+): string[] {
+  if (channel !== 'stable' && channel !== 'canary') {
+    throw new Error(`Unsupported OPL update channel: ${String(channel)}`);
+  }
+  const mirror = effectiveMirrorOrigin({
+    mirrorOrigin: options.mirrorOrigin,
+    env: options.env,
+    hasCustomFetch: Boolean(options.hasCustomFetch),
+  });
+  const githubUrl = `${DEFAULT_OPL_CHANNELS_GITHUB_BASE}/${channel}/manifest.json`;
+  return mirror ? [`${mirror}/channels/${channel}/manifest.json`, githubUrl] : [githubUrl];
+}
+
+function isValidChannelManifest(raw: unknown, expectedChannel: OplUpdateChannel): raw is OplChannelManifest {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const doc = raw as Record<string, unknown>;
+  if (doc.schema !== 'opl_channel_manifest.v1' || doc.channel !== expectedChannel) return false;
+  if (typeof doc.snapshot_id !== 'string' || doc.snapshot_id.length < 3) return false;
+  if (typeof doc.min_shell_abi !== 'number' || !Number.isInteger(doc.min_shell_abi) || doc.min_shell_abi < 0) return false;
+  const base = doc.opl_base as Record<string, unknown> | undefined;
+  const plugins = doc.dsh_plugins as Record<string, unknown> | undefined;
+  if (!base || typeof base.version !== 'string') return false;
+  if (!plugins || typeof plugins.composition_id !== 'string') return false;
+  return true;
+}
+
+/** Read and validate an OPL channel manifest with edge-mirror Fail-Open to GitHub raw. */
+export async function readOplChannelManifest(
+  channel: OplUpdateChannel = 'stable',
+  options: {
+    readonly mirrorOrigin?: string | null;
+    readonly env?: NodeJS.ProcessEnv;
+    readonly fetchImpl?: typeof fetch;
+    readonly timeoutMs?: number;
+  } = {},
+): Promise<OplChannelManifest> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 8_000;
+  const urls = resolveOplChannelManifestUrls(channel, {
+    mirrorOrigin: options.mirrorOrigin,
+    env: options.env,
+    hasCustomFetch: fetchImpl !== fetch,
+  });
+  let lastError: unknown;
+  for (const url of urls) {
+    try {
+      const response = await fetchImpl(url, {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!response.ok) {
+        lastError = new Error(`Channel manifest HTTP ${response.status} from ${url}`);
+        continue;
+      }
+      const candidate: unknown = await response.json();
+      if (!isValidChannelManifest(candidate, channel)) {
+        lastError = new Error(`Channel manifest validation failed for ${url}`);
+        continue;
+      }
+      return candidate;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(`Failed to resolve OPL ${channel} channel manifest`);
+}
