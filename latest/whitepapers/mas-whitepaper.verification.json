@@ -1,7 +1,7 @@
 {
   "schema_version": "opl_whitepaper_artifact_verification.v2",
   "status": "whitepaper_artifact_verified",
-  "generated_at": "2026-12-03T07:18:29.054Z",
+  "generated_at": "2026-12-06T15:56:47.435Z",
   "publication_date": "2026-07-13",
   "claim_boundary": {
     "artifact_render_verified": true,
@@ -11,7 +11,7 @@
     "domain_ready": false
   },
   "source_git": {
-    "commit": "9a477c0f2d6b25d6b113bd9cbc7c9389a5c8b405",
+    "commit": "113d2fd734325a4a590b466c6a13bc9df7547a48",
     "branch": "main",
     "tracked_dirty": false
   },
@@ -25,59 +25,59 @@
   "generated_markdown_sha256": "661f68ef27f6075b23a0a00ed862f4d968830965fb51ed6e125bcb5d7294fe98",
   "generated_markdown_size": 20242,
   "generated_html": "docs/site/latest/whitepapers/mas-whitepaper.html",
-  "generated_html_sha256": "149ba28c97d3d95d0ae45a7240f5d3befa44f615ec5ca5d4978405d0c2b38974",
-  "generated_html_size": 2761079,
+  "generated_html_sha256": "9e71e52a22d040fa9d9ebc2f5309b08d7bcadfbc719ebb5ed1b91af1507dae9a",
+  "generated_html_size": 2760946,
   "generated_pdf": "docs/site/latest/whitepapers/mas-whitepaper.pdf",
-  "generated_pdf_sha256": "19ffa7c446593a02080bb828c82b72ee2ef8c5674fffe0ff49e539ea54a5e59c",
-  "generated_pdf_size": 2030378,
+  "generated_pdf_sha256": "c0b3f6bb09b544aa07ffdd871632c4b5daa10339e771d1085f4f7ef96fdca2bb",
+  "generated_pdf_size": 2029796,
   "temp_markdown": "tmp/pdfs/mas-whitepaper/mas-whitepaper.pandoc.md",
   "rendered_dir": "tmp/pdfs/mas-whitepaper/rendered",
   "rendered_pages": 9,
   "rendered_page_hashes": [
     {
       "page": "page-1.png",
-      "sha256": "9389f566e6a54108f319aac5b01869edd07e9538afd47d44e1f5c47a164ae813",
-      "size": 63526
+      "sha256": "0d46665df5f3c9bfc6148ff83edd5353620b16748f4d94377ae030b9b36772b1",
+      "size": 63406
     },
     {
       "page": "page-2.png",
-      "sha256": "ea98fc0c6751809e6e0340b605e055a3803390939788a580b592822eaf83821b",
-      "size": 103682
+      "sha256": "198e7fb52e24019348ae08b142553efa39162b39a94bd0f04e07e30c5e56f327",
+      "size": 103569
     },
     {
       "page": "page-3.png",
-      "sha256": "ae0b48a948783d8e81eb1df8376655bcb86ef28b3b7deb9b7a971c32a2f013d0",
-      "size": 428948
+      "sha256": "0db94e461d886166be3aa6545bf869b1cfb4b716a1bc842bbbb715240bc0336f",
+      "size": 423833
     },
     {
       "page": "page-4.png",
-      "sha256": "30ee04c3fe84c433ff8734a58e56f18809a8d0726c9b0cb89194d4102e3f608b",
-      "size": 639118
+      "sha256": "fe2f3cd396f13618758cd9c3c5b2b262b97e7f157eb5e2751f877b0e12c04dbb",
+      "size": 637596
     },
     {
       "page": "page-5.png",
-      "sha256": "3688d32cb90fa1798d6d0059ffae89c8a4e40a3882f3a07d1eb1279c6a08e235",
-      "size": 379927
+      "sha256": "d348949c6713b2c6be17627ceacff2006f57aeb569fac0d38a46d452c9ba845f",
+      "size": 377344
     },
     {
       "page": "page-6.png",
-      "sha256": "113a994ec2e525f7c4c4d4055c6ee07573deb1e9650ece8aafe51c8a0c42d526",
-      "size": 373255
+      "sha256": "1d94cd576e0ebdf0ff6a7965c1930a927579c770b0d50ecf4725cb7213ac671a",
+      "size": 369586
     },
     {
       "page": "page-7.png",
-      "sha256": "a8776a8ae79d439efebdcc2393127d17162aacf3289f7a5939d9db838683b9d8",
-      "size": 492509
+      "sha256": "0e9a5d0199a2404f0aeacdc7e3466888f7b3a42556a99b98cdd60f27eeee6511",
+      "size": 486667
     },
     {
       "page": "page-8.png",
-      "sha256": "4c057266e5b545489ac886b721fd441d93985543f36930665c16b1cc2b37b637",
-      "size": 448092
+      "sha256": "41091de9ac80c0fec1914b74a211938f45d0a479c0ff64d6bd55ff0d7dfeecc6",
+      "size": 443153
     },
     {
       "page": "page-9.png",
-      "sha256": "bf8918fa261487bc50bf15cd962a08f23883b2f0bc2aa15eeadc9de09eaf0960",
-      "size": 109893
+      "sha256": "5f676b60242a8fd3f885c4aa6734b1695e469bb6192d6af61a1b523c4907249e",
+      "size": 108989
     }
   ],
   "pdf_pages": 9,
@@ -91,11 +91,11 @@
   },
   "style_profile": "opl-whitepaper-pandoc-xelatex-v2",
   "renderer": {
-    "repo_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
+    "repo_commit": "f74e6d654240e313afb9a6925250686acfe344e7",
     "builder": {
       "path": "scripts/opl-whitepaper-builder.ts",
-      "sha256": "1b9f93e4678d9f74a370d7ca6baf29dbca0636382c6fa443f60f0e6589b514aa",
-      "size": 17276
+      "sha256": "74ffb246051b9c19ebf5d449103f3ebb94880eb573af3594d0668f6bea09ed1f",
+      "size": 19060
     },
     "style": {
       "path": "scripts/whitepaper-style.css",
@@ -110,24 +110,28 @@
   "additional_public_artifacts": [],
   "tools": {
     "pandoc": {
-      "path": "/usr/bin/pandoc",
-      "version": "pandoc 3.7.0.2"
+      "path": "/opt/homebrew/bin/pandoc",
+      "version": "pandoc 3.13"
     },
     "xelatex": {
-      "path": "/usr/bin/xelatex",
-      "version": "XeTeX 3.141592653-2.6-0.999997 (TeX Live 2025/Debian)"
+      "path": "/Users/gaofeng/Library/TinyTeX/bin/universal-darwin/xelatex",
+      "version": "XeTeX 3.141592653-2.6-0.999998 (TeX Live 2026)"
+    },
+    "typst": {
+      "path": "/opt/homebrew/bin/typst",
+      "version": "typst 0.15.1 (unknown commit)"
     },
     "pdfinfo": {
-      "path": "/usr/bin/pdfinfo",
-      "version": "pdfinfo version 26.01.0"
+      "path": "/opt/homebrew/bin/pdfinfo",
+      "version": "pdfinfo version 26.11.0"
     },
     "pdftoppm": {
-      "path": "/usr/bin/pdftoppm",
-      "version": "pdftoppm version 26.01.0"
+      "path": "/opt/homebrew/bin/pdftoppm",
+      "version": "pdftoppm version 26.11.0"
     },
     "pdftotext": {
-      "path": "/usr/bin/pdftotext",
-      "version": "pdftotext version 26.01.0"
+      "path": "/opt/homebrew/bin/pdftotext",
+      "version": "pdftotext version 26.11.0"
     }
   },
   "references": [

@@ -1,7 +1,7 @@
 {
   "schema_version": "opl_whitepaper_artifact_verification.v2",
   "status": "whitepaper_artifact_verified",
-  "generated_at": "2026-12-03T07:17:41.942Z",
+  "generated_at": "2026-12-06T15:55:34.190Z",
   "publication_date": "2026-11-09",
   "claim_boundary": {
     "artifact_render_verified": true,
@@ -11,7 +11,7 @@
     "domain_ready": false
   },
   "source_git": {
-    "commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
+    "commit": "f74e6d654240e313afb9a6925250686acfe344e7",
     "branch": "main",
     "tracked_dirty": false
   },
@@ -25,44 +25,44 @@
   "generated_markdown_sha256": "491027a8a779c07d37e3fc5ba32b371b79eb5232e8c0997660a4643d0d5f2499",
   "generated_markdown_size": 19944,
   "generated_html": "docs/site/latest/whitepapers/opl-miniapp-whitepaper.html",
-  "generated_html_sha256": "55ff2bb640c66180d5813e100af0ee8ec18a996241e438201b09adbb148ff1d2",
-  "generated_html_size": 24067,
+  "generated_html_sha256": "4831e87d65dd6a65bf653871fd12d8a8939cb6cf0c0614b46190e92fa722239d",
+  "generated_html_size": 24027,
   "generated_pdf": "docs/site/latest/whitepapers/opl-miniapp-whitepaper.pdf",
-  "generated_pdf_sha256": "9da664370d93ab8142d1601692e7f3cbd1cac112901dde911c48c95596f0e539",
-  "generated_pdf_size": 169805,
+  "generated_pdf_sha256": "65be3f51b30a44289bb15f3d40aec22cab5c0cdfc771a904af3a76b156ce4349",
+  "generated_pdf_size": 169158,
   "temp_markdown": "tmp/pdfs/opl-miniapp-whitepaper/opl-miniapp-whitepaper.pandoc.md",
   "rendered_dir": "tmp/pdfs/opl-miniapp-whitepaper/rendered",
   "rendered_pages": 6,
   "rendered_page_hashes": [
     {
       "page": "page-1.png",
-      "sha256": "7d61da151d7216d95a653ac12f457a617e5ff4079a6c706f904bf1163f35e99e",
-      "size": 70983
+      "sha256": "a7d772fc24d7a8260cdf7801fcc9ce5b771db16fbb2abf8f622d42788d044f5b",
+      "size": 70479
     },
     {
       "page": "page-2.png",
-      "sha256": "57b44ab4bbae63ff1bcdc7a3ceb083b6686affbe1baf8377339f8ade289ca113",
-      "size": 61739
+      "sha256": "20936b81857e6a027b3ab7abb5dfd403a8a992de5684f40fecf65fedf6c8f671",
+      "size": 61552
     },
     {
       "page": "page-3.png",
-      "sha256": "904e5df23cc49d3ba703be4a98d0fa725c0e8319de9c40832a2d59802c492814",
-      "size": 478811
+      "sha256": "f47b476d7f681b95d6ad4cb88397b9262792037790dca3c4995bfcf819c1ab7f",
+      "size": 475048
     },
     {
       "page": "page-4.png",
-      "sha256": "296dd18d98a5f37cf2e36bfc21a33f2bc5ff215a1211a49fcf23691c0e660455",
-      "size": 646860
+      "sha256": "95dc79f912ff7b27983d9dd6def14fbfc258e71ce892fc011147f5bebe698b74",
+      "size": 641724
     },
     {
       "page": "page-5.png",
-      "sha256": "c58b396f9369cec48b38f472920e45c1a65855d25e5a77ea638479ad2c9bd475",
-      "size": 523951
+      "sha256": "df06dc6ad71436b86ed5468c82ba2c308accce0b5fca674ee73cb122b36727c4",
+      "size": 519949
     },
     {
       "page": "page-6.png",
-      "sha256": "1ad335c13729f53b62ceafaf28e49534f767b5183f8995bd6969ff2e7296494e",
-      "size": 432317
+      "sha256": "2ab8d913091816c1dfc13b0cc975a4aa91756eaf7f37493227d925e134f3c4c2",
+      "size": 429049
     }
   ],
   "pdf_pages": 6,
@@ -76,11 +76,11 @@
   },
   "style_profile": "opl-whitepaper-pandoc-xelatex-v2",
   "renderer": {
-    "repo_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
+    "repo_commit": "f74e6d654240e313afb9a6925250686acfe344e7",
     "builder": {
       "path": "scripts/opl-whitepaper-builder.ts",
-      "sha256": "1b9f93e4678d9f74a370d7ca6baf29dbca0636382c6fa443f60f0e6589b514aa",
-      "size": 17276
+      "sha256": "74ffb246051b9c19ebf5d449103f3ebb94880eb573af3594d0668f6bea09ed1f",
+      "size": 19060
     },
     "style": {
       "path": "scripts/whitepaper-style.css",
@@ -96,31 +96,35 @@
     {
       "kind": "html",
       "path": "docs/site/latest/whitepapers/index.html",
-      "sha256": "08d3c42fe077b484823999240aaa54963feed7657c5de502dd6c3809c76cac30",
-      "size": 7998,
+      "sha256": "40ec9d8997ad19c48aba70b393bca24b5d8480ae69ffc0547d6c23882d1b7e80",
+      "size": 7958,
       "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/"
     }
   ],
   "tools": {
     "pandoc": {
-      "path": "/usr/bin/pandoc",
-      "version": "pandoc 3.7.0.2"
+      "path": "/opt/homebrew/bin/pandoc",
+      "version": "pandoc 3.13"
     },
     "xelatex": {
-      "path": "/usr/bin/xelatex",
-      "version": "XeTeX 3.141592653-2.6-0.999997 (TeX Live 2025/Debian)"
+      "path": "/Users/gaofeng/Library/TinyTeX/bin/universal-darwin/xelatex",
+      "version": "XeTeX 3.141592653-2.6-0.999998 (TeX Live 2026)"
+    },
+    "typst": {
+      "path": "/opt/homebrew/bin/typst",
+      "version": "typst 0.15.1 (unknown commit)"
     },
     "pdfinfo": {
-      "path": "/usr/bin/pdfinfo",
-      "version": "pdfinfo version 26.01.0"
+      "path": "/opt/homebrew/bin/pdfinfo",
+      "version": "pdfinfo version 26.11.0"
     },
     "pdftoppm": {
-      "path": "/usr/bin/pdftoppm",
-      "version": "pdftoppm version 26.01.0"
+      "path": "/opt/homebrew/bin/pdftoppm",
+      "version": "pdftoppm version 26.11.0"
     },
     "pdftotext": {
-      "path": "/usr/bin/pdftotext",
-      "version": "pdftotext version 26.01.0"
+      "path": "/opt/homebrew/bin/pdftotext",
+      "version": "pdftotext version 26.11.0"
     }
   },
   "references": [

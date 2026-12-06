@@ -1,7 +1,7 @@
 {
   "schema_version": "opl_whitepaper_artifact_verification.v2",
   "status": "whitepaper_artifact_verified",
-  "generated_at": "2026-12-03T07:18:04.606Z",
+  "generated_at": "2026-12-06T15:56:08.461Z",
   "publication_date": "2026-07-15",
   "claim_boundary": {
     "artifact_render_verified": true,
@@ -11,73 +11,73 @@
     "domain_ready": false
   },
   "source_git": {
-    "commit": "1b4a94ac270bfefd112b79c2822163a0adae2916",
+    "commit": "d87c27555b23bf287de0a2ba49ea66c9e127a40f",
     "branch": "main",
-    "tracked_dirty": false
+    "tracked_dirty": true
   },
   "source_profile": "contracts/whitepaper_profile.json",
   "source_profile_sha256": "af5210c008db3c70190c84cbe033ffe5b953c009f81d0eefb3a85ae14ae80213",
   "source_profile_size": 622,
   "source_markdown": "docs/whitepapers/opl-cloud-whitepaper.md",
-  "source_markdown_sha256": "ff476689b50f7a6a5b772eafad3252704772529b00be4f72350d422f82f181f1",
-  "source_markdown_size": 21652,
+  "source_markdown_sha256": "c525aaa432515a2e35218ac29baa687d4951baa65a5efb8c001ae1bf5b0d713b",
+  "source_markdown_size": 22256,
   "generated_markdown": "docs/site/latest/whitepapers/opl-cloud-whitepaper.md",
-  "generated_markdown_sha256": "ff476689b50f7a6a5b772eafad3252704772529b00be4f72350d422f82f181f1",
-  "generated_markdown_size": 21652,
+  "generated_markdown_sha256": "c525aaa432515a2e35218ac29baa687d4951baa65a5efb8c001ae1bf5b0d713b",
+  "generated_markdown_size": 22256,
   "generated_html": "docs/site/latest/whitepapers/opl-cloud-whitepaper.html",
-  "generated_html_sha256": "cd9f725cc0e337ae56b9eb710910e7bceee0b653e0ef2e6f73fb16fafd7ce485",
-  "generated_html_size": 2406399,
+  "generated_html_sha256": "3cc744c1bff73b100000d57c8038c461ca01703fd7496bbbceac9fdfaef4b803",
+  "generated_html_size": 2406851,
   "generated_pdf": "docs/site/latest/whitepapers/opl-cloud-whitepaper.pdf",
-  "generated_pdf_sha256": "1ac96a1c66ebb77c23c9c855c7c1861269903f8bc7c059457bcc62f3a847ed3d",
-  "generated_pdf_size": 1676184,
+  "generated_pdf_sha256": "de77188f5d87f05c5b4561e95b9c454ce027451e6e4bd1a1bbaf457c07af1769",
+  "generated_pdf_size": 1678236,
   "temp_markdown": "tmp/pdfs/opl-cloud-whitepaper/opl-cloud-whitepaper.pandoc.md",
   "rendered_dir": "tmp/pdfs/opl-cloud-whitepaper/rendered",
   "rendered_pages": 9,
   "rendered_page_hashes": [
     {
       "page": "page-1.png",
-      "sha256": "e84b2f5f6144796a15aac960fa916ff35af622e615291da5398a9dc328e08704",
-      "size": 106175
+      "sha256": "82df84042cfc7575908f9cce63243012e7cb3e8bf30de6603e03e1ee8315c323",
+      "size": 106089
     },
     {
       "page": "page-2.png",
-      "sha256": "1dfa920fd7d16e50a22281afb97180a735e3c8efdb7cbec8d5eb2d8eb46c0498",
-      "size": 160488
+      "sha256": "18fc471dcfd8444aa1066aaf63e06e0f363204d49870518d0f22c0cbfa5c6cf8",
+      "size": 159634
     },
     {
       "page": "page-3.png",
-      "sha256": "c12ef4149979a5f1f2d99495f58fa56ae762085ef36376b538634b03f117e631",
-      "size": 456656
+      "sha256": "47f44f9bdde3fea54105eeb0704fc33601a3f5ce9931fe232befe6c2ab2852df",
+      "size": 453347
     },
     {
       "page": "page-4.png",
-      "sha256": "e83a9452f491922e7ec0cfc3f441533dd94f89ddb09d56bd324d67b7b3b5be2f",
-      "size": 535130
+      "sha256": "99635a26297a1f91bad78dbfc49227ed9a8c193f65d2c89da13f497dcd74299b",
+      "size": 534017
     },
     {
       "page": "page-5.png",
-      "sha256": "b438643696af5c95d63c930f719467a5b525dc7ffa1e9d047a1dc62bd6223b7e",
-      "size": 455987
+      "sha256": "5e25d5f3acacad7feb2d08e27ebbf5f8217ccf3f851fa7d99912fb3c891fbe97",
+      "size": 451111
     },
     {
       "page": "page-6.png",
-      "sha256": "c4497d336433da70b3bde8ff94e35f3c85304c3978a6a419a8ac6d5e78c429ab",
-      "size": 436518
+      "sha256": "92fc52746e044a3f14cb3b99854cd347fc5981c450f02a660700c17b2cc92e9b",
+      "size": 463209
     },
     {
       "page": "page-7.png",
-      "sha256": "5220ce83c9fef586bc46b8e979ba605f299921b1c7991794223c618f3092e695",
-      "size": 358724
+      "sha256": "365e150344421560dfe9b94837cd0b3cbeaada872aa6e1adc2987b6a0a373cb2",
+      "size": 374814
     },
     {
       "page": "page-8.png",
-      "sha256": "27001ab5c329633fbc506eb45a09472cbc4cb4fcfc7f6fa64c5fe9ceb6f66924",
-      "size": 318437
+      "sha256": "91afba2474fca1e5c430838d1da2060c28b2519123a3aed6362417e8852b1ce6",
+      "size": 315977
     },
     {
       "page": "page-9.png",
-      "sha256": "8c9f900ac7c5df138ac0f28eacb489147e4c149df199055917c20b309171146c",
-      "size": 402778
+      "sha256": "1ec2fab9450db0d021ee35da5507a1e1702df3d4f5ccdac5ea5bfdc7cd4004e4",
+      "size": 416263
     }
   ],
   "pdf_pages": 9,
@@ -91,11 +91,11 @@
   },
   "style_profile": "opl-whitepaper-pandoc-xelatex-v2",
   "renderer": {
-    "repo_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
+    "repo_commit": "f74e6d654240e313afb9a6925250686acfe344e7",
     "builder": {
       "path": "scripts/opl-whitepaper-builder.ts",
-      "sha256": "1b9f93e4678d9f74a370d7ca6baf29dbca0636382c6fa443f60f0e6589b514aa",
-      "size": 17276
+      "sha256": "74ffb246051b9c19ebf5d449103f3ebb94880eb573af3594d0668f6bea09ed1f",
+      "size": 19060
     },
     "style": {
       "path": "scripts/whitepaper-style.css",
@@ -110,24 +110,28 @@
   "additional_public_artifacts": [],
   "tools": {
     "pandoc": {
-      "path": "/usr/bin/pandoc",
-      "version": "pandoc 3.7.0.2"
+      "path": "/opt/homebrew/bin/pandoc",
+      "version": "pandoc 3.13"
     },
     "xelatex": {
-      "path": "/usr/bin/xelatex",
-      "version": "XeTeX 3.141592653-2.6-0.999997 (TeX Live 2025/Debian)"
+      "path": "/Users/gaofeng/Library/TinyTeX/bin/universal-darwin/xelatex",
+      "version": "XeTeX 3.141592653-2.6-0.999998 (TeX Live 2026)"
+    },
+    "typst": {
+      "path": "/opt/homebrew/bin/typst",
+      "version": "typst 0.15.1 (unknown commit)"
     },
     "pdfinfo": {
-      "path": "/usr/bin/pdfinfo",
-      "version": "pdfinfo version 26.01.0"
+      "path": "/opt/homebrew/bin/pdfinfo",
+      "version": "pdfinfo version 26.11.0"
     },
     "pdftoppm": {
-      "path": "/usr/bin/pdftoppm",
-      "version": "pdftoppm version 26.01.0"
+      "path": "/opt/homebrew/bin/pdftoppm",
+      "version": "pdftoppm version 26.11.0"
     },
     "pdftotext": {
-      "path": "/usr/bin/pdftotext",
-      "version": "pdftotext version 26.01.0"
+      "path": "/opt/homebrew/bin/pdftotext",
+      "version": "pdftotext version 26.11.0"
     }
   },
   "references": [

@@ -1,7 +1,7 @@
 {
   "schema_version": "opl_whitepaper_artifact_verification.v2",
   "status": "whitepaper_artifact_verified",
-  "generated_at": "2026-12-03T07:18:10.329Z",
+  "generated_at": "2026-12-06T15:56:17.890Z",
   "publication_date": "2026-11-02",
   "claim_boundary": {
     "artifact_render_verified": true,
@@ -11,7 +11,7 @@
     "domain_ready": false
   },
   "source_git": {
-    "commit": "949594258fd0481d929700dc6bd7391d85b1bd58",
+    "commit": "7b1b56821df83acb0648467be595e9fcede9fdd9",
     "branch": "main",
     "tracked_dirty": false
   },
@@ -25,49 +25,49 @@
   "generated_markdown_sha256": "75811de683c6f09856941decb79da57ec1adc21e48e88e21044330a969f646e9",
   "generated_markdown_size": 20543,
   "generated_html": "docs/site/latest/whitepapers/opl-flow-whitepaper.html",
-  "generated_html_sha256": "4b47efcff2102cf72692a33179442ed13f10d15f873b8df2c373e738e245759e",
-  "generated_html_size": 25117,
+  "generated_html_sha256": "addcc202324aba29233b7212eb2b194f24743eaff18c5b5d486975e3db1a120d",
+  "generated_html_size": 25077,
   "generated_pdf": "docs/site/latest/whitepapers/opl-flow-whitepaper.pdf",
-  "generated_pdf_sha256": "f4b03c23b5d56dd36225939d148f11c18ca020dd94e2dada03aeba97e5f2faa1",
-  "generated_pdf_size": 176681,
+  "generated_pdf_sha256": "476e85376e0a1931d100e10862f9921caa2d37ebceb5f9dbec1ef6d14a29b5a0",
+  "generated_pdf_size": 175906,
   "temp_markdown": "tmp/pdfs/opl-flow-whitepaper/opl-flow-whitepaper.pandoc.md",
   "rendered_dir": "tmp/pdfs/opl-flow-whitepaper/rendered",
   "rendered_pages": 7,
   "rendered_page_hashes": [
     {
       "page": "page-1.png",
-      "sha256": "9562b4e81974a512b49343c459a611e1418f7195741bc62e922261d7042869a0",
-      "size": 63501
+      "sha256": "4f27f20b9048bb39e9e8b0ccf5efde829397490400bbdb729f65726c70efd6c9",
+      "size": 63408
     },
     {
       "page": "page-2.png",
-      "sha256": "c89932167e21337c6fdbb5207afa28a0f2da4e62f9c1bb452b23ae556253c92d",
-      "size": 96203
+      "sha256": "f1d4e0d87c7768fa59953928832cf01c76abdccb860331e3eb603c53818ee873",
+      "size": 96290
     },
     {
       "page": "page-3.png",
-      "sha256": "63e7f0c55a26faaf58937b722b4a13a3d3639cfab8b57647a979b24e8482e3b8",
-      "size": 503380
+      "sha256": "44f8ccdffcc1b7ffb010f47100c59c0cc90b56052dfc98b1c56e837f8a542fa1",
+      "size": 498045
     },
     {
       "page": "page-4.png",
-      "sha256": "1196f3be784cb4faadfdde778b2b0e62acf9178771409651a431745f257f67dd",
-      "size": 398997
+      "sha256": "bf7b2737abf82b7d01aec85b239e2997b6e26aa537bacf70e35c408d36e1a682",
+      "size": 395059
     },
     {
       "page": "page-5.png",
-      "sha256": "f7e9a1d289bbc16bf815aa703fb6cdd9e6fa485d6a51e01d6178de688dd4ccf2",
-      "size": 572382
+      "sha256": "90d4e57685c90a31c6c014c450aea20227468adbef22ab9af72bb68bfd6657cc",
+      "size": 567429
     },
     {
       "page": "page-6.png",
-      "sha256": "2b8fea7bb8074ccc4cd0fba4965da7d776ab5aacc0aec1f633ca30ac9dcc96a9",
-      "size": 500679
+      "sha256": "0555b6823ba76b74b5563492224e8f2f10f485a69cfa553af841c8c645218595",
+      "size": 495879
     },
     {
       "page": "page-7.png",
-      "sha256": "4fb3c4a0e2f6ee781915d37cae314a319e01ac523956d06a48b5b078d674aa14",
-      "size": 263674
+      "sha256": "9420bf2d9251a6dee65363dce12972d8ac222e1a5a7bbf20d8afa4a35cedc0b2",
+      "size": 261424
     }
   ],
   "pdf_pages": 7,
@@ -81,11 +81,11 @@
   },
   "style_profile": "opl-whitepaper-pandoc-xelatex-v2",
   "renderer": {
-    "repo_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
+    "repo_commit": "f74e6d654240e313afb9a6925250686acfe344e7",
     "builder": {
       "path": "scripts/opl-whitepaper-builder.ts",
-      "sha256": "1b9f93e4678d9f74a370d7ca6baf29dbca0636382c6fa443f60f0e6589b514aa",
-      "size": 17276
+      "sha256": "74ffb246051b9c19ebf5d449103f3ebb94880eb573af3594d0668f6bea09ed1f",
+      "size": 19060
     },
     "style": {
       "path": "scripts/whitepaper-style.css",
@@ -100,24 +100,28 @@
   "additional_public_artifacts": [],
   "tools": {
     "pandoc": {
-      "path": "/usr/bin/pandoc",
-      "version": "pandoc 3.7.0.2"
+      "path": "/opt/homebrew/bin/pandoc",
+      "version": "pandoc 3.13"
     },
     "xelatex": {
-      "path": "/usr/bin/xelatex",
-      "version": "XeTeX 3.141592653-2.6-0.999997 (TeX Live 2025/Debian)"
+      "path": "/Users/gaofeng/Library/TinyTeX/bin/universal-darwin/xelatex",
+      "version": "XeTeX 3.141592653-2.6-0.999998 (TeX Live 2026)"
+    },
+    "typst": {
+      "path": "/opt/homebrew/bin/typst",
+      "version": "typst 0.15.1 (unknown commit)"
     },
     "pdfinfo": {
-      "path": "/usr/bin/pdfinfo",
-      "version": "pdfinfo version 26.01.0"
+      "path": "/opt/homebrew/bin/pdfinfo",
+      "version": "pdfinfo version 26.11.0"
     },
     "pdftoppm": {
-      "path": "/usr/bin/pdftoppm",
-      "version": "pdftoppm version 26.01.0"
+      "path": "/opt/homebrew/bin/pdftoppm",
+      "version": "pdftoppm version 26.11.0"
     },
     "pdftotext": {
-      "path": "/usr/bin/pdftotext",
-      "version": "pdftotext version 26.01.0"
+      "path": "/opt/homebrew/bin/pdftotext",
+      "version": "pdftotext version 26.11.0"
     }
   },
   "references": [

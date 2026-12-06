@@ -1,7 +1,7 @@
 {
   "schema_version": "opl_whitepaper_artifact_verification.v2",
   "status": "whitepaper_artifact_verified",
-  "generated_at": "2026-12-03T07:18:36.739Z",
+  "generated_at": "2026-12-06T15:56:58.414Z",
   "publication_date": "2026-11-05",
   "claim_boundary": {
     "artifact_render_verified": true,
@@ -11,7 +11,7 @@
     "domain_ready": false
   },
   "source_git": {
-    "commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
+    "commit": "f74e6d654240e313afb9a6925250686acfe344e7",
     "branch": "main",
     "tracked_dirty": false
   },
@@ -19,65 +19,65 @@
   "source_profile_sha256": "b344018d91f53fce02cacb842b726598cd6b728506bbc33814a8d72ff1bc6cef",
   "source_profile_size": 615,
   "source_markdown": "docs/whitepapers/opl-capital-compass-whitepaper.md",
-  "source_markdown_sha256": "55b4fc2258e2c3eee1f81308455f5da830fa0dfbc5ecd2042af4fbd5089ca2ed",
-  "source_markdown_size": 24298,
+  "source_markdown_sha256": "9a0a6bc0978d1d2d96c4649f84ecbfaeed6504ae109b0ad206b9c19d829c18d3",
+  "source_markdown_size": 24628,
   "generated_markdown": "docs/site/latest/whitepapers/opl-capital-compass-whitepaper.md",
-  "generated_markdown_sha256": "55b4fc2258e2c3eee1f81308455f5da830fa0dfbc5ecd2042af4fbd5089ca2ed",
-  "generated_markdown_size": 24298,
+  "generated_markdown_sha256": "9a0a6bc0978d1d2d96c4649f84ecbfaeed6504ae109b0ad206b9c19d829c18d3",
+  "generated_markdown_size": 24628,
   "generated_html": "docs/site/latest/whitepapers/opl-capital-compass-whitepaper.html",
-  "generated_html_sha256": "bda4d6ccca39a366749174d3c4c1a150841b6ca38b3f2b896efbe0fd40397b95",
-  "generated_html_size": 502108,
+  "generated_html_sha256": "f583713b869ed2d18d2e260a34bd1fbbe341e69987bed2a548c2fd0408cb5c65",
+  "generated_html_size": 502324,
   "generated_pdf": "docs/site/latest/whitepapers/opl-capital-compass-whitepaper.pdf",
-  "generated_pdf_sha256": "73af670facac0868dc090ca237dff7794d37b83f158b9a8f1a900ceaed6f301b",
-  "generated_pdf_size": 562908,
+  "generated_pdf_sha256": "a232b8cc191cc1fe83cc2f25512db1c8f9cafa59968087dd6da89996a0cd9a68",
+  "generated_pdf_size": 562919,
   "temp_markdown": "tmp/pdfs/opl-capital-compass-whitepaper/opl-capital-compass-whitepaper.pandoc.md",
   "rendered_dir": "tmp/pdfs/opl-capital-compass-whitepaper/rendered",
   "rendered_pages": 9,
   "rendered_page_hashes": [
     {
       "page": "page-1.png",
-      "sha256": "501fb930384c1ce71482c4f15595e1609dbf284a54b389852c486006d16e4e92",
-      "size": 76433
+      "sha256": "3c7abb84544babfa1051cbf8a8218cf8751d664216d3dc502fbb94ec454a1c5b",
+      "size": 76097
     },
     {
       "page": "page-2.png",
-      "sha256": "4acb2f20daa075956e572ecad5d691ba0ebf594ad38a056cd4d4864d9c3791b7",
-      "size": 112513
+      "sha256": "926e31a5c2c328e3edee0c9c0c5e7ee89f4014cd14f0334089d15e56c9bfa20a",
+      "size": 112432
     },
     {
       "page": "page-3.png",
-      "sha256": "4ec8483eecf71c3f8e59f3a44b85b67703e42e56e5ec386a049036dfdfcb3cad",
-      "size": 469074
+      "sha256": "00b011928c09df9f534cf0d8023449919ee407084b8b58715260c67e4c0920f0",
+      "size": 464447
     },
     {
       "page": "page-4.png",
-      "sha256": "9b111a86d1f2a7227e1e921f92580a493da16413ce266445199cf24c6e48ab8e",
-      "size": 652032
+      "sha256": "1cd0ce1ff46a8edb283c3325eac2001382d38b056660a9ec6abfe4a20531eb47",
+      "size": 650475
     },
     {
       "page": "page-5.png",
-      "sha256": "66e027b5d1dbd1a6c05ab388cc57a5e3d2973d45906751b54b0247c687ade1c3",
-      "size": 474559
+      "sha256": "17b652ac60d70eed844ee3e9f47356837970aea896dfe72a5329ea3b6d02c053",
+      "size": 471076
     },
     {
       "page": "page-6.png",
-      "sha256": "0769b267c21aa53cfd178f4e01fdc34164b2d0620ebe4a39104fcb7cf440bf30",
-      "size": 419522
+      "sha256": "d7f40dce4cebd211d73d927cccd80ee0a3d2824fb50cd12cf56a98cac1b7e488",
+      "size": 414637
     },
     {
       "page": "page-7.png",
-      "sha256": "7e1b38bacf4c723a9de8da098dd42f227c82694643692843b810c9a1e422edf0",
-      "size": 465951
+      "sha256": "765951df4690211f69fe03e53ad09f78e0a0cb45206681cf9f735e82cf8c7910",
+      "size": 463042
     },
     {
       "page": "page-8.png",
-      "sha256": "2965d6da0180abe767cdb62b0bc8f3fc0f1a1e4237b699ed75b1bccc402daa4d",
-      "size": 525758
+      "sha256": "6b35ee16b9b0eb7627f4279ebd260ab678ed4665cce026d3b17cbf1cb6e6afac",
+      "size": 522623
     },
     {
       "page": "page-9.png",
-      "sha256": "a568995f5aa2996fc44361e6c717ff30c60f2ee5592bcd7298712df93b77e4fc",
-      "size": 141935
+      "sha256": "cd43b826a4197a381536e7f31744cd242aee32bce19480b04aafde46ce519a9c",
+      "size": 158000
     }
   ],
   "pdf_pages": 9,
@@ -91,11 +91,11 @@
   },
   "style_profile": "opl-whitepaper-pandoc-xelatex-v2",
   "renderer": {
-    "repo_commit": "449c79192ad3b2b59cc2fc7657e3c057a002d137",
+    "repo_commit": "f74e6d654240e313afb9a6925250686acfe344e7",
     "builder": {
       "path": "scripts/opl-whitepaper-builder.ts",
-      "sha256": "1b9f93e4678d9f74a370d7ca6baf29dbca0636382c6fa443f60f0e6589b514aa",
-      "size": 17276
+      "sha256": "74ffb246051b9c19ebf5d449103f3ebb94880eb573af3594d0668f6bea09ed1f",
+      "size": 19060
     },
     "style": {
       "path": "scripts/whitepaper-style.css",
@@ -111,37 +111,49 @@
     {
       "kind": "html",
       "path": "docs/site/latest/whitepapers/index.html",
-      "sha256": "08d3c42fe077b484823999240aaa54963feed7657c5de502dd6c3809c76cac30",
-      "size": 7998,
+      "sha256": "40ec9d8997ad19c48aba70b393bca24b5d8480ae69ffc0547d6c23882d1b7e80",
+      "size": 7958,
       "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/"
     }
   ],
   "tools": {
     "pandoc": {
-      "path": "/usr/bin/pandoc",
-      "version": "pandoc 3.7.0.2"
+      "path": "/opt/homebrew/bin/pandoc",
+      "version": "pandoc 3.13"
     },
     "xelatex": {
-      "path": "/usr/bin/xelatex",
-      "version": "XeTeX 3.141592653-2.6-0.999997 (TeX Live 2025/Debian)"
+      "path": "/Users/gaofeng/Library/TinyTeX/bin/universal-darwin/xelatex",
+      "version": "XeTeX 3.141592653-2.6-0.999998 (TeX Live 2026)"
+    },
+    "typst": {
+      "path": "/opt/homebrew/bin/typst",
+      "version": "typst 0.15.1 (unknown commit)"
     },
     "pdfinfo": {
-      "path": "/usr/bin/pdfinfo",
-      "version": "pdfinfo version 26.01.0"
+      "path": "/opt/homebrew/bin/pdfinfo",
+      "version": "pdfinfo version 26.11.0"
     },
     "pdftoppm": {
-      "path": "/usr/bin/pdftoppm",
-      "version": "pdftoppm version 26.01.0"
+      "path": "/opt/homebrew/bin/pdftoppm",
+      "version": "pdftoppm version 26.11.0"
     },
     "pdftotext": {
-      "path": "/usr/bin/pdftotext",
-      "version": "pdftotext version 26.01.0"
+      "path": "/opt/homebrew/bin/pdftotext",
+      "version": "pdftotext version 26.11.0"
     }
   },
   "references": [
     {
       "label": "One Person Lab 白皮书",
       "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-whitepaper.html"
+    },
+    {
+      "label": "OPL Cloud 白皮书",
+      "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-cloud-whitepaper.html"
+    },
+    {
+      "label": "OPL Flow 白皮书",
+      "url": "https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-flow-whitepaper.html"
     },
     {
       "label": "OPL Framework 白皮书",
