@@ -419,3 +419,118 @@ test('restart harvests all recent workspace files in breadth-first order when th
     expected,
   );
 });
+
+test('parallel tasks sharing workspace_root isolate swept artifacts via artifact_domain', async (t) => {
+  const env = createRunwayTestEnv({ attemptArtifactDir: 'attempt-artifacts', maxWorkspaceSnapshotFiles: 10 });
+  t.after(() => env.cleanup());
+
+  for (let i = 0; i < 30; i += 1) {
+    writeArtifact(env.workspaceDir, `unrelated-${i}`, `shared-noise/file-${String(i).padStart(2, '0')}.txt`);
+  }
+  const warnings = t.mock.method(process, 'emitWarning', () => {});
+
+  assert.throws(
+    () => env.store.createTask({
+      title: 'Escaping domain',
+      workspace_id: env.workspaceId,
+      goal_prompt: 'Reject escape',
+      artifact_domain: ['../outside'],
+    }),
+    { code: 'INVALID_INPUT' },
+  );
+
+  const barrier: Array<() => void> = [];
+  let arrived = 0;
+  const taskCount = 5;
+  registerExecutor(env, async ({ workspace_root, task_id }) => {
+    arrived += 1;
+    if (arrived === taskCount) {
+      while (barrier.length > 0) barrier.shift()!();
+    } else {
+      await new Promise<void>((resolve) => barrier.push(resolve));
+    }
+    writeArtifact(workspace_root, `payload-${task_id}`, `runs/${task_id}/output.txt`);
+    return { status: 'succeeded', artifact_refs: [] };
+  });
+
+  const bundles = Array.from({ length: taskCount }, (_, idx) => {
+    const tid = `parallel-task-${idx + 1}`;
+    return env.store.createTask({
+      task_id: tid,
+      title: `Parallel ${idx + 1}`,
+      workspace_id: env.workspaceId,
+      goal_prompt: 'Write scoped output',
+      artifact_domain: [`./runs/${tid}/`],
+      stages: [{ stage_id: 'produce', executor_id: EXECUTOR }],
+    });
+  });
+
+  const results = await Promise.all(
+    bundles.map((bundle) => env.runtime.executeStage(bundle.stage_runs[0]!.stage_run_id)),
+  );
+
+  for (const [idx, res] of results.entries()) {
+    const tid = `parallel-task-${idx + 1}`;
+    assert.equal(res.stage_run.status, 'completed');
+    const recorded = env.ledgerStore.artifacts({ task_id: tid });
+    assert.deepEqual(recorded.map((e) => e.payload.path), [`runs/${tid}/output.txt`]);
+    assert.equal(
+      verifyTaskLineage(env.db, tid, {
+        workspace_root: env.workspaceDir,
+        attempt_artifact_root: env.attemptArtifactDir,
+        check_file_hashes: true,
+      }).ok,
+      true,
+    );
+  }
+  assert.equal(warnings.mock.calls.length, 0);
+});
+
+test('swept concurrent foreign file mutation is skipped while explicit artifact drift still fails closed', async (t) => {
+  const env = createRunwayTestEnv({ attemptArtifactDir: 'attempt-artifacts' });
+  t.after(() => env.cleanup());
+  const warnings = t.mock.method(process, 'emitWarning', () => {});
+  const realReadFileSync = fs.readFileSync.bind(fs);
+  const foreignAbs = path.join(fs.realpathSync(env.workspaceDir), 'foreign/inflight.txt');
+
+  let mutateOnRead = 3;
+  let foreignReads = 0;
+  t.mock.method(fs, 'readFileSync', ((target: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+    if (typeof target === 'string' && path.resolve(target) === path.resolve(foreignAbs)) {
+      foreignReads += 1;
+      if (foreignReads === mutateOnRead) {
+        return Buffer.from('mutated-by-sibling-mid-closeout');
+      }
+    }
+    return (realReadFileSync as (...args: unknown[]) => unknown)(target, ...rest);
+  }) as typeof fs.readFileSync);
+
+  registerExecutor(env, async ({ workspace_root }) => {
+    writeArtifact(workspace_root, 'own-stable-bytes', 'own/stable.txt');
+    writeArtifact(workspace_root, 'initial-foreign-bytes', 'foreign/inflight.txt');
+    return { status: 'succeeded', artifact_refs: [] };
+  });
+
+  const sweptTask = createTask(env);
+  const sweptRes = await env.runtime.executeStage(sweptTask.stage_runs[0]!.stage_run_id);
+  assert.equal(sweptRes.stage_run.status, 'completed');
+  assert.deepEqual(sweptRes.outcome.artifact_refs.map((a) => a.path), ['own/stable.txt']);
+  assert.deepEqual(
+    env.ledgerStore.artifacts({ task_id: sweptTask.task_id }).map((e) => e.payload.path),
+    ['own/stable.txt'],
+  );
+  assert.ok(
+    warnings.mock.calls.some((call) => (call.arguments[1] as { code?: string } | undefined)?.code === 'workspace_artifact_concurrent_write_skipped'),
+  );
+
+  foreignReads = 0;
+  mutateOnRead = 2;
+  registerExecutor(env, async ({ workspace_root }) => {
+    const explicit = writeArtifact(workspace_root, 'initial-explicit-bytes', 'foreign/inflight.txt');
+    return { status: 'succeeded', artifact_refs: [explicit] };
+  });
+  const explicitTask = createTask(env);
+  const explicitRes = await env.runtime.executeStage(explicitTask.stage_runs[0]!.stage_run_id, { sandbox_mode: 'read-only' });
+  assert.equal(explicitRes.outcome.status, 'failed');
+  assert.equal(explicitRes.outcome.error?.code, SNAPSHOT_FAILED);
+});

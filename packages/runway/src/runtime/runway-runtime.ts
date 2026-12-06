@@ -42,24 +42,25 @@ import {
   StageContextError,
   type StageContextBundle,
 } from './stage-context.ts';
-import type {
-  AttemptRole,
-  CancelTaskInput,
-  CreateTaskInput,
-  ListTasksFilter,
-  PauseTaskInput,
-  ReconcileReport,
-  ResolveHumanGateInput,
-  ResolveHumanGateResult,
-  ResumeTaskInput,
-  RunningAttemptContext,
-  RunwayChangedEvent,
-  SandboxMode,
-  StageRunRow,
-  TaskBundle,
-  TaskControlResult,
-  TaskRow,
-  TaskStatus,
+import {
+  normalizeArtifactDomain,
+  type AttemptRole,
+  type CancelTaskInput,
+  type CreateTaskInput,
+  type ListTasksFilter,
+  type PauseTaskInput,
+  type ReconcileReport,
+  type ResolveHumanGateInput,
+  type ResolveHumanGateResult,
+  type ResumeTaskInput,
+  type RunningAttemptContext,
+  type RunwayChangedEvent,
+  type SandboxMode,
+  type StageRunRow,
+  type TaskBundle,
+  type TaskControlResult,
+  type TaskRow,
+  type TaskStatus,
 } from '../types.ts';
 import { LeaseManager } from './lease-manager.ts';
 
@@ -88,10 +89,62 @@ interface WorkspaceSnapshot {
   readonly files: ReadonlyMap<string, WorkspaceFileSnapshot | WorkspaceFileDigest>;
   readonly truncated: boolean;
   readonly startedNs?: bigint;
+  readonly artifactDomain?: readonly string[] | null;
 }
 
-function* workspaceSnapshotEntries(workspaceRoot: string) {
-  const queue = [{ abs: workspaceRoot, rel: '' }];
+function resolveScopedSweepEntry(
+  workspaceRoot: string,
+  domainRel: string,
+): { readonly abs: string; readonly rel: string; readonly isDir: boolean } | null {
+  const segments = domainRel.split('/');
+  let curAbs = workspaceRoot;
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!;
+    if (!seg || seg === '.' || seg === '..' || seg === '.DS_Store') return null;
+    const isLast = i === segments.length - 1;
+    if (!isLast && WORKSPACE_SNAPSHOT_IGNORED_DIRS.has(seg)) return null;
+    curAbs = path.join(curAbs, seg);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(curAbs);
+    } catch {
+      return null;
+    }
+    if (st.isSymbolicLink()) return null;
+    if (isLast) {
+      if (st.isDirectory()) {
+        if (WORKSPACE_SNAPSHOT_IGNORED_DIRS.has(seg)) return null;
+        return { abs: curAbs, rel: domainRel, isDir: true };
+      }
+      if (st.isFile()) {
+        return { abs: curAbs, rel: domainRel, isDir: false };
+      }
+      return null;
+    }
+    if (!st.isDirectory()) return null;
+  }
+  return null;
+}
+
+function* workspaceSnapshotEntries(
+  workspaceRoot: string,
+  artifactDomain?: readonly string[] | null,
+) {
+  const queue: Array<{ abs: string; rel: string }> = [];
+  if (artifactDomain !== undefined && artifactDomain !== null) {
+    if (artifactDomain.length === 0) return;
+    for (const domainEntry of artifactDomain) {
+      const target = resolveScopedSweepEntry(workspaceRoot, domainEntry);
+      if (!target) continue;
+      if (target.isDir) {
+        queue.push({ abs: target.abs, rel: target.rel });
+      } else {
+        yield { abs: target.abs, rel: target.rel };
+      }
+    }
+  } else {
+    queue.push({ abs: workspaceRoot, rel: '' });
+  }
   for (let index = 0; index < queue.length; index += 1) {
     const current = queue[index]!;
     let entries: fs.Dirent[];
@@ -183,6 +236,7 @@ export interface ExecuteStageOptions {
   readonly timeout_ms?: number;
   readonly prompt_override?: string;
   readonly complete_stage_status?: 'completed' | 'awaiting_review';
+  readonly artifact_domain?: readonly string[] | null;
   readonly extra_skill_dirs?: readonly string[];
   readonly extra_mcp_servers?: readonly StageMcpServerConfig[];
   readonly json_schema?: StageExecutionRequest['json_schema'];
@@ -639,23 +693,26 @@ export class RunwayRuntime {
     });
   }
 
-  #snapshotWorkspaceFiles(workspaceRoot: string): WorkspaceSnapshot {
+  #snapshotWorkspaceFiles(
+    workspaceRoot: string,
+    artifactDomain?: readonly string[] | null,
+  ): WorkspaceSnapshot {
     const startedNs = BigInt(Date.now()) * 1_000_000n;
     const files = new Map<string, WorkspaceFileSnapshot>();
-    for (const { abs, rel } of workspaceSnapshotEntries(workspaceRoot)) {
+    for (const { abs, rel } of workspaceSnapshotEntries(workspaceRoot, artifactDomain)) {
       try {
         const stat = fs.statSync(abs, { bigint: true });
         const { size, mtimeNs, ino } = stat;
         if (!stat.isFile() || size > MAX_WORKSPACE_SNAPSHOT_FILE_BYTES) continue;
         if (files.size >= this.#maxWorkspaceSnapshotFiles) {
-          return { files, startedNs, truncated: true };
+          return { files, startedNs, truncated: true, artifactDomain };
         }
         files.set(rel, { sha256: sha256Prefixed(fs.readFileSync(abs)), size, mtimeNs, ino });
       } catch {
         // Workspace files can disappear or become unreadable while scanning.
       }
     }
-    return { files, startedNs, truncated: false };
+    return { files, startedNs, truncated: false, artifactDomain };
   }
 
   #diffWorkspaceFiles(
@@ -663,12 +720,14 @@ export class RunwayRuntime {
     attemptId: string,
     attemptStartedMs: number,
     baseline?: WorkspaceSnapshot | null,
+    artifactDomain?: readonly string[] | null,
   ): Array<{ readonly path: string; readonly sha256: string }> {
+    const effectiveDomain = artifactDomain !== undefined ? artifactDomain : baseline?.artifactDomain;
     const artifacts: Array<{ readonly path: string; readonly sha256: string }> = [];
     const cutoffMs = Number.isFinite(attemptStartedMs) ? attemptStartedMs - 1000 : 0;
     const reuseBeforeNs = baseline?.startedNs === undefined ? undefined : baseline.startedNs - 2_000_000_000n;
     let eligibleFiles = 0;
-    for (const { abs, rel } of workspaceSnapshotEntries(workspaceRoot)) {
+    for (const { abs, rel } of workspaceSnapshotEntries(workspaceRoot, effectiveDomain)) {
       try {
         const stat = fs.statSync(abs, { bigint: true });
         if (!stat.isFile() || stat.size > MAX_WORKSPACE_SNAPSHOT_FILE_BYTES) continue;
@@ -700,6 +759,22 @@ export class RunwayRuntime {
     return artifacts;
   }
 
+  #collectConfinedPaths(
+    workspaceRoot: string,
+    rawArtifacts: ReadonlyArray<{ readonly path: string; readonly sha256?: string }>,
+  ): Set<string> {
+    const paths = new Set<string>();
+    for (const item of rawArtifacts) {
+      try {
+        const resolved = resolveConfinedReadPath(workspaceRoot, item.path);
+        paths.add(resolved.normalizedRelPath);
+      } catch {
+        // Ignore invalid or vanished paths
+      }
+    }
+    return paths;
+  }
+
   #normalizeObservedArtifacts(
     workspaceRoot: string,
     rawArtifacts: ReadonlyArray<{ readonly path: string; readonly sha256?: string }>,
@@ -727,24 +802,45 @@ export class RunwayRuntime {
     attemptId: string,
     workspaceRoot: string,
     artifacts: ExecutionOutcome['artifact_refs'],
+    explicitPaths?: ReadonlySet<string>,
   ): readonly ArtifactRefPayload[] {
     const rootDir = this.#attemptArtifactDir;
     if (!rootDir || artifacts.length === 0) return artifacts;
 
     const attemptDir = `attempts/${attemptArtifactSegment(taskId)}/${attemptArtifactSegment(attemptId)}`;
-    return artifacts.map((artifact) => {
+    const persisted: ArtifactRefPayload[] = [];
+    for (const artifact of artifacts) {
+      const isExplicit = !explicitPaths || explicitPaths.has(artifact.path);
+      let bytes: Buffer;
+      try {
+        const source = resolveConfinedReadPath(workspaceRoot, artifact.path);
+        bytes = fs.readFileSync(source.resolvedPath);
+        if (sha256Prefixed(bytes) !== artifact.sha256) {
+          throw new Error('Workspace file changed during artifact capture.');
+        }
+      } catch (readError) {
+        if (!isExplicit) {
+          process.emitWarning(
+            `Skipped swept workspace file '${artifact.path}' for Attempt '${attemptId}' due to concurrent modification during capture.`,
+            { code: 'workspace_artifact_concurrent_write_skipped' },
+          );
+          continue;
+        }
+        const reason = readError instanceof Error ? readError.message : String(readError);
+        throw new RunwayError(
+          'ARTIFACT_SNAPSHOT_FAILED',
+          `Could not preserve artifact '${artifact.path}' for Attempt '${attemptId}': ${reason}`,
+          { task_id: taskId, attempt_id: attemptId, path: artifact.path },
+          { cause: readError },
+        );
+      }
+
       const mirroredRef = `${attemptDir}/files/${artifact.path}`;
       const storedRef = mirroredRef.length <= MAX_LEDGER_REF_LENGTH && mirroredRef.trimEnd() === mirroredRef
         ? mirroredRef
         : `${attemptDir}/hashed/${sha256Prefixed(artifact.path).slice('sha256:'.length)}`;
       let tempPath: string | undefined;
       try {
-        const source = resolveConfinedReadPath(workspaceRoot, artifact.path);
-        const bytes = fs.readFileSync(source.resolvedPath);
-        if (sha256Prefixed(bytes) !== artifact.sha256) {
-          throw new Error('Workspace file changed during artifact capture.');
-        }
-
         fs.mkdirSync(rootDir, { recursive: true, mode: 0o700 });
         const firstPass = resolveConfinedWritePath(rootDir, storedRef);
         fs.mkdirSync(path.dirname(firstPass.resolvedPath), { recursive: true, mode: 0o700 });
@@ -768,8 +864,9 @@ export class RunwayRuntime {
           { cause: error },
         );
       }
-      return { ...artifact, attempt_artifact_ref: storedRef };
-    });
+      persisted.push({ ...artifact, attempt_artifact_ref: storedRef });
+    }
+    return persisted;
   }
 
   #computeNextTaskStatusAfterStage(
@@ -848,6 +945,13 @@ export class RunwayRuntime {
     const reviewTarget = this.resolveReviewTarget(taskBundle, initialStage, role, options);
     const sandboxMode: SandboxMode =
       options.sandbox_mode ?? (role === 'reviewer' ? 'read-only' : 'workspace-write');
+    const rawArtifactDomain =
+      options.artifact_domain !== undefined
+        ? options.artifact_domain
+        : Array.isArray(options.metadata?.artifact_domain)
+          ? (options.metadata.artifact_domain as readonly string[])
+          : taskBundle.task.artifact_domain;
+    const artifactDomain = normalizeArtifactDomain(rawArtifactDomain);
 
     if (this.#workspaceService.listSnapshots({ stage_run_id: initialStage.stage_run_id }).length === 0) {
       try {
@@ -914,7 +1018,7 @@ export class RunwayRuntime {
 
     const observedArtifacts: Array<{ readonly path: string; readonly sha256?: string }> = [];
     const preWorkspaceFiles =
-      sandboxMode !== 'read-only' ? this.#snapshotWorkspaceFiles(packet.workspace_root) : null;
+      sandboxMode !== 'read-only' ? this.#snapshotWorkspaceFiles(packet.workspace_root, artifactDomain) : null;
     if (preWorkspaceFiles) {
       this.#persistPreSnapshot(attempt.attempt_id, preWorkspaceFiles);
     }
@@ -1026,10 +1130,14 @@ export class RunwayRuntime {
 
     const diffArtifacts = preWorkspaceFiles && outcome.status === 'succeeded'
       ? this.#diffWorkspaceFiles(
-          packet.workspace_root, attempt.attempt_id, Date.parse(attempt.started_at), preWorkspaceFiles,
+          packet.workspace_root, attempt.attempt_id, Date.parse(attempt.started_at), preWorkspaceFiles, artifactDomain,
         )
       : [];
 
+    const explicitArtifactPaths = this.#collectConfinedPaths(packet.workspace_root, [
+      ...outcome.artifact_refs,
+      ...observedArtifacts,
+    ]);
     const verifiedArtifacts = this.#normalizeObservedArtifacts(packet.workspace_root, [
       ...outcome.artifact_refs,
       ...observedArtifacts,
@@ -1041,7 +1149,11 @@ export class RunwayRuntime {
     if (outcome.status === 'succeeded' || outcome.status === 'human_gate') {
       try {
         artifactPayloads = this.#persistAttemptArtifacts(
-          taskBundle.task_id, attempt.attempt_id, packet.workspace_root, verifiedArtifacts,
+          taskBundle.task_id,
+          attempt.attempt_id,
+          packet.workspace_root,
+          verifiedArtifacts,
+          explicitArtifactPaths,
         );
       } catch (error) {
         if (!(error instanceof RunwayError) || error.code !== 'ARTIFACT_SNAPSHOT_FAILED') throw error;
@@ -1196,12 +1308,18 @@ export class RunwayRuntime {
       ledger_entries: ledgerInputs,
     });
 
+    const persistedPathSet = new Set(artifactPayloads.map((item) => item.path));
+    const finalOutcomeArtifacts = snapshotError
+      ? []
+      : (outcome.status === 'succeeded' || outcome.status === 'human_gate')
+        ? verifiedArtifacts.filter((item) => persistedPathSet.has(item.path))
+        : verifiedArtifacts;
     this.#removePreSnapshot(attempt.attempt_id);
     return {
       attempt_id: attempt.attempt_id,
       stage_run: committed.stage_run,
       task: committed.task,
-      outcome: { ...outcome, artifact_refs: snapshotError ? [] : verifiedArtifacts },
+      outcome: { ...outcome, artifact_refs: finalOutcomeArtifacts },
       ledger_entries: committed.ledger_entries,
     };
   }
@@ -1487,7 +1605,10 @@ export class RunwayRuntime {
       const filePath = this.#preSnapshotPath(attemptId);
       const tmpPath = `${filePath}.${process.pid}.tmp`;
       const files = Object.fromEntries([...snapshot.files].map(([rel, file]) => [rel, file.sha256]));
-      fs.writeFileSync(tmpPath, JSON.stringify({ files, truncated: snapshot.truncated }), { mode: 0o600 });
+      const payload = snapshot.artifactDomain !== undefined && snapshot.artifactDomain !== null
+        ? { files, truncated: snapshot.truncated, artifact_domain: snapshot.artifactDomain }
+        : { files, truncated: snapshot.truncated };
+      fs.writeFileSync(tmpPath, JSON.stringify(payload), { mode: 0o600 });
       fs.renameSync(tmpPath, filePath);
     } catch {
       // Best-effort baseline persistence
@@ -1503,9 +1624,19 @@ export class RunwayRuntime {
       for (const [rel, digest] of Object.entries(digests)) {
         if (typeof digest === 'string') files.set(rel, { sha256: digest });
       }
+      let artifactDomain: readonly string[] | null = null;
+      if (Array.isArray(parsed.artifact_domain)) {
+        try {
+          artifactDomain = normalizeArtifactDomain(
+            parsed.artifact_domain.filter((x): x is string => typeof x === 'string'),
+          );
+        } catch {
+          artifactDomain = null;
+        }
+      }
       // Legacy snapshots contained a digest map with a fixed 2,000-file budget.
       const truncated = typeof parsed.truncated === 'boolean' ? parsed.truncated : files.size >= 2000;
-      return { files, truncated };
+      return artifactDomain !== null ? { files, truncated, artifactDomain } : { files, truncated };
     } catch {
       return null;
     }
@@ -1524,7 +1655,16 @@ export class RunwayRuntime {
   ): Array<{ readonly path: string; readonly sha256?: string }> {
     const baseline = this.#loadPreSnapshot(ctx.attempt_id);
     if (!baseline && ctx.role === 'reviewer') return [];
-    return this.#diffWorkspaceFiles(ctx.workspace_root, ctx.attempt_id, Date.parse(ctx.started_at), baseline);
+    const effectiveDomain = baseline?.artifactDomain !== undefined
+      ? baseline.artifactDomain
+      : normalizeArtifactDomain(ctx.artifact_domain);
+    return this.#diffWorkspaceFiles(
+      ctx.workspace_root,
+      ctx.attempt_id,
+      Date.parse(ctx.started_at),
+      baseline,
+      effectiveDomain,
+    );
   }
 
   #preserveConcurrentStageSovereignty(
@@ -1576,6 +1716,10 @@ export class RunwayRuntime {
         return 'skipped_preserved';
       }
       const diffArtifacts = this.#harvestWorkspaceDiffForReconcile(ctx);
+      const explicitReconcilePaths = this.#collectConfinedPaths(ctx.workspace_root, [
+        ...(recOutcome?.artifact_refs ?? []),
+        ...extraArtifacts,
+      ]);
       const verifiedArtifacts = this.#normalizeObservedArtifacts(ctx.workspace_root, [
         ...(recOutcome?.artifact_refs ?? []),
         ...extraArtifacts,
@@ -1583,7 +1727,11 @@ export class RunwayRuntime {
       ]);
       try {
         artifactPayloads = this.#persistAttemptArtifacts(
-          ctx.task_id, ctx.attempt_id, ctx.workspace_root, verifiedArtifacts,
+          ctx.task_id,
+          ctx.attempt_id,
+          ctx.workspace_root,
+          verifiedArtifacts,
+          explicitReconcilePaths,
         );
       } catch (error) {
         if (!(error instanceof RunwayError) || error.code !== 'ARTIFACT_SNAPSHOT_FAILED') throw error;

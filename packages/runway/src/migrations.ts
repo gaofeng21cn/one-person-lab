@@ -35,5 +35,11 @@ export function ensureRunwaySchema(db: SqliteDb): MigrationResult {
         PRIMARY KEY (attempt_id, call_id_source, call_id)
       );
     `,
+  }, {
+    version: 4003,
+    name: 'runway_task_artifact_domain',
+    sql: `
+      ALTER TABLE tasks ADD COLUMN artifact_domain_json TEXT;
+    `,
   }]);
 }

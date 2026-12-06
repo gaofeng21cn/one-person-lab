@@ -12,12 +12,25 @@ import {
 } from '../../utils/normalize.ts';
 import { requireTrustedHost } from '../context.ts';
 
+function pickArtifactDomain(params: Record<string, unknown>): readonly string[] | null | undefined {
+  const raw = 'artifact_domain' in params ? params.artifact_domain : params.artifactDomain;
+  if (raw === undefined || raw === null) return raw;
+  if (typeof raw === 'string') {
+    return raw.split(',').map((item) => item.trim());
+  }
+  if (Array.isArray(raw)) {
+    return raw as readonly string[];
+  }
+  throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'artifact_domain must be a string or string array.');
+}
+
 export function registerRunwayRoutes(handlers: Map<string, RpcHandler>, runtime: DaemonRuntime): void {
   handlers.set('runway.task.create', (params) => {
     const workspaceId = pickString(params, 'workspace_id', 'workspaceId') ?? '';
     const agentId = pickString(params, 'agent_id', 'agentId');
     const title = pickString(params, 'title') ?? '';
     const goalPrompt = pickString(params, 'goal_prompt', 'goalPrompt', 'goal') ?? '';
+    const artifactDomain = pickArtifactDomain(params);
     const autoStart = pickBoolean(params, 'auto_start', 'autoStart') ?? false;
     const explicitStages = Array.isArray(params.stages)
       ? (params.stages as Array<{ stage_id?: string; executor_id?: string; model_id?: string | null }>)
@@ -31,6 +44,7 @@ export function registerRunwayRoutes(handlers: Map<string, RpcHandler>, runtime:
       agent_id: agentId ?? null,
       title,
       goal_prompt: goalPrompt,
+      ...(artifactDomain !== undefined ? { artifact_domain: artifactDomain } : {}),
       ...(resolvedStages.length > 0 ? { stages: resolvedStages } : {}),
     });
     if (autoStart) {
@@ -218,6 +232,7 @@ export function registerRunwayRoutes(handlers: Map<string, RpcHandler>, runtime:
     }
     runtime.executorRegistry.get(stage.executor_id);
 
+    const stageArtifactDomain = pickArtifactDomain(params);
     const execOptions: ExecuteStageOptions = {
       ...(modelId ? { model_id: modelId } : {}),
       ...(role ? { role } : {}),
@@ -227,6 +242,7 @@ export function registerRunwayRoutes(handlers: Map<string, RpcHandler>, runtime:
       ...(resumeSessionRef ? { resume_session_ref: resumeSessionRef } : {}),
       ...(timeoutMs !== undefined ? { timeout_ms: timeoutMs } : {}),
       ...(promptOverride !== undefined ? { prompt_override: promptOverride } : {}),
+      ...(stageArtifactDomain !== undefined ? { artifact_domain: stageArtifactDomain } : {}),
     };
 
     if (awaitCompletion) {

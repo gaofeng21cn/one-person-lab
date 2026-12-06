@@ -19,7 +19,7 @@ Runway 将 Task、StageRun、Attempt、Schedule 与租约保存在状态目录�
 
 Daemon Runway 将已产出的 Attempt 文件副本保存到状态目录下的 `runway/attempt-artifacts`。`opl ledger verify` 根据 `attempt_artifact_ref` 校验对应副本，让多个 Attempt 可以复用同一个 workspace 路径。副本校验失败时以 `attempt_artifact` 为 `basis`。副本根目录或文件缺失时报告 `missing`，摘要不一致时报告 `hash_mismatch`。只有 workspace 路径的历史条目及外部条目继续校验该路径。保存失败时，正常结束和重启对账都将 Attempt 记为 `failed`，并以 `ARTIFACT_SNAPSHOT_FAILED` 进入人工处理。
 
-工作区自动发现按排序后的广度优先顺序扫描。基线默认最多计算 20,000 个文件的摘要，可以用正整数 `OPL_RUNWAY_SNAPSHOT_MAX_FILES` 调整。收尾和恢复继续检查预算之外的文件，根据修改时间捕获 Attempt 期间产生或更新的产物，并在超出预算时发出 `workspace_snapshot_truncated` 警告。
+工作区自动发现按排序后的广度优先顺序扫描。基线默认最多计算 20,000 个文件的摘要，可以用正整数 `OPL_RUNWAY_SNAPSHOT_MAX_FILES` 调整。收尾和恢复继续检查预算之外的文件，根据修改时间捕获 Attempt 期间产生或更新的产物，并在超出预算时发出 `workspace_snapshot_truncated` 警告。多个并发写任务共享同一 `workspace_root` 时，可通过 `artifact_domain`（`runway.task.create`、`runway.stage.start` 或 `opl runway start --artifact-domain`）声明工作区内相对写域路径前缀，将基线扫描、变更归因与重启恢复严格限制在各自目录或文件范围内；对于未显式声明而由目录扫描发现的文件，若收尾拷贝期间被并发任务改写或删除，发出 `workspace_artifact_concurrent_write_skipped` 警告并跳过该外部并发文件，显式汇报的 `artifact_refs` 与副本存储不可写仍严格以 `ARTIFACT_SNAPSHOT_FAILED` 失败停机。
 
 要对生成产物做独立审查，先通过 `runway.stage.start` 传入 `role: "producer"` 和 `complete_stage_status: "awaiting_review"`；完成后在同一 StageRun 或指定新阶段发起 `role: "reviewer"` 与 `reviewed_attempt_id`，由独立执行会话核对 `attempts[].reviewed_attempt_id` 与观察到的能力调用摘要（`capability_call_receipts`）。
 

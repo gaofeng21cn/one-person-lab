@@ -48,12 +48,58 @@ export function normalizeOverlapPolicy(input?: string | null): OverlapPolicy {
   });
 }
 
+export function normalizeArtifactDomain(input?: readonly string[] | null): readonly string[] | null {
+  if (input === undefined || input === null) {
+    return null;
+  }
+  if (!Array.isArray(input)) {
+    throw new RunwayError('INVALID_INPUT', 'artifact_domain must be an array of workspace-relative paths.');
+  }
+  const cleaned: string[] = [];
+  for (const raw of input) {
+    if (typeof raw !== 'string') {
+      throw new RunwayError('INVALID_INPUT', 'artifact_domain entries must be strings.');
+    }
+    let entry = raw.trim().replace(/\\+/g, '/');
+    while (entry.startsWith('./')) {
+      entry = entry.slice(2);
+    }
+    entry = entry.replace(/\/+$/g, '').replace(/\/{2,}/g, '/');
+    if (
+      !entry
+      || entry === '.'
+      || entry.startsWith('/')
+      || /^[A-Za-z]:/.test(entry)
+      || entry.includes('\0')
+      || entry.split('/').some((seg) => !seg || seg === '.' || seg === '..')
+    ) {
+      throw new RunwayError(
+        'INVALID_INPUT',
+        `Invalid artifact_domain path '${raw}': must be a confined workspace-relative path.`,
+        { artifact_domain_entry: raw },
+      );
+    }
+    cleaned.push(entry);
+  }
+  cleaned.sort((a, b) => a.localeCompare(b));
+  const collapsed: string[] = [];
+  for (const item of cleaned) {
+    const prev = collapsed[collapsed.length - 1];
+    if (prev !== undefined && (item === prev || item.startsWith(`${prev}/`))) {
+      continue;
+    }
+    collapsed.push(item);
+  }
+  return collapsed;
+}
+
 export interface TaskRow {
   readonly task_id: string;
   readonly workspace_id: string;
   readonly agent_id: string | null;
   readonly title: string;
   readonly goal_prompt: string;
+  readonly artifact_domain?: readonly string[] | null;
   readonly status: TaskStatus;
   readonly revision: number;
   readonly created_at: string;
@@ -130,6 +176,7 @@ export interface CreateTaskInput {
   readonly agent_id?: string | null;
   readonly title: string;
   readonly goal_prompt: string;
+  readonly artifact_domain?: readonly string[] | null;
   readonly stages?: readonly StageDefinitionInput[];
 }
 
@@ -256,6 +303,7 @@ export interface RunningAttemptContext {
   readonly workspace_id: string;
   readonly workspace_root: string;
   readonly agent_id: string | null;
+  readonly artifact_domain?: readonly string[] | null;
 }
 
 export interface UpsertScheduleInput {

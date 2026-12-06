@@ -77,6 +77,7 @@ const VALUE_FLAGS = new Set([
   '--agent',
   '--title',
   '--goal',
+  '--artifact-domain',
   '--status',
   '--reason',
   '--decision',
@@ -376,7 +377,7 @@ const NAMESPACE_SUBCOMMANDS: Readonly<Record<string, readonly { name: string; us
     { name: 'grants', usage: 'grants <list|approve|deny|revoke> ...' },
   ],
   runway: [
-    { name: 'start', usage: 'start --workspace <wsId> [--agent <id>] --title <t> --goal <g>' },
+    { name: 'start', usage: 'start --workspace <wsId> [--agent <id>] --title <t> --goal <g> [--artifact-domain <paths>]' },
     { name: 'list', usage: 'list [--workspace <wsId>] [--status <s>]' },
     { name: 'status', usage: 'status <taskId>' },
     { name: 'logs', usage: 'logs <taskId>' },
@@ -1109,6 +1110,10 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           const agentId = getStringFlag(parsed, '--agent');
           const title = getStringFlag(parsed, '--title');
           const goal = getStringFlag(parsed, '--goal');
+          const rawArtifactDomain = getStringFlag(parsed, '--artifact-domain');
+          const artifactDomain = rawArtifactDomain
+            ? rawArtifactDomain.split(',').map((item) => item.trim())
+            : undefined;
           if (!wsId || !title || !goal) {
             throw new DaemonRpcError(
               -32602,
@@ -1121,6 +1126,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
             agent_id: agentId,
             title,
             goal_prompt: goal,
+            ...(artifactDomain !== undefined ? { artifact_domain: artifactDomain } : {}),
             auto_start: true,
           })) as Record<string, unknown>;
           emitOutput(created, parsed);
