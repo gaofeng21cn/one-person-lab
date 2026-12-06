@@ -458,4 +458,121 @@ test('group resolution leaves ambiguous Gateway choices with the user and resolv
   assert.equal(selectOplGatewayGeminiGroup([
     { group_id: '3', label: 'Codex' },
   ]), null);
+  assert.equal(selectOplGatewayManagedGroup([{ group_id: '4', label: 'Gemini' }]), null);
+  assert.equal(selectOplGatewayManagedGroup([
+    { group_id: '2', label: 'Claude' },
+    { group_id: '4', label: 'Gemini' },
+  ]), null);
+});
+
+test('Gemini-only Gateway account logs in, activates Gemini without touching Codex, refreshes, and disconnects cleanly', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-gateway-gemini-only-'));
+  const stateDir = path.join(root, 'state');
+  const codexHome = path.join(root, 'codex');
+  let refreshCount = 0;
+  let geminiStatus = 'active';
+  let createdGeminiKeyName = '';
+  const server = http.createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const bodyText = Buffer.concat(chunks).toString('utf8');
+    const body = bodyText ? JSON.parse(bodyText) as Record<string, unknown> : {};
+    const route = request.url ?? '';
+    if (route === '/api/v1/settings/public') return json(response, { code: 0, data: { server_timezone: 'Asia/Shanghai' } });
+    if (route === '/api/v1/auth/login') {
+      return json(response, { code: 0, data: { access_token: 'access-gem', refresh_token: 'refresh-gem' } });
+    }
+    if (route === '/api/v1/auth/refresh') {
+      refreshCount += 1;
+      return json(response, { code: 0, data: { access_token: `access-gem-${refreshCount}`, refresh_token: `refresh-gem-${refreshCount}` } });
+    }
+    if (route === '/api/v1/user/profile') {
+      return json(response, { code: 0, data: { id: 88, username: 'Gemini Only', email: 'gemini@example.test', status: 'active', balance: 8, currency: 'USD' } });
+    }
+    if (route === '/api/v1/usage/dashboard/stats') {
+      return json(response, { code: 0, data: { today_tokens: 10, total_tokens: 100, today_actual_cost: 0.01, total_actual_cost: 0.1, currency: 'USD' } });
+    }
+    if (route === '/api/v1/groups/available') {
+      return json(response, { code: 0, data: [{ id: 4, name: 'Gemini' }] });
+    }
+    if (route.startsWith('/api/v1/keys?')) return json(response, { code: 0, data: { items: [] } });
+    if (route === '/api/v1/keys' && request.method === 'POST') {
+      assert.equal(body.group_id, 4);
+      createdGeminiKeyName = String(body.name ?? '');
+      return json(response, { code: 0, data: {
+        id: 200,
+        name: createdGeminiKeyName,
+        key: 'managed-gemini-only-secret',
+        status: geminiStatus,
+        group_id: 4,
+      } });
+    }
+    if (route === '/api/v1/keys/200' && request.method === 'GET') {
+      return json(response, { code: 0, data: { id: 200, name: createdGeminiKeyName, key: 'managed-gemini-only-secret', status: geminiStatus, group_id: 4 } });
+    }
+    if (route === '/api/v1/keys/200' && request.method === 'PUT') {
+      geminiStatus = String(body.status);
+      return json(response, { code: 0, data: { id: 200, name: body.name, key: 'managed-gemini-only-secret', status: geminiStatus, group_id: 4 } });
+    }
+    if (route === '/api/v1/auth/logout') return json(response, { code: 0, data: {} });
+    return json(response, { code: 404, message: 'not found' }, 404);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert(address && typeof address === 'object');
+
+  const previous = {
+    state: process.env.OPL_STATE_DIR,
+    codex: process.env.CODEX_HOME,
+    home: process.env.HOME,
+    control: process.env.OPL_GATEWAY_CONTROL_BASE_URL,
+    nodeEnv: process.env.NODE_ENV,
+    geminiKey: process.env.GEMINI_API_KEY,
+  };
+  process.env.OPL_STATE_DIR = stateDir;
+  process.env.CODEX_HOME = codexHome;
+  process.env.HOME = root;
+  process.env.NODE_ENV = 'test';
+  delete process.env.GEMINI_API_KEY;
+  process.env.OPL_GATEWAY_CONTROL_BASE_URL = `http://127.0.0.1:${address.port}/api/v1`;
+
+  try {
+    const loginResult = await loginOplGatewayAccount({ email: 'gemini@example.test', password: 'secret' });
+    assert.equal(loginResult.gateway_account.status, 'connected');
+    assert.equal(loginResult.gateway_account.managed_key, null);
+    assert.equal(fs.existsSync(path.join(codexHome, 'config.toml')), false);
+    assert.equal(readLocalCodexAccessState().model_access_ready, false);
+
+    const agyAccess = readLocalAgyGatewayAccessState();
+    assert.equal(agyAccess.model_access_ready, true);
+    assert.equal(agyAccess.model_access_source, 'opl_gateway');
+    assert.equal(buildAgyGatewayEnv().env.GEMINI_API_KEY, 'managed-gemini-only-secret');
+
+    const activated = await useOplGatewayForModelAccess();
+    assert.equal(activated.gateway_account.status, 'connected');
+    assert.equal(activated.gateway_account.managed_key, null);
+    assert.equal(fs.existsSync(path.join(codexHome, 'config.toml')), false);
+
+    const refreshed = await refreshOplGatewayAccount();
+    assert.equal(refreshed.gateway_account.status, 'connected');
+    assert.equal(readLocalAgyGatewayAccessState().model_access_ready, true);
+
+    const disconnected = await disconnectOplGatewayAccount();
+    assert.equal(disconnected.gateway_account.status, 'not_connected');
+    assert.equal(geminiStatus, 'inactive');
+    assert.equal(fs.existsSync(path.join(stateDir, 'gateway', 'gemini-credentials.json')), false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(root, { recursive: true, force: true });
+    for (const [key, value] of Object.entries(previous)) {
+      const envKey = key === 'state' ? 'OPL_STATE_DIR'
+        : key === 'codex' ? 'CODEX_HOME'
+          : key === 'home' ? 'HOME'
+            : key === 'control' ? 'OPL_GATEWAY_CONTROL_BASE_URL'
+              : key === 'geminiKey' ? 'GEMINI_API_KEY'
+                : 'NODE_ENV';
+      if (value === undefined) delete process.env[envKey];
+      else process.env[envKey] = value;
+    }
+  }
 });

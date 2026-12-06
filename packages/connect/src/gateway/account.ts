@@ -61,24 +61,42 @@ function reasonCode(error: unknown) {
   return 'gateway_operation_failed';
 }
 
+function isExplicitGeminiGroup(group: { group_id: string; label: string }): boolean {
+  const label = group.label.trim().toLowerCase();
+  const id = group.group_id.trim().toLowerCase();
+  return label.includes('gemini') || id === 'gemini';
+}
+
+function isKnownNonCodexProtocolGroup(group: { group_id: string; label: string }): boolean {
+  const label = group.label.trim().toLowerCase();
+  const id = group.group_id.trim().toLowerCase();
+  return isExplicitGeminiGroup(group)
+    || /\b(claude|anthropic|deepseek|grok|aws|bedrock|kiro)\b/.test(label)
+    || ['claude', 'anthropic', 'deepseek', 'grok', 'aws', 'bedrock', 'kiro'].includes(id);
+}
+
 export function selectOplGatewayManagedGroup(
   groups: Array<{ group_id: string; label: string }>,
 ): string | null {
   const codexGroups = groups.filter((group) => group.label.trim().toLowerCase().includes('codex'));
   if (codexGroups.length === 1) return codexGroups[0].group_id;
-  return groups.length === 1 ? groups[0].group_id : null;
+  if (codexGroups.length > 1) return null;
+  const nonOtherProtocol = groups.filter((group) => !isKnownNonCodexProtocolGroup(group));
+  return groups.length === 1 && nonOtherProtocol.length === 1 ? nonOtherProtocol[0].group_id : null;
 }
 
 export function selectOplGatewayGeminiGroup(
   groups: Array<{ group_id: string; label: string }>,
 ): string | null {
-  const geminiGroups = groups.filter(
-    (group) =>
-      group.label.trim().toLowerCase().includes('gemini')
-      || group.group_id.trim().toLowerCase() === 'gemini',
-  );
+  const geminiGroups = groups.filter((group) => isExplicitGeminiGroup(group));
   if (geminiGroups.length === 1) return geminiGroups[0].group_id;
   return null;
+}
+
+function isGeminiOnlyGatewayAccount(groups: Array<{ group_id: string; label: string }>): boolean {
+  if (groups.length === 0) return false;
+  if (!selectOplGatewayGeminiGroup(groups)) return false;
+  return groups.every((group) => isKnownNonCodexProtocolGroup(group));
 }
 
 function emptyAccountState(canonicalKeyName: string): GatewayAccountState {
@@ -273,7 +291,8 @@ async function reconcileAndCommit(input: {
     throw gatewayError('account_switch_requires_disconnect', 'Disconnect the current OPL Gateway account before signing in to another account.');
   }
   const selectedGroup = input.groupId ?? selectOplGatewayManagedGroup(remote.availableGroups);
-  if (remote.availableGroups.length > 1 && !selectedGroup) {
+  const geminiOnlyAccount = !input.groupId && !selectedGroup && isGeminiOnlyGatewayAccount(remote.availableGroups);
+  if (remote.availableGroups.length > 1 && !selectedGroup && !geminiOnlyAccount) {
     writeGatewayCredentials({
       surface_kind: 'opl_gateway_credentials.v1',
       refresh_token: input.refreshToken,
@@ -298,6 +317,32 @@ async function reconcileAndCommit(input: {
     previous_codex_config_existed: input.preserveCredentials?.previous_codex_config_existed ?? false,
   };
   writeGatewayCredentials(baseCredentials);
+  if (geminiOnlyAccount) {
+    writeGatewayAccountState({
+      ...stateWithSnapshot(current, remote, null, 'attention_needed'),
+      transaction_stage: 'authenticated',
+    });
+    const geminiSummary = await reconcileOptionalGeminiGroupKey({
+      accessToken: input.accessToken,
+      accountUserId: remote.accountUserId,
+      installation,
+      accountState: current,
+      availableGroups: remote.availableGroups,
+      primaryGroupId: null,
+      activated: true,
+    });
+    const connected: GatewayAccountState = {
+      ...stateWithSnapshot(current, remote, null, 'connected', geminiSummary),
+      key_id: null,
+      key_status: null,
+      key_group_id: null,
+      codex_binding: null,
+      last_error_code: null,
+      transaction_stage: 'key_resolved',
+    };
+    writeGatewayAccountState(connected);
+    return connected;
+  }
   writeGatewayAccountState({
     ...stateWithSnapshot(current, remote, null, 'attention_needed'),
     transaction_stage: 'authenticated',
@@ -516,6 +561,28 @@ export async function useOplGatewayForModelAccess() {
     const rotated = await rotateSession();
     const remote = await accountSnapshot(rotated.session.access_token);
     const installation = readOrCreateGatewayInstallation();
+    if (!state.key_group_id && !selectOplGatewayManagedGroup(remote.availableGroups)
+      && isGeminiOnlyGatewayAccount(remote.availableGroups)) {
+      const geminiSummary = await reconcileOptionalGeminiGroupKey({
+        accessToken: rotated.session.access_token,
+        accountUserId: remote.accountUserId,
+        installation,
+        accountState: state,
+        availableGroups: remote.availableGroups,
+        primaryGroupId: null,
+        activated: true,
+      });
+      const next: GatewayAccountState = {
+        ...stateWithSnapshot(state, remote, null, 'connected', geminiSummary),
+        key_id: null,
+        key_status: null,
+        key_group_id: null,
+        codex_binding: null,
+        last_error_code: null,
+      };
+      writeGatewayAccountState(next);
+      return { gateway_account: readOplGatewayAccount() };
+    }
     const resolved = await reconcileGatewayManagedKey({
       accessToken: rotated.session.access_token,
       accountUserId: remote.accountUserId,
