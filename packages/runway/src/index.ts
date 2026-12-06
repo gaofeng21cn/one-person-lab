@@ -9,6 +9,7 @@ export {
 } from './migrations.ts';
 
 export {
+  normalizeArtifactDomain,
   normalizeOverlapPolicy,
   type AttemptRole,
   type AttemptRow,

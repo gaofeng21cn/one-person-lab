@@ -14,6 +14,7 @@ import { RunwayError } from '../errors.ts';
 import { ensureRunwaySchema } from '../migrations.ts';
 import { computeNextCronTime, parseCronExpr, validateCronTimezone } from '../scheduler/cron.ts';
 import {
+  normalizeArtifactDomain,
   normalizeOverlapPolicy,
   type AttemptRow,
   type BindAttemptSessionInput,
@@ -58,7 +59,34 @@ export interface SqliteRunwayStoreOptions {
 }
 
 const TASK_COLUMNS =
-  'task_id, workspace_id, agent_id, title, goal_prompt, status, revision, created_at, updated_at';
+  'task_id, workspace_id, agent_id, title, goal_prompt, artifact_domain_json, status, revision, created_at, updated_at';
+
+type RawTaskRow = Omit<TaskRow, 'artifact_domain'> & { readonly artifact_domain_json?: string | null };
+type RawRunningAttemptContext = Omit<RunningAttemptContext, 'artifact_domain'> & {
+  readonly artifact_domain_json?: string | null;
+};
+
+function parseStoredArtifactDomain(rawJson?: string | null): readonly string[] | null {
+  if (!rawJson) return null;
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : null;
+  } catch {
+    return null;
+  }
+}
+
+function hydrateTaskRow(raw: RawTaskRow): TaskRow {
+  const { artifact_domain_json, ...rest } = raw;
+  const parsed = parseStoredArtifactDomain(artifact_domain_json);
+  return parsed !== null ? { ...rest, artifact_domain: parsed } : rest;
+}
+
+function hydrateRunningAttemptContext(raw: RawRunningAttemptContext): RunningAttemptContext {
+  const { artifact_domain_json, ...rest } = raw;
+  const parsed = parseStoredArtifactDomain(artifact_domain_json);
+  return parsed !== null ? { ...rest, artifact_domain: parsed } : rest;
+}
 const STAGE_RUN_COLUMNS =
   'stage_run_id, task_id, stage_id, seq_no, status, executor_id, model_id, human_gate_json, revision, started_at, finished_at, updated_at';
 const ATTEMPT_COLUMNS =
@@ -152,6 +180,9 @@ export class SqliteRunwayStore implements RunwayStore {
       );
     }
 
+    const normalizedArtifactDomain = normalizeArtifactDomain(input.artifact_domain);
+    const artifactDomainJson =
+      normalizedArtifactDomain !== null ? JSON.stringify(normalizedArtifactDomain) : null;
     const wasInTx = this.#db.isTransaction;
     const taskId = input.task_id?.trim() || newId('task');
     const ts = this.#nowIso();
@@ -164,7 +195,7 @@ export class SqliteRunwayStore implements RunwayStore {
       this.#assertWorkspaceExists(input.workspace_id);
       this.#db
         .prepare(
-          'INSERT INTO tasks (task_id, workspace_id, agent_id, title, goal_prompt, status, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, \'active\', 1, ?, ?)',
+          'INSERT INTO tasks (task_id, workspace_id, agent_id, title, goal_prompt, artifact_domain_json, status, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, \'active\', 1, ?, ?)',
         )
         .run(
           taskId,
@@ -172,6 +203,7 @@ export class SqliteRunwayStore implements RunwayStore {
           input.agent_id ?? null,
           input.title.trim(),
           input.goal_prompt.trim(),
+          artifactDomainJson,
           ts,
           ts,
         );
@@ -201,14 +233,15 @@ export class SqliteRunwayStore implements RunwayStore {
   }
 
   getTask(taskId: string): TaskBundle {
-    const task = this.#db
+    const rawTask = this.#db
       .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE task_id = ?`)
-      .get(taskId) as TaskRow | undefined;
-    if (!task) {
+      .get(taskId) as RawTaskRow | undefined;
+    if (!rawTask) {
       throw new RunwayError('TASK_NOT_FOUND', `Task '${taskId}' not found.`, {
         task_id: taskId,
       });
     }
+    const task = hydrateTaskRow(rawTask);
     const stageRuns = this.listStageRuns(taskId);
     const srIds = stageRuns.map((s) => s.stage_run_id);
     let attempts: AttemptRow[] = [];
@@ -258,9 +291,11 @@ export class SqliteRunwayStore implements RunwayStore {
       args.push(filter.status);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const tasks = this.#db
-      .prepare(`SELECT ${TASK_COLUMNS} FROM tasks ${where} ORDER BY created_at DESC, rowid DESC`)
-      .all(...args) as unknown as TaskRow[];
+    const tasks = (
+      this.#db
+        .prepare(`SELECT ${TASK_COLUMNS} FROM tasks ${where} ORDER BY created_at DESC, rowid DESC`)
+        .all(...args) as unknown as RawTaskRow[]
+    ).map(hydrateTaskRow);
 
     let stageRuns: StageRunRow[] = [];
     if (tasks.length > 0 && (filter.workspace_id || filter.status)) {
@@ -304,9 +339,11 @@ export class SqliteRunwayStore implements RunwayStore {
           { task_id: input.task_id, expected_revision: targetRev, actual_revision: existing.revision },
         );
       }
-      return this.#db
-        .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE task_id = ?`)
-        .get(input.task_id) as unknown as TaskRow;
+      return hydrateTaskRow(
+        this.#db
+          .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE task_id = ?`)
+          .get(input.task_id) as unknown as RawTaskRow,
+      );
     });
     this.#emitAfterTx(wasInTx, { mutate: true });
     return updated;
@@ -551,39 +588,43 @@ export class SqliteRunwayStore implements RunwayStore {
   }
 
   listRunningAttemptsWithContext(): RunningAttemptContext[] {
-    return this.#db
-      .prepare(
-        `SELECT
-          a.attempt_id, a.stage_run_id, a.attempt_no, a.role, a.executor_id,
-          a.executor_session_ref, a.local_pid, a.lease_expires_at, a.started_at,
-          s.task_id, s.stage_id, s.seq_no, s.status AS stage_status, s.revision AS stage_revision, s.model_id,
-          t.status AS task_status, t.workspace_id, w.root_path AS workspace_root, t.agent_id
-        FROM attempts a
-        JOIN stage_runs s ON s.stage_run_id = a.stage_run_id
-        JOIN tasks t ON t.task_id = s.task_id
-        JOIN workspaces w ON w.workspace_id = t.workspace_id
-        WHERE a.status = 'running'
-        ORDER BY a.started_at ASC, a.attempt_no ASC, a.rowid ASC`,
-      )
-      .all() as unknown as RunningAttemptContext[];
+    return (
+      this.#db
+        .prepare(
+          `SELECT
+            a.attempt_id, a.stage_run_id, a.attempt_no, a.role, a.executor_id,
+            a.executor_session_ref, a.local_pid, a.lease_expires_at, a.started_at,
+            s.task_id, s.stage_id, s.seq_no, s.status AS stage_status, s.revision AS stage_revision, s.model_id,
+            t.status AS task_status, t.workspace_id, w.root_path AS workspace_root, t.agent_id, t.artifact_domain_json
+          FROM attempts a
+          JOIN stage_runs s ON s.stage_run_id = a.stage_run_id
+          JOIN tasks t ON t.task_id = s.task_id
+          JOIN workspaces w ON w.workspace_id = t.workspace_id
+          WHERE a.status = 'running'
+          ORDER BY a.started_at ASC, a.attempt_no ASC, a.rowid ASC`,
+        )
+        .all() as unknown as RawRunningAttemptContext[]
+    ).map(hydrateRunningAttemptContext);
   }
 
   listExpiredRunningAttempts(nowIsoStr: string): RunningAttemptContext[] {
-    return this.#db
-      .prepare(
-        `SELECT
-          a.attempt_id, a.stage_run_id, a.attempt_no, a.role, a.executor_id,
-          a.executor_session_ref, a.local_pid, a.lease_expires_at, a.started_at,
-          s.task_id, s.stage_id, s.seq_no, s.status AS stage_status, s.revision AS stage_revision, s.model_id,
-          t.status AS task_status, t.workspace_id, w.root_path AS workspace_root, t.agent_id
-        FROM attempts a
-        JOIN stage_runs s ON s.stage_run_id = a.stage_run_id
-        JOIN tasks t ON t.task_id = s.task_id
-        JOIN workspaces w ON w.workspace_id = t.workspace_id
-        WHERE a.status = 'running' AND a.lease_expires_at IS NOT NULL AND a.lease_expires_at <= ?
-        ORDER BY a.lease_expires_at ASC, a.rowid ASC`,
-      )
-      .all(nowIsoStr) as unknown as RunningAttemptContext[];
+    return (
+      this.#db
+        .prepare(
+          `SELECT
+            a.attempt_id, a.stage_run_id, a.attempt_no, a.role, a.executor_id,
+            a.executor_session_ref, a.local_pid, a.lease_expires_at, a.started_at,
+            s.task_id, s.stage_id, s.seq_no, s.status AS stage_status, s.revision AS stage_revision, s.model_id,
+            t.status AS task_status, t.workspace_id, w.root_path AS workspace_root, t.agent_id, t.artifact_domain_json
+          FROM attempts a
+          JOIN stage_runs s ON s.stage_run_id = a.stage_run_id
+          JOIN tasks t ON t.task_id = s.task_id
+          JOIN workspaces w ON w.workspace_id = t.workspace_id
+          WHERE a.status = 'running' AND a.lease_expires_at IS NOT NULL AND a.lease_expires_at <= ?
+          ORDER BY a.lease_expires_at ASC, a.rowid ASC`,
+        )
+        .all(nowIsoStr) as unknown as RawRunningAttemptContext[]
+    ).map(hydrateRunningAttemptContext);
   }
 
   listOrphanedRunningStages(): OrphanedRunningStageContext[] {
@@ -706,9 +747,11 @@ export class SqliteRunwayStore implements RunwayStore {
           : [];
 
       const updatedStage = this.getStageRun(sr.stage_run_id);
-      const updatedTask = this.#db
-        .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE task_id = ?`)
-        .get(sr.task_id) as unknown as TaskRow;
+      const updatedTask = hydrateTaskRow(
+        this.#db
+          .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE task_id = ?`)
+          .get(sr.task_id) as unknown as RawTaskRow,
+      );
 
       return {
         stage_run: updatedStage,
@@ -1220,12 +1263,23 @@ export class SqliteRunwayStore implements RunwayStore {
             }))
         : [{ stage_id: 'stage_1', executor_id: 'codex', model_id: null }];
 
+    let artifactDomainJson: string | null = null;
+    if (Array.isArray(parsedPayload.artifact_domain)) {
+      try {
+        const normalized = normalizeArtifactDomain(
+          parsedPayload.artifact_domain.filter((x): x is string => typeof x === 'string'),
+        );
+        artifactDomainJson = normalized !== null ? JSON.stringify(normalized) : null;
+      } catch {
+        artifactDomainJson = null;
+      }
+    }
     const taskId = newId('task');
     this.#db
       .prepare(
-        'INSERT INTO tasks (task_id, workspace_id, agent_id, title, goal_prompt, status, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, \'active\', 1, ?, ?)',
+        'INSERT INTO tasks (task_id, workspace_id, agent_id, title, goal_prompt, artifact_domain_json, status, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, \'active\', 1, ?, ?)',
       )
-      .run(taskId, sch.workspace_id, sch.agent_id, title, goalPrompt, ts, ts);
+      .run(taskId, sch.workspace_id, sch.agent_id, title, goalPrompt, artifactDomainJson, ts, ts);
 
     const insStage = this.#db.prepare(
       'INSERT INTO stage_runs (stage_run_id, task_id, stage_id, seq_no, status, executor_id, model_id, human_gate_json, revision, started_at, finished_at, updated_at) VALUES (?, ?, ?, ?, \'queued\', ?, ?, NULL, 1, NULL, NULL, ?)',
@@ -1240,8 +1294,8 @@ export class SqliteRunwayStore implements RunwayStore {
     if (!sch.last_task_id) return null;
     const row = this.#db
       .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE task_id = ?`)
-      .get(sch.last_task_id) as TaskRow | undefined;
-    return row ?? null;
+      .get(sch.last_task_id) as RawTaskRow | undefined;
+    return row ? hydrateTaskRow(row) : null;
   }
 
   tickDueSchedulesAtomic(
