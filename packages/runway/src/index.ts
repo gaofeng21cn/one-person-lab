@@ -149,9 +149,11 @@ export {
 export {
   DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
   fetchRuntimeMirrorManifest,
+  resolveMirrorToolArtifact,
   resolveRuntimeMirrorBaseUrl,
   streamVerifiedDownload,
   type RuntimeDepsMirrorManifest,
+  type MirrorToolManifest,
 } from './executors/runtime-mirror.ts';
 export {
   acquireEngineLease,

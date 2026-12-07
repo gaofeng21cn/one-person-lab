@@ -8,6 +8,8 @@ import {
   collectEnabledAgyOverlay,
   createPackService,
   mirrorUserInstructionsToAgyHome,
+  projectPackageToAgyCarrier,
+  removeAgyCarrierProjection,
   type CodexCarrierRunner,
 } from '../src/index.ts';
 
@@ -164,6 +166,91 @@ test('PackService dual-carrier sync projects skills, MCP servers, and instructio
     assert.equal(collectEnabledAgyOverlay({ stateDir }).skillDirs.length, 0);
   } finally {
     db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AGY user instruction mirroring preserves the managed baseline beside custom Codex instructions', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-agy-instructions-'));
+  try {
+    const baseline = '# AGY Dispatch\nUse Antigravity task routing.\n';
+    const custom = '# My Rules\nUse my preferred workflow.\n';
+    const mirrored = mirrorUserInstructionsToAgyHome({ content: custom, agyBaselineContent: baseline, stateDir: root });
+    const gemini = fs.readFileSync(mirrored.gemini_md_path, 'utf8');
+    assert.ok(gemini.startsWith('<!-- OPL_FLOW_AGY_BASELINE_START -->\n# AGY Dispatch'));
+    assert.ok(gemini.includes('<!-- OPL_FLOW_AGY_BASELINE_END -->\n\n## User Custom Instructions\n\n# My Rules'));
+    assert.equal(fs.readFileSync(mirrored.agents_md_path, 'utf8'), custom);
+
+    mirrorUserInstructionsToAgyHome({ content: baseline, agyBaselineContent: baseline, stateDir: root });
+    assert.equal(
+      fs.readFileSync(mirrored.gemini_md_path, 'utf8'),
+      '<!-- OPL_FLOW_AGY_BASELINE_START -->\n# AGY Dispatch\nUse Antigravity task routing.\n<!-- OPL_FLOW_AGY_BASELINE_END -->\n',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Flow baseline projection installs builtin plugins, hooks, and settings overlay', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-agy-baseline-'));
+  try {
+    const installPath = path.join(root, 'opl-flow');
+    const write = (relative: string, content: string) => {
+      const target = path.join(installPath, relative);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content);
+    };
+    write('templates/antigravity/baseline-manifest.json', JSON.stringify({
+      schema: 'opl_flow_antigravity_baseline.v1',
+      plugins: [
+        { id: 'codex-supervisor', bundled_path: 'assets/antigravity-plugins/codex-supervisor' },
+        { id: 'agy-fast' },
+      ],
+    }));
+    write('templates/antigravity/GEMINI.md', '<!-- OPL_FLOW_AGY_BASELINE_START -->\nAGY baseline\n<!-- OPL_FLOW_AGY_BASELINE_END -->\n');
+    write('templates/antigravity/agy-fast-AGENTS.local.md', 'Fast rules\n');
+    write('templates/antigravity/agy-pretool-guard.mjs', 'process.exit(0);\n');
+    write('assets/antigravity-plugins/codex-supervisor/skills/supervisor/SKILL.md', '---\nname: supervisor\ndescription: test\n---\n');
+    write('assets/antigravity-plugins/codex-supervisor/hooks/codex-hook.mjs', 'process.exit(0);\n');
+    write('assets/antigravity-plugins/agy-fast/dist/session-start.mjs', 'process.exit(0);\n');
+    write('assets/antigravity-plugins/agy-fast/mcp_config.json', JSON.stringify({
+      mcpServers: { agy_fast: { command: 'node', args: ['${PLUGIN_ROOT}/server.mjs'], tools: { fast_run_checks: { eager: true } } } },
+    }));
+    write('assets/antigravity-plugins/agy-fast/server.mjs', 'process.exit(0);\n');
+
+    const result = projectPackageToAgyCarrier({
+      installPath,
+      stateDir: path.join(root, 'state'),
+      manifest: {
+        schema_version: 'opl.package.v2',
+        identity: {
+          id: 'opl-flow', version: '1.0.0', intent: 'extension',
+          name: { 'en-US': 'OPL Flow' }, summary: { 'en-US': 'Flow' }, publisher: 'one-person-lab',
+        },
+        host_hints: { agy: { sync_enabled: true } },
+        provides: { skills: [], mcp_servers: [] },
+      } as any,
+    });
+    assert.equal(fs.readFileSync(result.carrier_paths.gemini_instructions_md, 'utf8').includes('AGY baseline'), true);
+    assert.equal(fs.existsSync(path.join(result.carrier_paths.builtin_plugins_dir, 'codex-supervisor', 'hooks', 'codex-hook.mjs')), true);
+    assert.equal(fs.readFileSync(path.join(result.carrier_paths.builtin_plugins_dir, 'agy-fast', 'rules', 'AGENTS.local.md'), 'utf8'), 'Fast rules\n');
+    assert.equal(fs.existsSync(path.join(result.carrier_paths.agy_home, 'config', 'scripts', 'agy-pretool-guard.mjs')), true);
+    const hooks = JSON.parse(fs.readFileSync(result.carrier_paths.hooks_json, 'utf8'));
+    assert.deepEqual(hooks.hooks.map((hook: { name: string }) => hook.name).sort(), [
+      'agy-env-pretool-guard', 'agy-fast-snapshot', 'codex-supervisor-notifications',
+    ]);
+    const overlay = collectEnabledAgyOverlay({ stateDir: path.join(root, 'state') });
+    assert.equal(overlay.skillDirs.some((dir) => dir.endsWith('/codex-supervisor/skills')), true);
+    assert.deepEqual(overlay.mcpServers.agy_fast?.args, [
+      path.join(result.carrier_paths.builtin_plugins_dir, 'agy-fast', 'server.mjs'),
+    ]);
+    assert.deepEqual(overlay.mcpServers.agy_fast?.tools, { fast_run_checks: { eager: true } });
+    const settings = JSON.parse(fs.readFileSync(result.carrier_paths.settings_json, 'utf8'));
+    assert.deepEqual(settings.hooks, hooks);
+    removeAgyCarrierProjection({ packageId: 'opl-flow', stateDir: path.join(root, 'state') });
+    assert.equal(fs.existsSync(path.join(result.carrier_paths.builtin_plugins_dir, 'agy-fast')), false);
+    assert.equal(JSON.parse(fs.readFileSync(result.carrier_paths.settings_json, 'utf8')).hooks.hooks.length, 0);
+  } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

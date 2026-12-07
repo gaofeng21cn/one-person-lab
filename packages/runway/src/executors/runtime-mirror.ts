@@ -19,6 +19,14 @@ export interface MirrorAgyPlatformEntry {
   readonly sha256: string;
 }
 
+export interface MirrorToolManifest {
+  readonly platforms?: Record<string, {
+    readonly url: string;
+    readonly sha256: string;
+    readonly upstream_url?: string;
+  }>;
+}
+
 export interface RuntimeDepsMirrorManifest {
   readonly schema: string;
   readonly generated_at?: string;
@@ -32,6 +40,7 @@ export interface RuntimeDepsMirrorManifest {
     readonly raw_version?: string;
     readonly platforms?: Record<string, MirrorAgyPlatformEntry>;
   };
+  readonly tools?: Record<string, MirrorToolManifest>;
 }
 
 function defaultMirrorOrigin(): string {
@@ -89,6 +98,28 @@ export async function fetchRuntimeMirrorManifest(
     throw new Error('Invalid runtime-deps mirror manifest schema.');
   }
   return { mirrorBase, manifest };
+}
+
+export async function resolveMirrorToolArtifact(
+  toolId: string,
+  platform: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ readonly url: string; readonly sha256: string; readonly upstream_url?: string } | null> {
+  try {
+    const resolved = await fetchRuntimeMirrorManifest(env, fetchImpl);
+    const artifact = resolved?.manifest.tools?.[toolId]?.platforms?.[platform];
+    if (!resolved || !artifact || typeof artifact.url !== 'string'
+        || !/^[a-f0-9]{64}$/i.test(artifact.sha256)) return null;
+    const url = new URL(artifact.url, `${resolved.mirrorBase}/`).href;
+    return {
+      url,
+      sha256: artifact.sha256.toLowerCase(),
+      ...(typeof artifact.upstream_url === 'string' ? { upstream_url: artifact.upstream_url } : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function streamVerifiedDownload(input: {
