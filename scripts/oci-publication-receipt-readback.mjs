@@ -18,7 +18,7 @@ function json(bytes, label) {
 
 function run(command, args, env) {
   const result = spawnSync(command, args, {
-    env, encoding: 'buffer', stdio: 'pipe', timeout: 90_000, maxBuffer: 8 * 1024 * 1024,
+    env, encoding: 'buffer', stdio: 'pipe', timeout: 90_000, maxBuffer: 16 * 1024 * 1024,
   });
   // Raw CLI errors can contain provider diagnostics. Never forward credentials,
   // command arguments, or a private predicate into the caller's error surface.
