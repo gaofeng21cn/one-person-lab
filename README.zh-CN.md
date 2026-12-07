@@ -31,7 +31,11 @@
 </p>
 
 <p align="center">
-  <img src="assets/branding/opl-stage-delivery-model-v2.png" alt="One Person Lab 从复杂目标到成果交付的用户旅程" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-stage-delivery-model-v2-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-stage-delivery-model-v2.png" />
+    <img src="assets/branding/opl-stage-delivery-model-v2.png" alt="One Person Lab 从复杂目标到成果交付的用户旅程" width="100%" />
+  </picture>
 </p>
 
 ## 为什么是 One Person Lab
