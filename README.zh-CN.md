@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-app-icon-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-app-icon.png" />
-    <img src="assets/branding/opl-app-icon.png" alt="One Person Lab 标志" width="128" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-app-icon-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-app-icon.webp" />
+    <img src="assets/branding/opl-app-icon.webp" alt="One Person Lab 标志" width="128" decoding="async" loading="lazy" />
   </picture>
 </p>
 
@@ -32,9 +32,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-stage-delivery-model-v2-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-stage-delivery-model-v2.png" />
-    <img src="assets/branding/opl-stage-delivery-model-v2.png" alt="One Person Lab 从复杂目标到成果交付的用户旅程" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-stage-delivery-model-v2-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-stage-delivery-model-v2.webp" />
+    <img src="assets/branding/opl-stage-delivery-model-v2.webp" alt="One Person Lab 从复杂目标到成果交付的用户旅程" width="100%" decoding="async" loading="lazy" />
   </picture>
 </p>
 
