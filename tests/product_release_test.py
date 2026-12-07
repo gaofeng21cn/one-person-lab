@@ -160,6 +160,52 @@ class ProductReleaseTests(unittest.TestCase):
         self.assertEqual((result['status'], result['version']), ('needs_release', '1.2.5'))
         self.assertEqual(self.git('rev-parse', 'v1.2.4^{}'), self.first)
 
+    def test_v2_owner_bumps_minor_on_conventional_feat_and_honors_manual_major(self):
+        projection, allowlist, payload = self.package_selection()
+        (self.root / 'release-automation.json').write_text(json.dumps({
+            'strategy': 'daily_patch',
+            'release_paths': ['app', 'opl-package.json'],
+        }))
+        descriptor = self.root / 'opl-package.json'
+        descriptor.write_text(json.dumps({
+            'schema_version': 'opl.package.v2', 'identity': {'id': 'fixture', 'version': '1.2.3'},
+        }))
+        self.git('add', 'release-automation.json', 'opl-package.json')
+        self.git('commit', '-m', 'chore: declare v2 package')
+        (self.root / 'docs.md').write_text('outside delivery paths\n')
+        self.git('add', 'docs.md')
+        self.git('commit', '-m', 'feat: update unrelated docs')
+        (self.root / 'app/main').write_text('patched bytes\n')
+        self.git('add', 'app/main')
+        self.git('commit', '-m', 'fix: keep patch bump for runtime fix')
+
+        fix_plan = prepare_owner(self.root, projection, allowlist, ROOT, 'gaofeng21cn/fixture',
+                                 apply=False, payload_path=payload, v2_controller=ROOT)
+        self.assertEqual((fix_plan['status'], fix_plan['version']), ('needs_release', '1.2.4'))
+
+        (self.root / 'app/main').write_text('feature bytes\n')
+        self.git('add', '.')
+        self.git('commit', '-m', 'feat(core): add streaming capability')
+        feat_plan = prepare_owner(self.root, projection, allowlist, ROOT, 'gaofeng21cn/fixture',
+                                  apply=False, payload_path=payload, v2_controller=ROOT)
+        self.assertEqual((feat_plan['status'], feat_plan['version']), ('needs_release', '1.3.0'))
+
+        (self.root / 'app/main').write_text('breaking feature bytes\n')
+        self.git('add', '.')
+        self.git('commit', '-m', 'feat!: breaking schema')
+        breaking_plan = prepare_owner(self.root, projection, allowlist, ROOT, 'gaofeng21cn/fixture',
+                                      apply=False, payload_path=payload, v2_controller=ROOT)
+        self.assertEqual((breaking_plan['status'], breaking_plan['version']), ('needs_release', '1.3.0'))
+
+        descriptor.write_text(json.dumps({
+            'schema_version': 'opl.package.v2', 'identity': {'id': 'fixture', 'version': '2.0.0'},
+        }))
+        self.git('add', '.')
+        self.git('commit', '-m', 'chore: manual 2.0.0 graduation')
+        manual_plan = prepare_owner(self.root, projection, allowlist, ROOT, 'gaofeng21cn/fixture',
+                                    apply=False, payload_path=payload, v2_controller=ROOT)
+        self.assertEqual((manual_plan['status'], manual_plan['version']), ('needs_release', '2.0.0'))
+
     def test_private_v2_owner_prepares_release_normally(self):
         projection, allowlist, payload = self.package_selection()
         projection['visibility'] = 'authorized_only'
