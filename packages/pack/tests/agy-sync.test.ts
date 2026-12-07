@@ -210,7 +210,6 @@ test('Flow baseline projection installs builtin plugins, hooks, and settings ove
       ],
     }));
     write('templates/antigravity/GEMINI.md', '<!-- OPL_FLOW_AGY_BASELINE_START -->\nAGY baseline\n<!-- OPL_FLOW_AGY_BASELINE_END -->\n');
-    write('templates/antigravity/agy-fast-AGENTS.local.md', 'Fast rules\n');
     write('templates/antigravity/agy-pretool-guard.mjs', 'process.exit(0);\n');
     write('assets/antigravity-plugins/codex-supervisor/skills/supervisor/SKILL.md', '---\nname: supervisor\ndescription: test\n---\n');
     write('assets/antigravity-plugins/codex-supervisor/hooks/codex-hook.mjs', 'process.exit(0);\n');
@@ -225,6 +224,9 @@ test('Flow baseline projection installs builtin plugins, hooks, and settings ove
     const sharedSkill = path.join(homeDir, '.agents', 'skills', 'impeccable');
     fs.mkdirSync(sharedSkill, { recursive: true });
     fs.writeFileSync(path.join(sharedSkill, 'SKILL.md'), 'Shared design skill.\n');
+    const staleLocalRules = path.join(stateDir, 'carriers', 'agy-home', 'config', 'plugins', 'agy-fast', 'rules', 'AGENTS.local.md');
+    fs.mkdirSync(path.dirname(staleLocalRules), { recursive: true });
+    fs.writeFileSync(staleLocalRules, 'Retired local rules\n');
     const geminiPath = path.join(stateDir, 'carriers', 'agy-home', 'GEMINI.md');
     fs.mkdirSync(path.dirname(geminiPath), { recursive: true });
     fs.writeFileSync(geminiPath, 'Custom AGY rules.\n');
@@ -263,7 +265,7 @@ test('Flow baseline projection installs builtin plugins, hooks, and settings ove
       '<!-- OPL_FLOW_AGY_BASELINE_START -->\nUpdated AGY baseline.\n<!-- OPL_FLOW_AGY_BASELINE_END -->\n');
 
     assert.equal(fs.existsSync(path.join(result.carrier_paths.builtin_plugins_dir, 'codex-supervisor', 'hooks', 'codex-hook.mjs')), true);
-    assert.equal(fs.readFileSync(path.join(result.carrier_paths.builtin_plugins_dir, 'agy-fast', 'rules', 'AGENTS.local.md'), 'utf8'), 'Fast rules\n');
+    assert.equal(fs.existsSync(path.join(result.carrier_paths.builtin_plugins_dir, 'agy-fast', 'rules', 'AGENTS.local.md')), false);
     assert.equal(fs.existsSync(path.join(result.carrier_paths.agy_home, 'config', 'scripts', 'agy-pretool-guard.mjs')), true);
     const hooks = JSON.parse(fs.readFileSync(result.carrier_paths.hooks_json, 'utf8'));
     assert.deepEqual(Object.keys(hooks).sort(), [

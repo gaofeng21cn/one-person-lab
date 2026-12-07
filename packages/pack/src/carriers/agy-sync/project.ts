@@ -472,15 +472,9 @@ function materializeAgyBaseline(input: {
     }
   }
 
-  const fastRulesRelative = 'templates/antigravity/agy-fast-AGENTS.local.md';
-  const fastRules = fs.existsSync(path.join(root, fastRulesRelative))
-    ? resolveSafePackagePath(root, fastRulesRelative, {
-    allowSymlinks: input.allowSymlinks,
-    })
-    : null;
   const fastDir = path.join(input.paths.builtin_plugins_dir, 'agy-fast');
-  if (fastRules && fs.existsSync(fastDir)) {
-    writeAtomicUtf8(path.join(fastDir, 'rules', 'AGENTS.local.md'), fs.readFileSync(fastRules, 'utf8'), 0o600);
+  if (fs.existsSync(fastDir)) {
+    fs.rmSync(path.join(fastDir, 'rules', 'AGENTS.local.md'), { force: true });
   }
 
   const guardRelative = 'templates/antigravity/agy-pretool-guard.mjs';
