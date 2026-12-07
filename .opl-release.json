@@ -5,7 +5,7 @@
   "repository": "gaofeng21cn/one-person-lab",
   "schedule": "daily_patch",
   "trigger": "tag",
-  "tag_prefix": "framework-v",
+  "tag_prefix": "v",
   "source_check_workflows": [
     "ci.yml"
   ],
