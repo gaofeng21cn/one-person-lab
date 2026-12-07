@@ -9,6 +9,7 @@ import { initializePrivatePackageSourceStore } from '../src/distribution/private
 import {
   officialPackageInstallSource,
   officialPackagePrivateSourceId,
+  readOfficialCatalogSelection,
   readOfficialPackageCatalog,
   readCachedOfficialPackageCatalog,
   readOfficialV2Source,
@@ -463,4 +464,77 @@ test('Full stages the pinned v2 release offline and checks its payload and archi
       return new Response(null, { status: 404 });
     },
   })(packageId), /Catalog v2 payload.*HTTP 404/);
+});
+
+test('conditional catalog sync sends If-None-Match per source, handles 304 without rewriting body, and migrates legacy DBs', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-catalog-etag-'));
+  const dbFile = path.join(root, 'opl.db');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const db = openSqliteStore(dbFile);
+  try {
+    // Seed legacy schema missing etag / etag_source columns
+    db.exec(`CREATE TABLE opl_package_catalog_cache (
+      catalog_id TEXT PRIMARY KEY, catalog_json TEXT NOT NULL, fetched_at TEXT NOT NULL
+    )`);
+    db.prepare('INSERT INTO opl_package_catalog_cache (catalog_id, catalog_json, fetched_at) VALUES (?, ?, ?)')
+      .run('public-registry:opl', JSON.stringify(index), '2026-12-01T00:00:00Z');
+    assert.equal(readCachedOfficialPackageCatalog(db)?.etag, null);
+
+    let step = 0;
+    const seenIfNoneMatch: Array<{ url: string; inm: string | null }> = [];
+    const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = String(url);
+      const inm = new Headers(init?.headers).get('if-none-match');
+      seenIfNoneMatch.push({ url: urlStr, inm });
+      step += 1;
+      if (step === 1) {
+        return new Response(JSON.stringify(index), {
+          status: 200,
+          headers: { 'content-type': 'application/json', etag: 'W/"mirror-v1"' },
+        });
+      }
+      if (step === 2) {
+        return new Response(null, { status: 304, headers: { etag: 'W/"mirror-v1"' } });
+      }
+      if (step === 3) {
+        return new Response('unavailable', { status: 503 });
+      }
+      return new Response(JSON.stringify({ ...index, packages: [{ ...entry, package_id: 'upstream-pkg', manifest: { ...entry.manifest, package_id: 'upstream-pkg' }, payload: { ...entry.payload, package_id: 'upstream-pkg' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', etag: '"upstream-v1"' },
+      });
+    };
+
+    const s1 = await readOfficialCatalogSelection({
+      db, mirrorOrigin: 'https://dl.example.test', fetchImpl, nowIso: () => '2026-12-07T01:00:00Z',
+    });
+    assert.equal(s1.online, true);
+    assert.equal(readCachedOfficialPackageCatalog(db)?.etag, 'W/"mirror-v1"');
+    assert.equal(readCachedOfficialPackageCatalog(db)?.etagSource, 'mirror');
+
+    const s2 = await readOfficialCatalogSelection({
+      db, mirrorOrigin: 'https://dl.example.test', fetchImpl, nowIso: () => '2026-12-07T01:15:00Z',
+    });
+    assert.equal(s2.online, true);
+    assert.ok(s2.entries.has(packageId));
+    assert.equal(readCachedOfficialPackageCatalog(db)?.fetchedAt, '2026-12-07T01:15:00Z');
+
+    // Mirror fails on step 3 -> fallback to upstream on step 4 must NOT leak mirror ETag
+    const s3 = await readOfficialCatalogSelection({
+      db, mirrorOrigin: 'https://dl.example.test', fetchImpl, nowIso: () => '2026-12-07T01:30:00Z',
+    });
+    assert.equal(s3.online, true);
+    assert.ok(s3.entries.has('upstream-pkg'));
+    assert.equal(readCachedOfficialPackageCatalog(db)?.etag, '"upstream-v1"');
+    assert.equal(readCachedOfficialPackageCatalog(db)?.etagSource, 'upstream');
+
+    assert.deepEqual(seenIfNoneMatch, [
+      { url: 'https://dl.example.test/catalog/catalog-index.json', inm: null },
+      { url: 'https://dl.example.test/catalog/catalog-index.json', inm: 'W/"mirror-v1"' },
+      { url: 'https://dl.example.test/catalog/catalog-index.json', inm: 'W/"mirror-v1"' },
+      { url: 'https://raw.githubusercontent.com/gaofeng21cn/opl-catalog/main/catalog-index.json', inm: null },
+    ]);
+  } finally {
+    db.close();
+  }
 });

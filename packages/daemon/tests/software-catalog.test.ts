@@ -225,6 +225,9 @@ test('a failed refresh preserves the last good public catalog and a later reques
   changed = Promise.withResolvers<void>();
   online = false;
   t.mock.timers.tick(5 * 60_000);
+  catalog.read();
+  assert.equal(catalog.read().status, 'ready');
+  t.mock.timers.tick(10 * 60_000);
   assert.equal(catalog.read().entries, lastGood);
   await changed.promise;
   assert.equal(catalog.read().status, 'stale');
