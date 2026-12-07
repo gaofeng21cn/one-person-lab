@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { OPL_GATEWAY_GEMINI_BASE_URL } from '@opl/connect';
 
 export const DEFAULT_MIRROR_CONNECT_TIMEOUT_MS = 3_000;
 export const DEFAULT_TRANSFER_IDLE_TIMEOUT_MS = 60_000;
@@ -20,6 +19,8 @@ export interface MirrorAgyPlatformEntry {
 }
 
 export interface MirrorToolManifest {
+  readonly version?: string;
+  readonly package?: MirrorCodexEntry & { readonly sha256?: string };
   readonly platforms?: Record<string, {
     readonly url: string;
     readonly sha256: string;
@@ -43,22 +44,16 @@ export interface RuntimeDepsMirrorManifest {
   readonly tools?: Record<string, MirrorToolManifest>;
 }
 
-function defaultMirrorOrigin(): string {
-  const parsed = new URL(OPL_GATEWAY_GEMINI_BASE_URL);
-  const mirrorHost = parsed.hostname.replace(/^gateway\./i, 'dl.');
-  return `${parsed.protocol}//${mirrorHost}`;
-}
-
 export function resolveRuntimeMirrorBaseUrl(env: NodeJS.ProcessEnv = process.env): string | null {
   const disabled = env.OPL_DL_MIRROR_DISABLED?.trim();
   if (disabled === '1' || disabled?.toLowerCase() === 'true') {
     return null;
   }
   const explicit = env.OPL_DL_MIRROR_BASE_URL?.trim();
-  const raw = explicit || defaultMirrorOrigin();
+  const raw = explicit || 'https://dl.medopl.com';
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) return null;
     return raw.replace(/\/+$/, '');
   } catch {
     return null;
@@ -100,23 +95,43 @@ export async function fetchRuntimeMirrorManifest(
   return { mirrorBase, manifest };
 }
 
+export function selectMirrorToolArtifact(
+  resolved: Awaited<ReturnType<typeof fetchRuntimeMirrorManifest>>,
+  toolId: string,
+  platform: string,
+) {
+  const tool = resolved?.manifest.tools?.[toolId];
+  const artifact = tool?.package ?? tool?.platforms?.[platform];
+  if (!resolved || !artifact || typeof artifact.url !== 'string') return null;
+  const sha256 = typeof artifact.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(artifact.sha256)
+    ? artifact.sha256.toLowerCase() : undefined;
+  const integrity = 'integrity' in artifact && typeof artifact.integrity === 'string'
+    && /^sha512-[A-Za-z0-9+/]+={0,2}$/.test(artifact.integrity) ? artifact.integrity : undefined;
+  if (!sha256 && !integrity) return null;
+  let url: URL;
+  try {
+    url = new URL(artifact.url, `${resolved.mirrorBase}/`);
+  } catch {
+    return null;
+  }
+  if (url.origin !== new URL(resolved.mirrorBase).origin || url.username || url.password) return null;
+  return {
+    url: url.href,
+    ...(tool?.version ? { version: tool.version } : {}),
+    ...(sha256 ? { sha256 } : {}),
+    ...(integrity ? { integrity } : {}),
+    ...(typeof artifact.upstream_url === 'string' ? { upstream_url: artifact.upstream_url } : {}),
+  };
+}
+
 export async function resolveMirrorToolArtifact(
   toolId: string,
   platform: string,
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ readonly url: string; readonly sha256: string; readonly upstream_url?: string } | null> {
+) {
   try {
-    const resolved = await fetchRuntimeMirrorManifest(env, fetchImpl);
-    const artifact = resolved?.manifest.tools?.[toolId]?.platforms?.[platform];
-    if (!resolved || !artifact || typeof artifact.url !== 'string'
-        || !/^[a-f0-9]{64}$/i.test(artifact.sha256)) return null;
-    const url = new URL(artifact.url, `${resolved.mirrorBase}/`).href;
-    return {
-      url,
-      sha256: artifact.sha256.toLowerCase(),
-      ...(typeof artifact.upstream_url === 'string' ? { upstream_url: artifact.upstream_url } : {}),
-    };
+    return selectMirrorToolArtifact(await fetchRuntimeMirrorManifest(env, fetchImpl), toolId, platform);
   } catch {
     return null;
   }

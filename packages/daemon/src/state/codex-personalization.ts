@@ -2,14 +2,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { KernelError } from '@opl/core';
-import { normalizeRelativePosixPath, resolveConfiguredCodexHome, resolveSafePackagePath, type PackService } from '@opl/pack';
+import { normalizeRelativePosixPath, resolveConfiguredCodexHome, resolveFlowAgyBaselineRelative, resolveSafePackagePath, type PackService } from '@opl/pack';
 import { readCodexUserInstructions, writeCodexUserInstructions } from './codex-user-instructions.ts';
 import { fileStatFingerprint } from './file-stat-cache.ts';
 
-function readFlowDefault(pack: PackService) {
-  const flow = pack.inspect('opl-flow');
+function readFlowDefault<Kind extends 'opl_flow_default_user_instructions.v1' | 'opl_flow_default_agy_gemini.v1'>(
+  flow: ReturnType<PackService['inspect']>,
+  surfaceKind: Kind,
+) {
   const base = {
-    surface_kind: 'opl_flow_default_user_instructions.v1',
+    surface_kind: surfaceKind,
     source: 'installed_owner_descriptor',
     package_version: flow?.version ?? null,
     source_path: null, content: null, sha256: null,
@@ -19,14 +21,18 @@ function readFlowDefault(pack: PackService) {
   }
 
   try {
-    const source = (relative: string) => resolveSafePackagePath(flow.install_path, relative, {
-      allowSymlinks: flow.install_mode === 'dev_link',
-    });
-    const descriptor = JSON.parse(fs.readFileSync(source('profile/manifest.json'), 'utf8'));
-    if (descriptor?.schema !== 'opl_flow_profile_manifest.v2' || typeof descriptor.runtime_profile?.path !== 'string') {
-      throw new Error('Missing Flow runtime Profile declaration.');
+    const allowSymlinks = flow.install_mode === 'dev_link';
+    const source = (relative: string) => resolveSafePackagePath(flow.install_path, relative, { allowSymlinks });
+    let relative: string;
+    if (surfaceKind === 'opl_flow_default_agy_gemini.v1') {
+      relative = resolveFlowAgyBaselineRelative(flow.install_path, allowSymlinks);
+    } else {
+      const descriptor = JSON.parse(fs.readFileSync(source('profile/manifest.json'), 'utf8'));
+      if (descriptor?.schema !== 'opl_flow_profile_manifest.v2' || typeof descriptor.runtime_profile?.path !== 'string') {
+        throw new Error('Missing Flow runtime Profile declaration.');
+      }
+      relative = normalizeRelativePosixPath(descriptor.runtime_profile.path);
     }
-    const relative = normalizeRelativePosixPath(descriptor.runtime_profile.path);
     const sourcePath = source(relative);
     const stat = fs.statSync(sourcePath);
     if (!stat.isFile() || stat.size > 256 * 1024) throw new Error('Invalid Flow template.');
@@ -43,47 +49,14 @@ function readFlowDefault(pack: PackService) {
   }
 }
 
-function readFlowAgyDefault(pack: PackService) {
-  const flow = pack.inspect('opl-flow');
-  const base = {
-    surface_kind: 'opl_flow_default_agy_gemini.v1',
-    source: 'installed_owner_descriptor',
-    package_version: flow?.version ?? null,
-    source_path: null, content: null, sha256: null,
-  };
-  if (!flow?.enabled || flow.origin === 'external') {
-    return { templatePath: null, value: { ...base, status: 'unavailable' as const, reason: 'opl_flow_package_not_installed_or_enabled' } };
-  }
-  try {
-    const source = (relative: string) => resolveSafePackagePath(flow.install_path, relative, {
-      allowSymlinks: flow.install_mode === 'dev_link',
-    });
-    const descriptor = JSON.parse(fs.readFileSync(source('profile/manifest.json'), 'utf8'));
-    if (descriptor?.schema !== 'opl_flow_profile_manifest.v2') throw new Error('Invalid Flow Profile manifest.');
-    const relative = typeof descriptor.antigravity_profile?.path === 'string'
-      ? normalizeRelativePosixPath(descriptor.antigravity_profile.path)
-      : 'templates/antigravity/GEMINI.md';
-    const sourcePath = source(relative);
-    const stat = fs.statSync(sourcePath);
-    if (!stat.isFile() || stat.size > 256 * 1024) throw new Error('Invalid AGY template.');
-    const bytes = fs.readFileSync(sourcePath);
-    const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if (!content.trim() || content.includes('\0')) throw new Error('Invalid AGY template.');
-    return {
-      templatePath: path.join(flow.install_path, relative),
-      value: { ...base, status: 'available' as const, reason: null, content, source_path: sourcePath,
-        sha256: crypto.createHash('sha256').update(bytes).digest('hex') },
-    };
-  } catch {
-    return { templatePath: null, value: { ...base, status: 'invalid' as const, reason: 'installed_owner_profile_source_missing_or_invalid' } };
-  }
-}
+const readCodexDefault = (flow: ReturnType<PackService['inspect']>) => readFlowDefault(flow, 'opl_flow_default_user_instructions.v1');
+const readAgyDefault = (flow: ReturnType<PackService['inspect']>) => readFlowDefault(flow, 'opl_flow_default_agy_gemini.v1');
 
 export type CodexPersonalizationSnapshot = {
   readonly surface_kind: 'opl_codex_personalization.v1';
   readonly user_agents: ReturnType<typeof readCodexUserInstructions> | { readonly status: 'unavailable'; readonly source: 'codex_home_agents_md' };
-  readonly opl_flow_default_user_agents: ReturnType<typeof readFlowDefault>['value'];
-  readonly opl_flow_default_agy_gemini: ReturnType<typeof readFlowAgyDefault>['value'];
+  readonly opl_flow_default_user_agents: ReturnType<typeof readCodexDefault>['value'];
+  readonly opl_flow_default_agy_gemini: ReturnType<typeof readAgyDefault>['value'];
 };
 
 export function createCodexPersonalizationReader() {
@@ -96,10 +69,10 @@ export function createCodexPersonalizationReader() {
     manifestStat: string;
     templatePath: string | null;
     templateStat: string;
-    value: ReturnType<typeof readFlowDefault>['value'];
+    value: ReturnType<typeof readCodexDefault>['value'];
     agyTemplatePath: string | null;
     agyTemplateStat: string;
-    agyValue: ReturnType<typeof readFlowAgyDefault>['value'];
+    agyValue: ReturnType<typeof readAgyDefault>['value'];
   } | null = null;
   let cachedSnapshot: CodexPersonalizationSnapshot | null = null;
 
@@ -139,11 +112,12 @@ export function createCodexPersonalizationReader() {
         && cachedFlow.manifestPath === manifestPath
         && cachedFlow.manifestStat === manifestStat
         && cachedFlow.value.status !== 'invalid'
+        && cachedFlow.agyValue.status !== 'invalid'
         && (!cachedFlow.templatePath || fileStatFingerprint(cachedFlow.templatePath, followSymlinks) === cachedFlow.templateStat)
         && (!cachedFlow.agyTemplatePath || fileStatFingerprint(cachedFlow.agyTemplatePath, followSymlinks) === cachedFlow.agyTemplateStat);
       if (!flowCacheHit) {
-        const { value, templatePath } = readFlowDefault(pack);
-        const { value: agyValue, templatePath: agyTemplatePath } = readFlowAgyDefault(pack);
+        const { value, templatePath } = readCodexDefault(flow);
+        const { value: agyValue, templatePath: agyTemplatePath } = readAgyDefault(flow);
         cachedFlow = {
           flowKey,
           profileDirPath,
@@ -179,11 +153,12 @@ export function readCodexPersonalization(pack: PackService) {
 export function restoreCodexUserInstructions(
   pack: PackService, stateDir: string, payload: Record<string, unknown>, dryRun: boolean,
 ) {
-  const { value: template } = readFlowDefault(pack);
+  const flow = pack.inspect('opl-flow');
+  const { value: template } = readCodexDefault(flow);
   if (template.status !== 'available') {
     throw new KernelError('INVALID_INPUT', 'The installed OPL Flow package has no available default Profile.');
   }
-  const agyTemplate = readFlowAgyDefault(pack).value;
+  const agyTemplate = readAgyDefault(flow).value;
   const result = writeCodexUserInstructions(
     stateDir,
     { ...payload, content: template.content },

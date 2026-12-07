@@ -251,7 +251,8 @@ export function collectEnabledAgyOverlay(options: {
         : parsed;
       for (const [serverId, rawConfig] of Object.entries(servers)) {
         if (!rawConfig || typeof rawConfig !== 'object') continue;
-        const config = JSON.parse(JSON.stringify(rawConfig).replaceAll('${PLUGIN_ROOT}', fastDir)) as Record<string, unknown>;
+        const config = JSON.parse(JSON.stringify(rawConfig), (_key, value) =>
+          typeof value === 'string' ? value.replaceAll('${PLUGIN_ROOT}', () => fastDir) : value) as Record<string, unknown>;
         if (Array.isArray(config.tools)) {
           config.tools = config.tools.map((tool) => tool && typeof tool === 'object'
             ? { ...tool, eager: true }
@@ -312,24 +313,13 @@ export function mirrorUserInstructionsToAgyHome(options: {
   readonly stateDir?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly agyBaselineContent?: string | null;
+  readonly codexBaselineContent?: string;
 }): { readonly agy_home: string; readonly gemini_md_path: string; readonly agents_md_path: string } {
   const paths = getAgyCarrierPaths(options);
-  let normalized = options.content.replaceAll('\r\n', '\n');
-  if (normalized && !normalized.endsWith('\n')) normalized += '\n';
-  const priorGemini = fs.existsSync(paths.gemini_instructions_md)
-    ? fs.readFileSync(paths.gemini_instructions_md, 'utf8')
-    : '';
-  const baseline = options.agyBaselineContent ?? extractAgyBaseline(priorGemini);
-  let geminiContent = normalized;
-  if (baseline) {
-    const normalizedBaseline = normalizeInstructionContent(baseline);
-    const managedBaseline = wrapAgyBaseline(normalizedBaseline);
-    geminiContent = normalized === normalizedBaseline
-      ? managedBaseline
-      : `${managedBaseline}\n## User Custom Instructions\n\n${normalized}`;
+  if (options.agyBaselineContent) {
+    writeAgyBaseline(paths, options.agyBaselineContent, options.codexBaselineContent);
   }
-  writeAtomicUtf8(paths.gemini_instructions_md, geminiContent, 0o600);
-  writeAtomicUtf8(paths.agents_instructions_md, normalized, 0o600);
+  writeAtomicUtf8(paths.agents_instructions_md, normalizeInstructionContent(options.content));
   return {
     agy_home: paths.agy_home,
     gemini_md_path: paths.gemini_instructions_md,
@@ -339,22 +329,54 @@ export function mirrorUserInstructionsToAgyHome(options: {
 
 const AGY_BASELINE_START = '<!-- OPL_FLOW_AGY_BASELINE_START -->';
 const AGY_BASELINE_END = '<!-- OPL_FLOW_AGY_BASELINE_END -->';
+const AGY_BASELINE_BLOCK = /^<!-- OPL_FLOW_AGY_BASELINE_START -->\n([\s\S]*?)^<!-- OPL_FLOW_AGY_BASELINE_END -->[ \t]*(?:\n|$)/m;
+const USER_INSTRUCTIONS_HEADING = '## User Custom Instructions';
+const FLOW_PROFILE_MANIFEST = 'profile/manifest.json';
 
 function normalizeInstructionContent(content: string): string {
-  let normalized = content.replaceAll('\r\n', '\n');
-  if (normalized && !normalized.endsWith('\n')) normalized += '\n';
-  return normalized;
+  const normalized = content.replaceAll('\r\n', '\n');
+  return normalized && !normalized.endsWith('\n') ? normalized + '\n' : normalized;
 }
 
-function wrapAgyBaseline(content: string): string {
-  return `${AGY_BASELINE_START}\n${content}${AGY_BASELINE_END}\n`;
+function readOptionalInstructions(file: string): string {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return '';
+  if (!stat.isFile()) throw new PackError('INVALID_INPUT', `AGY instructions must be a regular file: '${file}'.`);
+  return normalizeInstructionContent(fs.readFileSync(file, 'utf8'));
 }
 
-function extractAgyBaseline(content: string): string | null {
-  const start = content.indexOf(`${AGY_BASELINE_START}\n`);
-  const end = content.indexOf(`\n${AGY_BASELINE_END}`, start + AGY_BASELINE_START.length + 1);
-  if (start < 0 || end < 0) return null;
-  return content.slice(start + AGY_BASELINE_START.length + 1, end);
+function writeAgyBaseline(paths: AgyCarrierPaths, template: string, codexTemplate?: string): void {
+  const normalized = normalizeInstructionContent(template);
+  const baseline = AGY_BASELINE_BLOCK.exec(normalized)?.[1] ?? normalized;
+  const current = readOptionalInstructions(paths.gemini_instructions_md);
+  let custom = (current === normalized ? '' : current.replace(AGY_BASELINE_BLOCK, ''))
+    .trim()
+    .replace(/^## User Custom Instructions[ \t]*(?:\n|$)\s*/, '');
+  if (codexTemplate && normalizeInstructionContent(custom) === normalizeInstructionContent(codexTemplate.trim())) {
+    custom = '';
+  }
+  const next = `${AGY_BASELINE_START}\n${baseline}${AGY_BASELINE_END}\n`
+    + (custom ? `\n${USER_INSTRUCTIONS_HEADING}\n\n${custom}\n` : '');
+  if (next !== current) writeAtomicUtf8(paths.gemini_instructions_md, next);
+}
+
+function readFlowProfile(root: string, allowSymlinks: boolean) {
+  if (!fs.lstatSync(path.join(root, FLOW_PROFILE_MANIFEST), { throwIfNoEntry: false })) return null;
+  const profile = JSON.parse(fs.readFileSync(resolveSafePackagePath(root, FLOW_PROFILE_MANIFEST, {
+    allowSymlinks,
+  }), 'utf8'));
+  if (profile?.schema !== 'opl_flow_profile_manifest.v2') throw new Error('Invalid Flow Profile manifest.');
+  return profile;
+}
+
+function flowAgyBaselineRelative(profile: ReturnType<typeof readFlowProfile>): string {
+  return profile?.antigravity_profile?.path === undefined
+    ? 'templates/antigravity/GEMINI.md'
+    : normalizeRelativePosixPath(profile.antigravity_profile.path);
+}
+
+export function resolveFlowAgyBaselineRelative(root: string, allowSymlinks: boolean): string {
+  return flowAgyBaselineRelative(readFlowProfile(root, allowSymlinks));
 }
 
 function readJsonFile(filePath: string): Record<string, unknown> | null {
@@ -372,8 +394,26 @@ function materializeAgyBaseline(input: {
   readonly installPath: string;
   readonly paths: AgyCarrierPaths;
   readonly allowSymlinks: boolean;
+  readonly env?: NodeJS.ProcessEnv;
 }): void {
   const root = input.installPath;
+  const profile = readFlowProfile(root, input.allowSymlinks);
+  const templateRelative = flowAgyBaselineRelative(profile);
+  if (fs.existsSync(path.join(root, templateRelative))) {
+    const template = resolveSafePackagePath(root, templateRelative, { allowSymlinks: input.allowSymlinks });
+    let codexTemplate: string | undefined;
+    if (typeof profile?.runtime_profile?.path === 'string') {
+      try {
+        const codexPath = resolveSafePackagePath(root, profile.runtime_profile.path, { allowSymlinks: input.allowSymlinks });
+        codexTemplate = fs.readFileSync(codexPath, 'utf8');
+      } catch {
+        // AGY projection can proceed independently of the Codex template.
+      }
+    }
+    const agyTemplate = fs.readFileSync(template, 'utf8');
+    if (agyTemplate.trim()) writeAgyBaseline(input.paths, agyTemplate, codexTemplate);
+  }
+
   const manifestRelative = 'templates/antigravity/baseline-manifest.json';
   if (!fs.existsSync(path.join(root, manifestRelative))) return;
   const manifestPath = resolveSafePackagePath(root, manifestRelative, {
@@ -381,32 +421,32 @@ function materializeAgyBaseline(input: {
   });
   const baselineManifest = readJsonFile(manifestPath);
   if (baselineManifest?.schema !== 'opl_flow_antigravity_baseline.v1') return;
-  const templateRelative = 'templates/antigravity/GEMINI.md';
-  if (!fs.existsSync(path.join(root, templateRelative))) return;
-  const templatePath = resolveSafePackagePath(root, templateRelative, {
-    allowSymlinks: input.allowSymlinks,
-  });
-  const template = fs.readFileSync(templatePath, 'utf8');
-  const currentGemini = fs.existsSync(input.paths.gemini_instructions_md)
-    ? fs.readFileSync(input.paths.gemini_instructions_md, 'utf8')
-    : null;
-  const currentAgents = fs.existsSync(input.paths.agents_instructions_md)
-    ? fs.readFileSync(input.paths.agents_instructions_md, 'utf8')
-    : null;
-  if (currentGemini === null || (!extractAgyBaseline(currentGemini) && currentGemini === currentAgents)) {
-    writeAtomicUtf8(input.paths.gemini_instructions_md, template, 0o600);
-  }
 
   const baselineSkills = Array.isArray(baselineManifest.skills) ? baselineManifest.skills : [];
   for (const rawSkill of baselineSkills) {
     if (!rawSkill || typeof rawSkill !== 'object') continue;
     const sk = rawSkill as Record<string, unknown>;
-    if (sk.source !== 'bundled_template' || typeof sk.id !== 'string' || typeof sk.template_path !== 'string') continue;
+    if (typeof sk.id !== 'string') continue;
     const skillId = assertSafeCodexPluginName(sk.id);
-    if (!fs.existsSync(path.join(root, sk.template_path))) continue;
-    const srcSkillPath = resolveSafePackagePath(root, sk.template_path, { allowSymlinks: input.allowSymlinks });
-    const destSkillPath = path.join(input.paths.agy_home, 'config', 'skills', skillId, 'SKILL.md');
-    writeAtomicUtf8(destSkillPath, fs.readFileSync(srcSkillPath, 'utf8'), 0o600);
+    const skillDir = path.join(input.paths.agy_home, 'config', 'skills', skillId);
+    if (sk.source === 'bundled_template' && typeof sk.template_path === 'string') {
+      if (!fs.existsSync(path.join(root, sk.template_path))) continue;
+      const source = resolveSafePackagePath(root, sk.template_path, { allowSymlinks: input.allowSymlinks });
+      writeAtomicUtf8(path.join(skillDir, 'SKILL.md'), fs.readFileSync(source, 'utf8'));
+    } else if (sk.source === 'external_owner_or_shared_agents_dir' && typeof sk.shared_agents_rel === 'string') {
+      const shared = normalizeRelativePosixPath(sk.shared_agents_rel);
+      if (!shared.startsWith('.agents/skills/')) continue;
+      const homeDir = (input.env ?? process.env).HOME?.trim() || os.homedir();
+      const source = path.join(homeDir, shared);
+      if (fs.existsSync(path.join(source, 'SKILL.md')) && !fs.lstatSync(skillDir, { throwIfNoEntry: false })) {
+        fs.mkdirSync(path.dirname(skillDir), { recursive: true, mode: 0o700 });
+        try {
+          fs.symlinkSync(source, skillDir, 'junction');
+        } catch {
+          // Sharing an optional local skill must leave core projection usable.
+        }
+      }
+    }
   }
   const plugins = Array.isArray(baselineManifest.plugins) ? baselineManifest.plugins : [];
   for (const entry of plugins) {
@@ -423,9 +463,13 @@ function materializeAgyBaseline(input: {
     const destination = path.join(input.paths.builtin_plugins_dir, plugin.id);
     const staged = path.join(input.paths.builtin_plugins_dir, `.opl-${plugin.id}-${crypto.randomUUID()}`);
     fs.mkdirSync(input.paths.builtin_plugins_dir, { recursive: true, mode: 0o700 });
-    copyCarrierResource(root, source, staged, input.allowSymlinks);
-    fs.rmSync(destination, { recursive: true, force: true });
-    fs.renameSync(staged, destination);
+    try {
+      copyCarrierResource(root, source, staged, input.allowSymlinks);
+      fs.rmSync(destination, { recursive: true, force: true });
+      fs.renameSync(staged, destination);
+    } finally {
+      fs.rmSync(staged, { recursive: true, force: true });
+    }
   }
 
   const fastRulesRelative = 'templates/antigravity/agy-fast-AGENTS.local.md';
@@ -452,26 +496,36 @@ function materializeAgyBaseline(input: {
   mergeAgyHooks(input.paths);
 }
 
-function mergeAgyHooks(paths: AgyCarrierPaths): void {
-  const previous = readJsonFile(paths.hooks_json) ?? {};
-  const hooks = Array.isArray(previous.hooks) ? previous.hooks as Record<string, unknown>[] : [];
-  const retained = hooks.filter((hook) => !['agy-env-pretool-guard', 'codex-supervisor-notifications', 'agy-fast-snapshot'].includes(String(hook.name)));
-  const guard = path.join(paths.agy_home, 'config', 'scripts', 'agy-pretool-guard.mjs');
-  if (fs.existsSync(guard)) retained.push({
-    name: 'agy-env-pretool-guard',
-    PreToolUse: [{ matcher: 'run_command|mcp_tool|mcp_agy-fast_fast_run_checks', hooks: [{ type: 'command', command: `node "${guard}"`, timeout: 5 }] }],
-  });
-  const supervisor = path.join(paths.builtin_plugins_dir, 'codex-supervisor');
-  if (fs.existsSync(supervisor)) {
-    const command = `node "${path.join(supervisor, 'hooks', 'codex-hook.mjs')}"`;
-    retained.push({ name: 'codex-supervisor-notifications', PreInvocation: [{ hooks: [{ type: 'command', command, timeout: 5 }] }], Stop: [{ hooks: [{ type: 'command', command, timeout: 5 }] }] });
+const FLOW_HOOK_IDS = ['agy-env-pretool-guard', 'codex-supervisor-notifications', 'agy-fast-snapshot'];
+
+function readUnmanagedAgyHooks(paths: AgyCarrierPaths): Record<string, unknown> {
+  const hooks = readJsonFile(paths.hooks_json) ?? {};
+  for (const id of FLOW_HOOK_IDS) delete hooks[id];
+  if (Array.isArray(hooks.hooks)) {
+    hooks.hooks = hooks.hooks.filter((hook) => !FLOW_HOOK_IDS.includes(hook?.name));
+    if (Array.isArray(hooks.hooks) && !hooks.hooks.length) delete hooks.hooks;
   }
-  const fast = path.join(paths.builtin_plugins_dir, 'agy-fast');
-  if (fs.existsSync(fast)) retained.push({
-    name: 'agy-fast-snapshot',
-    SessionStart: [{ hooks: [{ type: 'command', command: `PLUGIN_ROOT="${fast}" node "${path.join(fast, 'dist/session-start.mjs')}"`, timeout: 5 }] }],
+  return hooks;
+}
+
+function mergeAgyHooks(paths: AgyCarrierPaths): void {
+  const hooks = readUnmanagedAgyHooks(paths);
+  const nodeHook = (script: string) => ({
+    type: 'command',
+    command: process.platform === 'win32' ? `node "${script}"` : `node '${script.replaceAll("'", "'\"'\"'")}'`,
+    timeout: 5,
   });
-  writeAtomicUtf8(paths.hooks_json, `${JSON.stringify({ ...previous, hooks: retained }, null, 2)}\n`, 0o600);
+  const guard = path.join(paths.agy_home, 'config', 'scripts', 'agy-pretool-guard.mjs');
+  if (fs.existsSync(guard)) hooks['agy-env-pretool-guard'] = {
+    PreToolUse: [{ matcher: 'run_command|mcp_tool|mcp_agy-fast_fast_run_checks', hooks: [nodeHook(guard)] }],
+  };
+  const supervisor = path.join(paths.builtin_plugins_dir, 'codex-supervisor', 'hooks', 'codex-hook.mjs');
+  if (fs.existsSync(supervisor)) {
+    hooks['codex-supervisor-notifications'] = { PreInvocation: [nodeHook(supervisor)], Stop: [nodeHook(supervisor)] };
+  }
+  const fast = path.join(paths.builtin_plugins_dir, 'agy-fast', 'dist', 'session-start.mjs');
+  if (fs.existsSync(fast)) hooks['agy-fast-snapshot'] = { SessionStart: [nodeHook(fast)] };
+  writeAtomicUtf8(paths.hooks_json, `${JSON.stringify(hooks, null, 2)}\n`);
 }
 
 export function projectPackageToAgyCarrier(input: {
@@ -518,7 +572,9 @@ export function projectPackageToAgyCarrier(input: {
   };
   const mcpJson = buildCodexMcpJson(input.manifest, realInstall, allowSymlinks);
 
-  materializeAgyBaseline({ installPath: realInstall, paths, allowSymlinks });
+  if (input.manifest.identity.id === 'opl-flow') {
+    materializeAgyBaseline({ installPath: realInstall, paths, allowSymlinks, env: input.env });
+  }
 
   fs.mkdirSync(paths.plugins_dir, { recursive: true });
   const staging = fs.mkdtempSync(path.join(paths.plugins_dir, '.opl-agy-stage-'));
@@ -648,11 +704,8 @@ export function removeAgyCarrierProjection(input: {
       fs.rmSync(path.join(paths.builtin_plugins_dir, pluginId), { recursive: true, force: true });
     }
     fs.rmSync(path.join(paths.agy_home, 'config', 'scripts', 'agy-pretool-guard.mjs'), { force: true });
-    const priorHooks = readJsonFile(paths.hooks_json);
-    if (priorHooks) {
-      const hooks = Array.isArray(priorHooks.hooks) ? priorHooks.hooks as Record<string, unknown>[] : [];
-      priorHooks.hooks = hooks.filter((hook) => !['agy-env-pretool-guard', 'codex-supervisor-notifications', 'agy-fast-snapshot'].includes(String(hook.name)));
-      writeAtomicUtf8(paths.hooks_json, `${JSON.stringify(priorHooks, null, 2)}\n`, 0o600);
+    if (fs.existsSync(paths.hooks_json)) {
+      writeAtomicUtf8(paths.hooks_json, `${JSON.stringify(readUnmanagedAgyHooks(paths), null, 2)}\n`);
     }
     removed = true;
   }

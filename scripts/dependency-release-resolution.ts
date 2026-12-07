@@ -3,6 +3,9 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import semver from 'semver';
+import {
+  DEFAULT_MIRROR_CONNECT_TIMEOUT_MS, fetchRuntimeMirrorManifest, selectMirrorToolArtifact,
+} from '@opl/runway/runtime-mirror';
 
 export interface DependencyReleaseSource {
   kind: 'npm' | 'github-release' | 'json-manifest' | 'git-default' | 'node-index' | 'go-index';
@@ -11,6 +14,8 @@ export interface DependencyReleaseSource {
   package?: string;
   dist_tag?: string;
   asset?: string;
+  asset_overrides?: Record<string, string>;
+  runtime_mirror?: boolean;
   asset_pattern?: string;
   version_prefix?: string;
   version_path?: string;
@@ -47,6 +52,7 @@ export interface DependencyReleaseResolutionOptions {
   policy?: DependencyReleasePolicy;
   source?: DependencyReleaseSource;
   verifyArchive?: boolean;
+  env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   /** Disposable archive bytes only; release metadata is always resolved fresh. */
   archiveCacheDir?: string;
@@ -54,6 +60,8 @@ export interface DependencyReleaseResolutionOptions {
   githubApi?: (endpoint: string) => Promise<unknown>;
 }
 
+type MirrorManifest = Awaited<ReturnType<typeof fetchRuntimeMirrorManifest>>;
+type MirrorArtifact = ReturnType<typeof selectMirrorToolArtifact>;
 type Json = Record<string, any>;
 const policyUrl = new URL('../contracts/opl-framework/dependency-release-sources.json', import.meta.url);
 
@@ -81,6 +89,8 @@ function substitutions(platform: string, architecture: string, version = ''): Re
     go_arch: architecture === 'x64' ? 'amd64' : architecture,
     rust_arch: architecture === 'arm64' ? 'aarch64' : architecture === 'x64' ? 'x86_64' : architecture,
     rust_target: platform === 'darwin' ? 'apple-darwin' : platform === 'linux' ? 'unknown-linux-gnu' : 'pc-windows-msvc',
+    archive_ext: platform === 'win32' ? 'zip' : 'tar.gz',
+    jq_platform: platform === 'darwin' ? 'macos' : platform === 'win32' ? 'windows' : platform,
     office_platform: platform === 'darwin' ? 'mac' : platform === 'win32' ? 'win' : platform,
     exe_suffix: platform === 'win32' ? '.exe' : '',
   };
@@ -99,13 +109,21 @@ function httpsUrl(value: unknown): string {
   return url.href;
 }
 
-async function response(url: string, options: DependencyReleaseResolutionOptions): Promise<Response> {
-  const result = await (options.fetch ?? globalThis.fetch)(httpsUrl(url), {
-    signal: AbortSignal.timeout(options.timeoutMs ?? 120_000),
-    headers: { 'User-Agent': 'OPL-Dependency-Resolver', Accept: 'application/json' },
-  });
-  if (!result.ok) throw new Error(`Dependency source request failed (${result.status}): ${new URL(url).origin}${new URL(url).pathname}`);
-  return result;
+async function response(url: string, options: DependencyReleaseResolutionOptions, mirror = false): Promise<Response> {
+  const requestUrl = mirror ? url : httpsUrl(url);
+  const transferSignal = AbortSignal.timeout(options.timeoutMs ?? 120_000);
+  const connection = mirror ? new AbortController() : null;
+  const timer = connection && setTimeout(() => connection.abort(), DEFAULT_MIRROR_CONNECT_TIMEOUT_MS);
+  try {
+    const result = await (options.fetch ?? globalThis.fetch)(requestUrl, {
+      signal: connection ? AbortSignal.any([transferSignal, connection.signal]) : transferSignal,
+      headers: { 'User-Agent': 'OPL-Dependency-Resolver', Accept: 'application/json' },
+    });
+    if (!result.ok) throw new Error(`Dependency source request failed (${result.status}): ${new URL(url).origin}${new URL(url).pathname}`);
+    return result;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function json(url: string, options: DependencyReleaseResolutionOptions): Promise<Json> {
@@ -139,6 +157,7 @@ export function dependencyArchiveCachePath(url: string, cacheDir: string): strin
 async function fingerprint(
   url: string, expectedSha: string | undefined, expectedSize: number | undefined,
   integrity: string | undefined, options: DependencyReleaseResolutionOptions, outputFile?: string,
+  mirror?: string,
 ): Promise<{ archive_sha256: string; archive_size_bytes?: number }> {
   if (!outputFile && options.verifyArchive === false && expectedSha) {
     return { archive_sha256: expectedSha, ...(expectedSize === undefined ? {} : { archive_size_bytes: expectedSize }) };
@@ -195,9 +214,22 @@ async function fingerprint(
         }
       } catch { if (outputTemp) fs.rmSync(outputTemp, { force: true }); }
     }
-    const result = await response(url, options);
-    if (!result.body) throw new Error('Dependency archive has no response body.');
-    const verified = await consume(result.body as unknown as AsyncIterable<Uint8Array>, outputTemp ?? cacheTemp);
+    const download = async (archiveUrl: string, isMirror = false) => {
+      const result = await response(archiveUrl, options, isMirror);
+      if (!result.body) throw new Error('Dependency archive has no response body.');
+      return consume(result.body as unknown as AsyncIterable<Uint8Array>, outputTemp ?? cacheTemp);
+    };
+    let verified: Awaited<ReturnType<typeof download>> | undefined;
+    if (mirror) {
+      try {
+        verified = await download(mirror, true);
+      } catch {
+        for (const file of [outputTemp, cacheTemp]) {
+          if (file) { try { fs.rmSync(file, { force: true }); } catch { /* Disposable mirror bytes. */ } }
+        }
+      }
+    }
+    verified ??= await download(url);
     if (outputFile) fs.renameSync(outputTemp!, outputFile);
     if (cacheTemp && cacheFile) {
       try {
@@ -220,19 +252,22 @@ export async function fetchDependencyArchive(url: string, expectedSha256: string
   return fingerprint(httpsUrl(url), sha256(expectedSha256), undefined, undefined, options, path.resolve(outputFile));
 }
 
-async function npmArtifact(packageName: string, selector: string, options: DependencyReleaseResolutionOptions): Promise<Json> {
+async function npmArtifact(packageName: string, selector: string, options: DependencyReleaseResolutionOptions, mirror?: MirrorArtifact): Promise<Json> {
   const metadataUrl = `https://registry.npmjs.org/${encodeURIComponent(packageName)}/${encodeURIComponent(selector)}`;
   const data = await json(metadataUrl, options);
   if (!data.version || !data.dist?.tarball || !data.dist?.integrity) throw new Error('npm source is missing version, tarball or integrity.');
   const archiveUrl = httpsUrl(data.dist.tarball);
-  const bytes = await fingerprint(archiveUrl, sha256(data.dist.sha256), undefined, data.dist.integrity, options);
+  const trustedSha = sha256(data.dist.sha256);
+  const matchedMirror = mirror?.version === data.version && mirror.upstream_url === archiveUrl
+    && ((trustedSha && mirror.sha256 === trustedSha) || mirror.integrity === data.dist.integrity) ? mirror.url : undefined;
+  const bytes = await fingerprint(archiveUrl, trustedSha, undefined, data.dist.integrity, options, undefined, matchedMirror);
   return { package: packageName, version: data.version, tarball_url: archiveUrl, tarball_sha256: bytes.archive_sha256,
     tarball_size_bytes: bytes.archive_size_bytes, npm_integrity: data.dist.integrity, source_ref: metadataUrl, metadata: data };
 }
 
-async function resolveNpm(source: DependencyReleaseSource, options: DependencyReleaseResolutionOptions, platform: string, architecture: string): Promise<Partial<ResolvedDependencyRelease>> {
+async function resolveNpm(source: DependencyReleaseSource, options: DependencyReleaseResolutionOptions, platform: string, architecture: string, mirror: MirrorArtifact): Promise<Partial<ResolvedDependencyRelease>> {
   if (!source.package) throw new Error('npm dependency source is missing package identity.');
-  const artifact = await npmArtifact(source.package, source.dist_tag ?? 'latest', options);
+  const artifact = await npmArtifact(source.package, source.dist_tag ?? 'latest', options, mirror);
   const version = stableVersion(artifact.version, '');
   let resolvedCommit: string | undefined;
   if (source.source_commit_required) {
@@ -260,7 +295,7 @@ async function resolveNpm(source: DependencyReleaseSource, options: DependencyRe
     npm_integrity: artifact.npm_integrity, install_metadata: install };
 }
 
-async function resolveGithub(source: DependencyReleaseSource, options: DependencyReleaseResolutionOptions, platform: string, architecture: string): Promise<Partial<ResolvedDependencyRelease>> {
+async function resolveGithub(source: DependencyReleaseSource, options: DependencyReleaseResolutionOptions, platform: string, architecture: string, mirror: MirrorArtifact): Promise<Partial<ResolvedDependencyRelease>> {
   if (!source.repository) throw new Error('GitHub dependency source is missing repository identity.');
   const release = await github(`repos/${source.repository}/releases/latest`, options);
   if (release.prerelease || release.draft || !release.tag_name) throw new Error('GitHub latest source did not return a published stable release.');
@@ -278,7 +313,8 @@ async function resolveGithub(source: DependencyReleaseSource, options: Dependenc
     ({ asset, version } = matches[0]);
   } else {
     version = stableVersion(release.tag_name, source.version_prefix ?? 'v');
-    const name = expand(source.asset ?? '', substitutions(platform, architecture, version));
+    const selector = source.asset_overrides?.[`${platform}-${architecture}`] ?? source.asset ?? '';
+    const name = expand(selector, substitutions(platform, architecture, version));
     asset = assets.find((entry) => entry.name === name);
   }
   if (!asset?.browser_download_url) throw new Error(`Release has no selected platform archive for ${platform}/${architecture}.`);
@@ -289,10 +325,19 @@ async function resolveGithub(source: DependencyReleaseSource, options: Dependenc
     if (!/^[a-f0-9]{40}$/.test(commit.sha ?? '')) throw new Error('GitHub release tag is missing its required source commit.');
     resolvedCommit = commit.sha;
   }
-  const bytes = await fingerprint(archiveUrl, sha256(asset.digest), typeof asset.size === 'number' ? asset.size : undefined, undefined, options);
+  const trustedSha = sha256(asset.digest);
+  if (source.runtime_mirror && !trustedSha) throw new Error('Release is missing the selected asset SHA-256.');
+  const matchedMirror = mirror && mirror.version === version && mirror.sha256 === trustedSha
+    && mirror.upstream_url === archiveUrl ? mirror.url : undefined;
+  const bytes = await fingerprint(archiveUrl, trustedSha, typeof asset.size === 'number' ? asset.size : undefined,
+    undefined, options, undefined, matchedMirror);
+  const installMetadata = { ...source.install_metadata };
+  if (installMetadata.format === '{archive_ext}') {
+    installMetadata.format = /\.(tar\.gz|tar\.xz|zip)$/.exec(asset.name)?.[1];
+  }
   return { version, source_ref: release.html_url ?? `https://github.com/${source.repository}/releases/tag/${release.tag_name}`, ...(resolvedCommit ? { resolved_commit: resolvedCommit } : {}),
     archive_url: archiveUrl, ...bytes,
-    install_metadata: { ...source.install_metadata, release_tag: release.tag_name, asset_name: asset.name } };
+    install_metadata: { ...installMetadata, release_tag: release.tag_name, asset_name: asset.name } };
 }
 
 async function resolveManifest(source: DependencyReleaseSource, options: DependencyReleaseResolutionOptions, platform: string, architecture: string): Promise<Partial<ResolvedDependencyRelease>> {
@@ -351,15 +396,22 @@ async function resolveIndex(source: DependencyReleaseSource, options: Dependency
     ...await fingerprint(archiveUrl, file.sha256, file.size, undefined, options), install_metadata: source.install_metadata ?? {} };
 }
 
-export async function resolveDependencyRelease(dependencyId: string, options: DependencyReleaseResolutionOptions = {}): Promise<ResolvedDependencyRelease> {
+async function resolveRelease(
+  dependencyId: string,
+  options: DependencyReleaseResolutionOptions,
+  getMirror: () => Promise<MirrorManifest>,
+): Promise<ResolvedDependencyRelease> {
   const policy = options.policy ?? readDependencyReleasePolicy();
   const source = options.source ?? policy.sources[dependencyId];
   if (!source) throw new Error(`No authoritative release source configured for dependency ${dependencyId}.`);
   const platform = options.platform ?? process.platform;
   const architecture = options.architecture ?? process.arch;
+  const mirror = source.runtime_mirror
+    ? selectMirrorToolArtifact(await getMirror(), dependencyId, `${platform}-${architecture}`)
+    : null;
   let result: Partial<ResolvedDependencyRelease>;
-  if (source.kind === 'npm') result = await resolveNpm(source, options, platform, architecture);
-  else if (source.kind === 'github-release') result = await resolveGithub(source, options, platform, architecture);
+  if (source.kind === 'npm') result = await resolveNpm(source, options, platform, architecture, mirror);
+  else if (source.kind === 'github-release') result = await resolveGithub(source, options, platform, architecture, mirror);
   else if (source.kind === 'json-manifest') result = await resolveManifest(source, options, platform, architecture);
   else if (source.kind === 'git-default') {
     result = await resolveGit(source, options);
@@ -369,9 +421,19 @@ export async function resolveDependencyRelease(dependencyId: string, options: De
   return Object.freeze({ dependency_id: dependencyId, platform, architecture, install_metadata: {}, ...result }) as ResolvedDependencyRelease;
 }
 
+function mirrorForOperation(options: DependencyReleaseResolutionOptions): () => Promise<MirrorManifest> {
+  let manifest: Promise<MirrorManifest> | undefined;
+  return () => manifest ??= fetchRuntimeMirrorManifest(options.env, options.fetch).catch(() => null);
+}
+
+export async function resolveDependencyRelease(dependencyId: string, options: DependencyReleaseResolutionOptions = {}): Promise<ResolvedDependencyRelease> {
+  return resolveRelease(dependencyId, options, mirrorForOperation(options));
+}
+
 export async function resolveDependencyReleases(dependencyIds: string[], options: DependencyReleaseResolutionOptions = {}): Promise<ResolvedDependencyRelease[]> {
   if (new Set(dependencyIds).size !== dependencyIds.length) throw new Error('An operation must resolve each dependency identity only once.');
   // Freeze one source-policy snapshot for the operation; failures never reuse older targets.
   const policy = options.policy ?? readDependencyReleasePolicy();
-  return Promise.all(dependencyIds.map((id) => resolveDependencyRelease(id, { ...options, policy })));
+  const getMirror = mirrorForOperation(options);
+  return Promise.all(dependencyIds.map((id) => resolveRelease(id, { ...options, policy }, getMirror)));
 }

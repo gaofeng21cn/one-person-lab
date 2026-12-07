@@ -35,7 +35,7 @@ Package owner持有descriptor、runtime bytes、version和publication。native c
 
 `ordered_path_length_file_length_bytes` 的字节编码由 Framework 的 [`content-lock.ts`](../../packages/pack/src/build/content-lock.ts) 持有，并以 UTF-8、二进制内容和路径顺序的同一向量验证一致性。具有独立分发载体的调用方可通过 `opl pack build` / `verifyReleaseLock` 与内容锁保持一致；路径选择、identity 和 canonicalization 校验仍由实际调用方负责。
 
-依赖发布解析由 `scripts/resolve-dependency-releases.mjs` 消费 `contracts/opl-framework/dependency-release-sources.json`（需构建源码的依赖绑定 tag commit 或 npm `gitHead`）。`OPL_DEPENDENCY_ARCHIVE_CACHE_DIR` 仅缓存经精确 SHA-256/npm SRI 核验的工具原始归档；Hosted Package source 的归档解包基于 PAX/GNU 元数据校验成员路径与根目录包含性。
+依赖发布解析由 `scripts/resolve-dependency-releases.mjs` 消费 `contracts/opl-framework/dependency-release-sources.json`（需构建源码的依赖绑定 tag commit 或 npm `gitHead`）。`OPL_DL_MIRROR_BASE_URL` 指向运行依赖镜像，解析器从 `/runtime-deps/manifest.json` 查找与上游版本、归档和校验值一致的镜像资产。镜像超时、缺项或字节校验失败时直接使用上游。`OPL_DEPENDENCY_ARCHIVE_CACHE_DIR` 仅缓存经精确 SHA-256/npm SRI 核验的工具原始归档；Hosted Package source 的归档解包基于 PAX/GNU 元数据校验成员路径与根目录包含性。
 
 私有 Package 从其私有 owner 仓库运行统一发布器，使用该工作流自身的 `GITHUB_TOKEN`
 读取精确源码并访问私有 registry。跨仓公开分发已获明确授权的私有源码时，可使用单仓
