@@ -15,6 +15,7 @@ export interface DependencyReleaseSource {
   dist_tag?: string;
   asset?: string;
   asset_overrides?: Record<string, string>;
+  platform_releases?: Record<string, { repository: string; tag_prefix: string }>;
   runtime_mirror?: boolean;
   asset_pattern?: string;
   version_prefix?: string;
@@ -297,8 +298,19 @@ async function resolveNpm(source: DependencyReleaseSource, options: DependencyRe
 
 async function resolveGithub(source: DependencyReleaseSource, options: DependencyReleaseResolutionOptions, platform: string, architecture: string, mirror: MirrorArtifact): Promise<Partial<ResolvedDependencyRelease>> {
   if (!source.repository) throw new Error('GitHub dependency source is missing repository identity.');
-  const release = await github(`repos/${source.repository}/releases/latest`, options);
-  if (release.prerelease || release.draft || !release.tag_name) throw new Error('GitHub latest source did not return a published stable release.');
+  const upstream = await github(`repos/${source.repository}/releases/latest`, options);
+  if (upstream.prerelease || upstream.draft || !upstream.tag_name) throw new Error('GitHub latest source did not return a published stable release.');
+  let release = upstream;
+  const platformRelease = source.platform_releases?.[platform];
+  const assetRepository = platformRelease?.repository ?? source.repository;
+  if (platformRelease) {
+    const version = stableVersion(upstream.tag_name, source.version_prefix ?? 'v');
+    const tag = `${platformRelease.tag_prefix}${version}`;
+    release = await github(`repos/${assetRepository}/releases/tags/${encodeURIComponent(tag)}`, options);
+    if (release.tag_name !== tag || release.prerelease || release.draft) {
+      throw new Error(`GitHub platform source did not publish a stable release for ${platform}/${architecture} at ${version}.`);
+    }
+  }
   let version: string;
   let asset: Json | undefined;
   const assets: Json[] = release.assets ?? [];
@@ -312,7 +324,7 @@ async function resolveGithub(source: DependencyReleaseSource, options: Dependenc
     if (!matches[0]) throw new Error(`Release has no stable platform archive for ${platform}/${architecture}.`);
     ({ asset, version } = matches[0]);
   } else {
-    version = stableVersion(release.tag_name, source.version_prefix ?? 'v');
+    version = stableVersion(upstream.tag_name, source.version_prefix ?? 'v');
     const selector = source.asset_overrides?.[`${platform}-${architecture}`] ?? source.asset ?? '';
     const name = expand(selector, substitutions(platform, architecture, version));
     asset = assets.find((entry) => entry.name === name);
@@ -321,7 +333,7 @@ async function resolveGithub(source: DependencyReleaseSource, options: Dependenc
   const archiveUrl = httpsUrl(asset.browser_download_url);
   let resolvedCommit: string | undefined;
   if (source.source_commit_required) {
-    const commit = await github(`repos/${source.repository}/commits/${encodeURIComponent(release.tag_name)}`, options);
+    const commit = await github(`repos/${source.repository}/commits/${encodeURIComponent(upstream.tag_name)}`, options);
     if (!/^[a-f0-9]{40}$/.test(commit.sha ?? '')) throw new Error('GitHub release tag is missing its required source commit.');
     resolvedCommit = commit.sha;
   }
@@ -335,7 +347,7 @@ async function resolveGithub(source: DependencyReleaseSource, options: Dependenc
   if (installMetadata.format === '{archive_ext}') {
     installMetadata.format = /\.(tar\.gz|tar\.xz|zip)$/.exec(asset.name)?.[1];
   }
-  return { version, source_ref: release.html_url ?? `https://github.com/${source.repository}/releases/tag/${release.tag_name}`, ...(resolvedCommit ? { resolved_commit: resolvedCommit } : {}),
+  return { version, source_ref: release.html_url ?? `https://github.com/${assetRepository}/releases/tag/${release.tag_name}`, ...(resolvedCommit ? { resolved_commit: resolvedCommit } : {}),
     archive_url: archiveUrl, ...bytes,
     install_metadata: { ...installMetadata, release_tag: release.tag_name, asset_name: asset.name } };
 }
