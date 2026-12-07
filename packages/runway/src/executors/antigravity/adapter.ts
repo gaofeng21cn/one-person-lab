@@ -18,7 +18,12 @@ import {
   type StageExecutionRequest,
 } from '../spi.ts';
 import { buildAgyArgs, buildAgyEphemeralSettingsPayload } from './args.ts';
-import { parseAgyModelsOutput, resolveAgyBinary } from './binary.ts';
+import { agyRuntimeRoot, parseAgyModelsOutput, resolveAgyBinary } from './binary.ts';
+import {
+  acquireEngineLease,
+  markEngineSlotHealthy,
+  recordEngineLaunchFailure,
+} from '../engine-slots.ts';
 import { parseAgyStreamJsonLine, type AgyUsageTotals } from './events.ts';
 
 export interface AntigravityExecutorAdapterOptions {
@@ -107,7 +112,8 @@ export class AntigravityExecutorAdapter implements ExecutorAdapter {
     signal: AbortSignal,
   ): Promise<ExecutionOutcome> {
     const startMs = Date.now();
-    const bin = resolveAgyBinary(this.#options.binaryPath, this.#getEnv());
+    const env = this.#getEnv();
+    const bin = resolveAgyBinary(this.#options.binaryPath, env);
     if (!bin) {
       return {
         status: 'failed',
@@ -121,6 +127,10 @@ export class AntigravityExecutorAdapter implements ExecutorAdapter {
       };
     }
 
+    const runtimeRoot = bin.source === 'runtime' ? agyRuntimeRoot(env) : null;
+    const lease = runtimeRoot
+      ? await acquireEngineLease({ runtimeRoot, engineId: 'agy' }).catch(() => null)
+      : null;
     const settingsPayload = buildAgyEphemeralSettingsPayload(req);
     let ephemeralSettingsPath: string | undefined;
     let spoolFd: number | undefined;
@@ -145,7 +155,7 @@ export class AntigravityExecutorAdapter implements ExecutorAdapter {
       const graceMs = this.#options.gracefulInterruptMs ?? 10_000;
       const effectiveEnv = this.#getEnv();
 
-      return await new Promise<ExecutionOutcome>((resolve, reject) => {
+      const outcome = await new Promise<ExecutionOutcome>((resolve, reject) => {
         const child = spawn(bin.path, args, {
           cwd: req.workspace_root,
           env: effectiveEnv,
@@ -346,7 +356,21 @@ export class AntigravityExecutorAdapter implements ExecutorAdapter {
           });
         });
       });
+      if (runtimeRoot && lease && lease.version !== 'unmanaged') {
+        if (outcome.status === 'succeeded' || outcome.status === 'human_gate') {
+          await markEngineSlotHealthy({ runtimeRoot, engineId: 'agy', version: lease.version }).catch(() => {});
+        } else if (outcome.status === 'failed' && !signal.aborted) {
+          await recordEngineLaunchFailure({
+            runtimeRoot,
+            engineId: 'agy',
+            version: lease.version,
+            elapsedMs: Date.now() - startMs,
+          }).catch(() => {});
+        }
+      }
+      return outcome;
     } finally {
+      await lease?.release().catch(() => {});
       if (spoolFd !== undefined) {
         try {
           fs.closeSync(spoolFd);

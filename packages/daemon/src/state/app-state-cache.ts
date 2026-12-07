@@ -16,6 +16,7 @@ import { knowledgeSourceActions, projectKnowledgeSources } from '../rpc/knowledg
 import { projectAgyRuntime, projectApplicationManagement, projectCodexRuntime, readStorageLifecycle } from './settings-projection.ts';
 import { agyImportAction, agyInstallAction } from '../rpc/agy-runtime.ts';
 import { codexInstallAction } from '../rpc/codex-runtime.ts';
+import { engineRuntimeActions } from '../rpc/engine-runtime-actions.ts';
 import { connectionActions } from '../rpc/connection-actions.ts';
 import { gatewayAccountActions } from '../rpc/gateway-actions.ts';
 import { readCachedCloudPackageOverlay, readCloudSoftwareSourceSnapshot } from '../rpc/cloud-software-source.ts';
@@ -357,10 +358,10 @@ export class AppStateCache {
     const personalization = this.#personalizationReader.read(this.#packService);
     const now = Date.now();
     if (!this.#codexRuntimeCache || now - this.#codexRuntimeCache.readAt >= 1_000) {
-      this.#codexRuntimeCache = { readAt: Date.now(), projection: projectCodexRuntime() };
+      this.#codexRuntimeCache = { readAt: Date.now(), projection: projectCodexRuntime(gatewayStateDir) };
     }
     if (!this.#agyRuntimeCache || now - this.#agyRuntimeCache.readAt >= 5_000) {
-      this.#agyRuntimeCache = { readAt: Date.now(), projection: projectAgyRuntime() };
+      this.#agyRuntimeCache = { readAt: Date.now(), projection: projectAgyRuntime(gatewayStateDir) };
     }
     const codex = this.#codexRuntimeCache.projection;
     const gatewayPaths = withGatewayStateDirectory(gatewayStateDir, gatewayStorePaths);
@@ -447,7 +448,7 @@ export class AppStateCache {
         services: { runway },
         agent_packages: { ...agentPackages, sources },
         paths: { ...snapshot.app_state.paths, workspace_root: workspaceRoot, workspace_root_path: workspaceRoot.selected_path },
-        actions: [...(snapshot.app_state.actions ?? []), ...(account ? gatewayAccountActions : []), ...connectionActions, ...knowledgeSourceActions, ...softwareSourceActions, codexInstallAction, agyInstallAction, agyImportAction, ...(workspaceRoot.source === 'env' ? [] : [workspaceRootAction])],
+        actions: [...(snapshot.app_state.actions ?? []), ...(account ? gatewayAccountActions : []), ...connectionActions, ...knowledgeSourceActions, ...softwareSourceActions, codexInstallAction, agyInstallAction, agyImportAction, ...engineRuntimeActions, ...(workspaceRoot.source === 'env' ? [] : [workspaceRootAction])],
         codex_personalization: personalization,
         settings_control_center: {
           status_summary: {
@@ -468,6 +469,8 @@ export class AppStateCache {
               runtime_root: codex.runtime_root,
               packages_root: this.#packService.packagesRoot,
               package_cache_root: this.#packService.cacheRoot,
+              engine_source: codex.engine_source_preference,
+              auto_update_engines: codex.auto_update_engines,
             },
             ...(account && { opl_gateway_account: account }),
           },

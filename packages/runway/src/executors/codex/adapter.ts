@@ -21,7 +21,12 @@ import {
   effectiveSandboxMode,
   splitProviderModel,
 } from './args.ts';
-import { resolveCodexBinary } from './binary.ts';
+import { codexRuntimeRoot, resolveCodexBinary } from './binary.ts';
+import {
+  acquireEngineLease,
+  markEngineSlotHealthy,
+  recordEngineLaunchFailure,
+} from '../engine-slots.ts';
 import type { CodexTokenUsage } from './events.ts';
 import { analyzeCodexSessionJsonl, recoverCodexExecOutputFromSession } from './recovery.ts';
 import { runCodexCommandStreaming } from './transport.ts';
@@ -122,7 +127,8 @@ export class CodexExecutorAdapter implements ExecutorAdapter {
     signal: AbortSignal,
   ): Promise<ExecutionOutcome> {
     const startMs = Date.now();
-    const bin = resolveCodexBinary(this.#options.binaryPath, this.#getEnv());
+    const env = this.#getEnv();
+    const bin = resolveCodexBinary(this.#options.binaryPath, env);
     if (!bin) {
       return {
         status: 'failed',
@@ -136,16 +142,41 @@ export class CodexExecutorAdapter implements ExecutorAdapter {
       };
     }
 
+    const runtimeRoot = bin.source === 'runtime' ? codexRuntimeRoot(env) : null;
+    const lease = runtimeRoot
+      ? await acquireEngineLease({ runtimeRoot, engineId: 'codex' }).catch(() => null)
+      : null;
+
     const transport =
       req.metadata?.transport === 'app-server' || this.#options.defaultTransport === 'app-server'
         ? 'app-server'
         : 'exec';
 
-    if (transport === 'app-server') {
-      return await this.#executeViaAppServer(bin.path, req, emit, signal, startMs);
-    }
+    try {
+      const outcome = transport === 'app-server'
+        ? await this.#executeViaAppServer(bin.path, req, emit, signal, startMs)
+        : await this.#executeViaExec(bin.path, req, emit, signal, startMs);
 
-    return await this.#executeViaExec(bin.path, req, emit, signal, startMs);
+      if (runtimeRoot && lease && lease.version !== 'unmanaged') {
+        if (outcome.status === 'succeeded') {
+          await markEngineSlotHealthy({ runtimeRoot, engineId: 'codex', version: lease.version }).catch(() => {});
+        } else if (
+          outcome.status === 'failed'
+          && !signal.aborted
+          && outcome.error?.code !== 'UNSUPPORTED_TOOL_PROTOCOL'
+        ) {
+          await recordEngineLaunchFailure({
+            runtimeRoot,
+            engineId: 'codex',
+            version: lease.version,
+            elapsedMs: Date.now() - startMs,
+          }).catch(() => {});
+        }
+      }
+      return outcome;
+    } finally {
+      await lease?.release().catch(() => {});
+    }
   }
 
   async #executeViaExec(

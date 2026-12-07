@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { isExecutableFile, isProcessAlive } from '@opl/core';
 
@@ -27,12 +27,14 @@ export interface EngineLeaseHandle {
 interface EngineHealthState {
   readonly schema: 'opl_engine_slot_health.v1';
   readonly failures: Record<string, { consecutive: number; last_failed_at: string; quarantined?: boolean }>;
+  readonly verified_healthy?: Record<string, string>;
 }
 
 export interface EngineSlotInspection {
   readonly engine_id: ManagedEngineId;
   readonly current_version: string | null;
   readonly previous_version: string | null;
+  readonly current_verified_healthy: boolean;
   readonly installed_versions: readonly string[];
   readonly active_leases: readonly { version: string; pid: number }[];
   readonly quarantined_versions: readonly string[];
@@ -40,6 +42,7 @@ export interface EngineSlotInspection {
 
 const HEALTH_FAILURE_WINDOW_MS = 10_000;
 const QUARANTINE_FAILURE_THRESHOLD = 2;
+const ORPHAN_STAGING_TTL_MS = 60 * 60_000;
 
 function sanitizeVersionSegment(raw: string): string {
   const trimmed = raw.trim();
@@ -78,6 +81,24 @@ function readPointerVersion(pointerPath: string): string | null {
   }
 }
 
+export function readActiveEngineSlotReceipt(
+  runtimeRoot: string,
+  engineId: ManagedEngineId,
+): EngineSlotReceipt | null {
+  const currentVer = readPointerVersion(path.join(engineRootDir(runtimeRoot, engineId), 'current'));
+  if (!currentVer) return null;
+  const receiptPath = path.join(engineVersionsDir(runtimeRoot, engineId), currentVer, 'engine-receipt.json');
+  try {
+    const parsed = JSON.parse(readFileSync(receiptPath, 'utf8')) as EngineSlotReceipt;
+    if (parsed?.schema === 'opl_engine_slot_receipt.v1' && parsed.engine_id === engineId) {
+      return parsed;
+    }
+  } catch {
+    // Missing or unreadable receipt.
+  }
+  return null;
+}
+
 async function atomicReplaceSymlink(linkPath: string, targetRelative: string, type: 'dir' | 'file'): Promise<void> {
   const dir = path.dirname(linkPath);
   await fs.mkdir(dir, { recursive: true });
@@ -96,7 +117,13 @@ function readHealthState(runtimeRoot: string, engineId: ManagedEngineId): Engine
   try {
     const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as EngineHealthState;
     if (parsed?.schema === 'opl_engine_slot_health.v1' && parsed.failures && typeof parsed.failures === 'object') {
-      return parsed;
+      return {
+        schema: 'opl_engine_slot_health.v1',
+        failures: parsed.failures,
+        ...(parsed.verified_healthy && typeof parsed.verified_healthy === 'object'
+          ? { verified_healthy: parsed.verified_healthy }
+          : {}),
+      };
     }
   } catch {
     // Missing health state defaults to clean.
@@ -207,15 +234,100 @@ async function linkCompatibilityShim(
   return compatBin;
 }
 
+async function cleanLegacyAndOrphanArtifacts(
+  runtimeRoot: string,
+  engineId: ManagedEngineId,
+): Promise<string[]> {
+  const cleaned: string[] = [];
+  const now = Date.now();
+
+  // 1. Orphan staging directories older than 1 hour
+  const stagingDir = path.join(runtimeRoot, 'staging');
+  if (existsSync(stagingDir)) {
+    for (const entry of readdirSync(stagingDir, { withFileTypes: true })) {
+      const full = path.join(stagingDir, entry.name);
+      try {
+        const st = lstatSync(full);
+        if (now - st.mtimeMs > ORPHAN_STAGING_TTL_MS) {
+          await fs.rm(full, { recursive: true, force: true });
+          cleaned.push(`staging/${entry.name}`);
+        }
+      } catch {
+        // Ignore concurrent cleanup.
+      }
+    }
+  }
+
+  // 2. Legacy Codex generations (runtime/generations/codex-*) once current/bin/codex points to engine-slots
+  if (engineId === 'codex') {
+    const compatBin = path.join(runtimeRoot, 'current', 'bin', engineBinaryName('codex'));
+    let activeRealTarget: string | null = null;
+    try {
+      if (existsSync(compatBin)) {
+        activeRealTarget = await fs.realpath(compatBin);
+      }
+    } catch {
+      activeRealTarget = null;
+    }
+
+    const legacyGenDir = path.join(runtimeRoot, 'generations');
+    if (existsSync(legacyGenDir)) {
+      for (const entry of readdirSync(legacyGenDir, { withFileTypes: true })) {
+        const full = path.join(legacyGenDir, entry.name);
+        try {
+          if (entry.name.startsWith('.prepare-codex-')) {
+            const st = statSync(full, { throwIfNoEntry: false });
+            if (st && now - st.mtimeMs > ORPHAN_STAGING_TTL_MS) {
+              await fs.rm(full, { recursive: true, force: true });
+              cleaned.push(`generations/${entry.name}`);
+            }
+            continue;
+          }
+          if (!entry.isDirectory() || !entry.name.startsWith('codex-')) continue;
+          const realGen = await fs.realpath(full).catch(() => full);
+          if (activeRealTarget && (activeRealTarget === realGen || activeRealTarget.startsWith(realGen + path.sep))) {
+            continue;
+          }
+          await fs.rm(full, { recursive: true, force: true });
+          cleaned.push(`generations/${entry.name}`);
+        } catch {
+          // Ignore concurrent cleanup.
+        }
+      }
+    }
+
+    // Clean retired pending-codex-generation.unavailable-*.json markers
+    if (existsSync(runtimeRoot)) {
+      for (const entry of readdirSync(runtimeRoot, { withFileTypes: true })) {
+        if (entry.isFile() && /^pending-codex-generation\.unavailable-.*\.json$/.test(entry.name)) {
+          await fs.rm(path.join(runtimeRoot, entry.name), { force: true });
+          cleaned.push(entry.name);
+        }
+      }
+    }
+  }
+
+  return cleaned;
+}
+
 export async function gcEngineSlots(
   runtimeRoot: string,
   engineId: ManagedEngineId,
-): Promise<{ removed: string[]; retained: string[] }> {
+): Promise<{ removed: string[]; retained: string[]; cleanedArtifacts?: string[] }> {
+  const cleanedArtifacts = await cleanLegacyAndOrphanArtifacts(runtimeRoot, engineId);
   const versionsDir = engineVersionsDir(runtimeRoot, engineId);
-  if (!existsSync(versionsDir)) return { removed: [], retained: [] };
+  if (!existsSync(versionsDir)) return { removed: [], retained: [], cleanedArtifacts };
   const root = engineRootDir(runtimeRoot, engineId);
   const currentVer = readPointerVersion(path.join(root, 'current'));
-  const previousVer = readPointerVersion(path.join(root, 'previous'));
+  const previousLink = path.join(root, 'previous');
+  let previousVer = readPointerVersion(previousLink);
+
+  // Repair dangling previous symlink if its target directory was already deleted.
+  if (previousVer && !existsSync(path.join(versionsDir, previousVer))) {
+    await fs.rm(previousLink, { force: true });
+    previousVer = null;
+  }
+
   const leases = await listActiveEngineLeases(runtimeRoot, engineId);
   const leasedVersions = new Set(leases.map((item) => item.version));
 
@@ -235,7 +347,91 @@ export async function gcEngineSlots(
     await fs.rm(path.join(versionsDir, entry.name), { recursive: true, force: true });
     removed.push(entry.name);
   }
-  return { removed, retained };
+  return { removed, retained, cleanedArtifacts };
+}
+
+/**
+ * Prunes the `previous` rollback slot once `current` has been verified healthy in live usage
+ * and no active PID lease holds `previous`, ensuring steady-state disk footprint stays at 1 copy.
+ */
+export async function pruneVerifiedPreviousSlot(input: {
+  readonly runtimeRoot: string;
+  readonly engineId: ManagedEngineId;
+  readonly force?: boolean;
+}): Promise<{ prunedVersion: string | null; skippedReason?: string }> {
+  const root = engineRootDir(input.runtimeRoot, input.engineId);
+  const versionsDir = engineVersionsDir(input.runtimeRoot, input.engineId);
+  const currentLink = path.join(root, 'current');
+  const previousLink = path.join(root, 'previous');
+  const currentVer = readPointerVersion(currentLink);
+  const previousVer = readPointerVersion(previousLink);
+
+  if (!previousVer) {
+    return { prunedVersion: null, skippedReason: 'no_previous_slot' };
+  }
+  if (previousVer === currentVer) {
+    await fs.rm(previousLink, { force: true });
+    return { prunedVersion: null, skippedReason: 'previous_equals_current' };
+  }
+
+  if (!input.force) {
+    const health = readHealthState(input.runtimeRoot, input.engineId);
+    if (!currentVer || !health.verified_healthy?.[currentVer]) {
+      return { prunedVersion: null, skippedReason: 'current_not_yet_verified_healthy' };
+    }
+  }
+
+  const leases = await listActiveEngineLeases(input.runtimeRoot, input.engineId);
+  if (leases.some((l) => l.version === previousVer)) {
+    return { prunedVersion: null, skippedReason: 'previous_slot_leased' };
+  }
+
+  // Atomically remove the previous pointer first so no reader observes a dangling symlink, then remove the slot dir.
+  await fs.rm(previousLink, { force: true });
+  const prevDir = path.join(versionsDir, previousVer);
+  if (existsSync(prevDir)) {
+    await fs.rm(prevDir, { recursive: true, force: true });
+  }
+  return { prunedVersion: previousVer };
+}
+
+export async function markEngineSlotHealthy(input: {
+  readonly runtimeRoot: string;
+  readonly engineId: ManagedEngineId;
+  readonly version?: string;
+}): Promise<{ verifiedVersion: string | null; prunedPreviousVersion: string | null }> {
+  const root = engineRootDir(input.runtimeRoot, input.engineId);
+  const currentVer = input.version
+    ? sanitizeVersionSegment(input.version)
+    : readPointerVersion(path.join(root, 'current'));
+  if (!currentVer) {
+    return { verifiedVersion: null, prunedPreviousVersion: null };
+  }
+
+  const health = readHealthState(input.runtimeRoot, input.engineId);
+  const nextFailures = { ...health.failures };
+  if (nextFailures[currentVer] && !nextFailures[currentVer]!.quarantined) {
+    delete nextFailures[currentVer];
+  }
+  const nextVerified = {
+    ...(health.verified_healthy ?? {}),
+    [currentVer]: new Date().toISOString(),
+  };
+
+  await writeHealthState(input.runtimeRoot, input.engineId, {
+    schema: 'opl_engine_slot_health.v1',
+    failures: nextFailures,
+    verified_healthy: nextVerified,
+  });
+
+  const pruned = await pruneVerifiedPreviousSlot({
+    runtimeRoot: input.runtimeRoot,
+    engineId: input.engineId,
+  });
+  return {
+    verifiedVersion: currentVer,
+    prunedPreviousVersion: pruned.prunedVersion,
+  };
 }
 
 export async function stageAndActivateEngineSlot(input: {
@@ -251,7 +447,7 @@ export async function stageAndActivateEngineSlot(input: {
   readonly previousVersion: string | null;
   readonly slotDir: string;
   readonly compatBinaryPath: string;
-  readonly gc: { removed: string[]; retained: string[] };
+  readonly gc: { removed: string[]; retained: string[]; cleanedArtifacts?: string[] };
 }> {
   const safeVersion = sanitizeVersionSegment(input.version);
   const root = engineRootDir(input.runtimeRoot, input.engineId);
@@ -263,12 +459,22 @@ export async function stageAndActivateEngineSlot(input: {
     throw new Error(`Staged ${input.engineId} binary is not executable: ${candidateBin}`);
   }
 
+  const currentLink = path.join(root, 'current');
+  const previousLink = path.join(root, 'previous');
+  const oldCurrent = readPointerVersion(currentLink);
+
   let slotVersion = safeVersion;
   let slotDir = path.join(versionsDir, slotVersion);
   if (existsSync(slotDir)) {
-    // Preserve any existing directory (especially if leased by a running session) under a unique revision suffix.
-    slotVersion = `${safeVersion}-${crypto.randomUUID().slice(0, 6)}`;
-    slotDir = path.join(versionsDir, slotVersion);
+    const leases = await listActiveEngineLeases(input.runtimeRoot, input.engineId);
+    const isLeasedOrActive = oldCurrent === slotVersion || leases.some((l) => l.version === slotVersion);
+    if (isLeasedOrActive) {
+      // Preserve any existing directory leased by a running session under a unique revision suffix.
+      slotVersion = `${safeVersion}-${crypto.randomUUID().slice(0, 6)}`;
+      slotDir = path.join(versionsDir, slotVersion);
+    } else {
+      await fs.rm(slotDir, { recursive: true, force: true });
+    }
   }
 
   const receipt: EngineSlotReceipt = {
@@ -288,10 +494,6 @@ export async function stageAndActivateEngineSlot(input: {
     { mode: 0o600 },
   );
 
-  const currentLink = path.join(root, 'current');
-  const previousLink = path.join(root, 'previous');
-  const oldCurrent = readPointerVersion(currentLink);
-
   if (oldCurrent && oldCurrent !== slotVersion && existsSync(path.join(versionsDir, oldCurrent))) {
     await atomicReplaceSymlink(previousLink, path.join('versions', oldCurrent), 'dir');
   }
@@ -303,13 +505,17 @@ export async function stageAndActivateEngineSlot(input: {
     input.binaryRelPath,
   );
 
-  // Clear stale failure count when a fresh version is activated.
+  // Clear stale failure count and reset verified_healthy for the newly staged version so rollback window stays armed.
   const health = readHealthState(input.runtimeRoot, input.engineId);
-  if (health.failures[slotVersion]) {
-    const nextFailures = { ...health.failures };
-    delete nextFailures[slotVersion];
-    await writeHealthState(input.runtimeRoot, input.engineId, { ...health, failures: nextFailures });
-  }
+  const nextFailures = { ...health.failures };
+  delete nextFailures[slotVersion];
+  const nextVerified = { ...(health.verified_healthy ?? {}) };
+  delete nextVerified[slotVersion];
+  await writeHealthState(input.runtimeRoot, input.engineId, {
+    schema: 'opl_engine_slot_health.v1',
+    failures: nextFailures,
+    verified_healthy: nextVerified,
+  });
 
   const gc = await gcEngineSlots(input.runtimeRoot, input.engineId);
   return {
@@ -336,6 +542,7 @@ export async function rollbackEngineSlot(input: {
   }
   const prevDir = path.join(versionsDir, previousVer);
   if (!existsSync(prevDir)) {
+    await fs.rm(previousLink, { force: true });
     return { rolledBack: false, activeVersion: currentVer, failedVersion: currentVer };
   }
   let binaryRelPath = path.join('bin', engineBinaryName(input.engineId));
@@ -378,6 +585,7 @@ export async function recordEngineLaunchFailure(input: {
         quarantined,
       },
     },
+    ...(health.verified_healthy ? { verified_healthy: health.verified_healthy } : {}),
   });
   if (quarantined) {
     const rb = await rollbackEngineSlot({ runtimeRoot: input.runtimeRoot, engineId: input.engineId });
@@ -408,10 +616,16 @@ export async function inspectEngineSlots(input: {
     .filter(([, rec]) => rec.quarantined === true)
     .map(([ver]) => ver)
     .sort();
+  const currentVer = readPointerVersion(path.join(root, 'current'));
+  let previousVer = readPointerVersion(path.join(root, 'previous'));
+  if (previousVer && !installedVersions.includes(previousVer)) {
+    previousVer = null;
+  }
   return {
     engine_id: input.engineId,
-    current_version: readPointerVersion(path.join(root, 'current')),
-    previous_version: readPointerVersion(path.join(root, 'previous')),
+    current_version: currentVer,
+    previous_version: previousVer,
+    current_verified_healthy: Boolean(currentVer && health.verified_healthy?.[currentVer]),
     installed_versions: installedVersions,
     active_leases: leases.map((l) => ({ version: l.version, pid: l.pid })),
     quarantined_versions: quarantined,
