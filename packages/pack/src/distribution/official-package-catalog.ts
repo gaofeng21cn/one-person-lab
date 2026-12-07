@@ -88,11 +88,28 @@ function parseEntries(raw: unknown): Map<string, OfficialPackageCatalogEntry> {
 
 export function readCachedOfficialPackageCatalog(db: SqliteDb) {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'opl_package_catalog_cache'").get()) return null;
-  const row = db.prepare('SELECT catalog_json, fetched_at FROM opl_package_catalog_cache WHERE catalog_id = ?')
-    .get('public-registry:opl') as { catalog_json: string; fetched_at: string } | undefined;
+  const cols = new Set(
+    (db.prepare('PRAGMA table_info(opl_package_catalog_cache)').all() as Array<{ name?: string }>).map(c => c.name),
+  );
+  const selectCols = cols.has('etag') && cols.has('etag_source')
+    ? 'catalog_json, fetched_at, etag, etag_source'
+    : 'catalog_json, fetched_at';
+  const row = db.prepare(`SELECT ${selectCols} FROM opl_package_catalog_cache WHERE catalog_id = ?`)
+    .get('public-registry:opl') as {
+      catalog_json: string;
+      fetched_at: string;
+      etag?: string | null;
+      etag_source?: string | null;
+    } | undefined;
   if (!row) return null;
-  try { return { entries: parseEntries(JSON.parse(row.catalog_json)), fetchedAt: row.fetched_at }; }
-  catch { return null; }
+  try {
+    return {
+      entries: parseEntries(JSON.parse(row.catalog_json)),
+      fetchedAt: row.fetched_at,
+      etag: typeof row.etag === 'string' && row.etag ? row.etag : null,
+      etagSource: row.etag_source === 'mirror' || row.etag_source === 'upstream' ? row.etag_source : null,
+    };
+  } catch { return null; }
 }
 
 export async function readOfficialCatalogSelection(options: OfficialPackageCatalogOptions = {}) {
@@ -104,8 +121,12 @@ export async function readOfficialCatalogSelection(options: OfficialPackageCatal
       for (const [id, entry] of entries) if (entry.visibility === 'public') seed.set(id, entry);
     } catch { /* An absent or invalid seed cannot accelerate an online install. */ }
   }
+  const cached = options.db ? readCachedOfficialPackageCatalog(options.db) : null;
   let index: unknown;
   let online: Map<string, OfficialPackageCatalogEntry> | undefined;
+  let notModified = false;
+  let responseEtag: string | null = null;
+  let responseSource: 'mirror' | 'upstream' | null = null;
   const fetchImpl = options.fetchImpl ?? fetch;
   const mirrorOrigin = effectiveMirrorOrigin({
     mirrorOrigin: options.mirrorOrigin,
@@ -115,29 +136,56 @@ export async function readOfficialCatalogSelection(options: OfficialPackageCatal
   try {
     if (mirrorOrigin) {
       try {
+        const headers = cached?.etag && cached.etagSource === 'mirror'
+          ? { 'If-None-Match': cached.etag }
+          : undefined;
         const mirrorRes = await fetchImpl(`${mirrorOrigin}/catalog/catalog-index.json`, {
+          ...(headers ? { headers } : {}),
           signal: catalogSignal(5_000, options.signal),
         });
-        if (!mirrorRes.ok) {
-          throw new PackError('PACK_DOWNLOAD_FAILED', `Mirror Package catalog returned HTTP ${mirrorRes.status}.`);
+        if (mirrorRes.status === 304 && cached) {
+          online = new Map(cached.entries);
+          notModified = true;
+          responseEtag = mirrorRes.headers?.get('etag') ?? cached.etag;
+          responseSource = 'mirror';
+        } else {
+          if (!mirrorRes.ok) {
+            throw new PackError('PACK_DOWNLOAD_FAILED', `Mirror Package catalog returned HTTP ${mirrorRes.status}.`);
+          }
+          const candidate = await mirrorRes.json();
+          online = parseEntries(candidate);
+          index = candidate;
+          responseEtag = mirrorRes.headers?.get('etag') ?? null;
+          responseSource = 'mirror';
         }
-        const candidate = await mirrorRes.json();
-        online = parseEntries(candidate);
-        index = candidate;
       } catch {
         options.signal?.throwIfAborted();
         online = undefined;
       }
     }
     if (!online) {
-      const response = await fetchImpl(catalogRoot + 'catalog-index.json', { signal: catalogSignal(10_000, options.signal) });
-      if (!response.ok) throw new PackError('PACK_DOWNLOAD_FAILED', 'Official Package catalog returned HTTP ' + response.status + '.');
-      index = await response.json();
-      online = parseEntries(index);
+      const headers = cached?.etag && cached.etagSource === 'upstream'
+        ? { 'If-None-Match': cached.etag }
+        : undefined;
+      const response = await fetchImpl(catalogRoot + 'catalog-index.json', {
+        ...(headers ? { headers } : {}),
+        signal: catalogSignal(10_000, options.signal),
+      });
+      if (response.status === 304 && cached) {
+        online = new Map(cached.entries);
+        notModified = true;
+        responseEtag = response.headers?.get('etag') ?? cached.etag;
+        responseSource = 'upstream';
+      } else {
+        if (!response.ok) throw new PackError('PACK_DOWNLOAD_FAILED', 'Official Package catalog returned HTTP ' + response.status + '.');
+        index = await response.json();
+        online = parseEntries(index);
+        responseEtag = response.headers?.get('etag') ?? null;
+        responseSource = 'upstream';
+      }
     }
   } catch (error) {
     options.signal?.throwIfAborted();
-    const cached = options.db && readCachedOfficialPackageCatalog(options.db);
     if (!seed.size && !cached) throw error;
     const entries = new Map(cached ? cached.entries : []);
     for (const [id, entry] of seed) if (entries.get(id)?.visibility !== 'authorized_only') entries.set(id, entry);
@@ -147,9 +195,15 @@ export async function readOfficialCatalogSelection(options: OfficialPackageCatal
     const fetchedAt = (options.nowIso ?? (() => new Date().toISOString()))();
     initializeCatalogCache(options.db);
     txImmediate(options.db, db => {
-      db.prepare('INSERT INTO opl_package_catalog_cache (catalog_id, catalog_json, fetched_at) '
-        + 'VALUES (?, ?, ?) ON CONFLICT(catalog_id) DO UPDATE SET catalog_json = excluded.catalog_json, fetched_at = excluded.fetched_at')
-        .run('public-registry:opl', JSON.stringify(index), fetchedAt);
+      if (notModified) {
+        db.prepare('UPDATE opl_package_catalog_cache SET fetched_at = ?, etag = ?, etag_source = ? WHERE catalog_id = ?')
+          .run(fetchedAt, responseEtag, responseSource, 'public-registry:opl');
+      } else {
+        db.prepare('INSERT INTO opl_package_catalog_cache (catalog_id, catalog_json, fetched_at, etag, etag_source) '
+          + 'VALUES (?, ?, ?, ?, ?) ON CONFLICT(catalog_id) DO UPDATE SET '
+          + 'catalog_json = excluded.catalog_json, fetched_at = excluded.fetched_at, etag = excluded.etag, etag_source = excluded.etag_source')
+          .run('public-registry:opl', JSON.stringify(index), fetchedAt, responseEtag, responseSource);
+      }
     });
   }
   for (const [id, entry] of seed) {
@@ -168,8 +222,14 @@ export async function readOfficialPackageCatalog(options: OfficialPackageCatalog
 
 function initializeCatalogCache(db: SqliteDb): void {
   db.exec(`CREATE TABLE IF NOT EXISTS opl_package_catalog_cache (
-    catalog_id TEXT PRIMARY KEY, catalog_json TEXT NOT NULL, fetched_at TEXT NOT NULL
+    catalog_id TEXT PRIMARY KEY, catalog_json TEXT NOT NULL, fetched_at TEXT NOT NULL,
+    etag TEXT, etag_source TEXT
   )`);
+  const cols = new Set(
+    (db.prepare('PRAGMA table_info(opl_package_catalog_cache)').all() as Array<{ name?: string }>).map(c => c.name),
+  );
+  if (!cols.has('etag')) db.exec('ALTER TABLE opl_package_catalog_cache ADD COLUMN etag TEXT');
+  if (!cols.has('etag_source')) db.exec('ALTER TABLE opl_package_catalog_cache ADD COLUMN etag_source TEXT');
 }
 
 export function officialPackagePrivateSourceId(entry: OfficialPackageCatalogEntry): string | null {

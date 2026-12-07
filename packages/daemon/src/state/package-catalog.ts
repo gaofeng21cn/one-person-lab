@@ -343,7 +343,7 @@ export class OfficialSoftwareCatalog {
       const runtimeRoot = officialPackageRuntimeRoot(this.#options);
       const { entries, online } = await readOfficialCatalogSelection({ ...this.#options, runtimeRoot });
       this.#snapshot = this.#project(entries, runtimeRoot, online);
-      this.#refreshAfter = Date.now() + (online ? 5 * 60_000 : 30_000);
+      this.#refreshAfter = Date.now() + (online ? 15 * 60_000 : 30_000);
     } catch {
       const previous = this.#snapshot;
       const status = ['ready', 'stale'].includes(previous.status) ? 'stale' : 'unavailable';
