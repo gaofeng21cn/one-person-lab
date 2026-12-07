@@ -13,6 +13,13 @@ import { pickBoolean, pickNumber, pickRecord, pickString } from '../../utils/nor
 import { executeAppPackageAction } from '../app-package-actions.ts';
 import { agyImportAction, agyInstallAction, executeAgyImport, executeAgyInstall, readAgyRuntime } from '../agy-runtime.ts';
 import { activateAppCodexRuntime, codexInstallAction, executeCodexInstall, readCodexRuntime } from '../codex-runtime.ts';
+import {
+  enginePreferencesSetAction,
+  enginesCheckUpdatesAction,
+  executeEnginePreferencesSet,
+  executeEnginesCheckUpdates,
+  readEnginesStatus,
+} from '../engine-runtime-actions.ts';
 import { connectionActions, executeConnectionAction } from '../connection-actions.ts';
 import { requireClientContext, requireTrustedHost } from '../context.ts';
 import { executeGatewayAction, gatewayAccountActions } from '../gateway-actions.ts';
@@ -50,6 +57,28 @@ export function registerAppRoutes(handlers: Map<string, RpcHandler>, runtime: Da
   handlers.set('app.agyRuntime.get', (_params, conn) => {
     requireTrustedHost(conn, 'app.agyRuntime.get');
     return readAgyRuntime();
+  });
+  handlers.set('app.engines.get', async (_params, conn) => {
+    requireTrustedHost(conn, 'app.engines.get');
+    return readEnginesStatus(runtime.paths.state_dir);
+  });
+  handlers.set('app.engines.setPreferences', (params, conn) => {
+    requireTrustedHost(conn, 'app.engines.setPreferences');
+    const dryRun = pickBoolean(params, 'dry_run', 'dryRun') === true || params.mode === 'preview';
+    try {
+      return executeEnginePreferencesSet(runtime.paths.state_dir, pickRecord(params, 'payload', 'input') ?? params, dryRun);
+    } finally {
+      if (!dryRun) runtime.appStateCache.invalidate();
+    }
+  });
+  handlers.set('app.engines.checkUpdates', async (params, conn) => {
+    requireTrustedHost(conn, 'app.engines.checkUpdates');
+    const dryRun = pickBoolean(params, 'dry_run', 'dryRun') === true || params.mode === 'preview';
+    try {
+      return await executeEnginesCheckUpdates(runtime.paths.state_dir, pickRecord(params, 'payload', 'input') ?? params, dryRun);
+    } finally {
+      if (!dryRun) runtime.appStateCache.invalidate();
+    }
   });
   handlers.set('app.codexRuntime.activate', async (_params, conn) => {
     requireTrustedHost(conn, 'app.codexRuntime.activate');
@@ -198,6 +227,21 @@ export function registerAppRoutes(handlers: Map<string, RpcHandler>, runtime: Da
         return actionId === agyInstallAction.action_id
           ? await executeAgyInstall(payload, dryRun)
           : await executeAgyImport(payload, dryRun);
+      } finally {
+        if (!dryRun) runtime.appStateCache.invalidate();
+      }
+    }
+    if (actionId === enginePreferencesSetAction.action_id || actionId === enginesCheckUpdatesAction.action_id) {
+      requireTrustedHost(conn, actionId);
+      const payload = pickRecord(params, 'payload', 'input') ?? {};
+      if (pickString(params, 'package_id', 'packageId') || pickString(payload, 'package_id')) {
+        throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'Engine runtime actions do not accept a Package target.');
+      }
+      const dryRun = pickBoolean(params, 'dry_run', 'dryRun') === true || params.mode === 'preview';
+      try {
+        return actionId === enginePreferencesSetAction.action_id
+          ? executeEnginePreferencesSet(runtime.paths.state_dir, payload, dryRun)
+          : await executeEnginesCheckUpdates(runtime.paths.state_dir, payload, dryRun);
       } finally {
         if (!dryRun) runtime.appStateCache.invalidate();
       }

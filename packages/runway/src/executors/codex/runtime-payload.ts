@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { extractPackageSourceArchive, packageSourceArchiveDigest, resolveNpmTarball } from '@opl/pack';
+import { compareLooseSemver } from '../engine-preferences.ts';
 import {
   DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
   fetchMirrorJson,
@@ -9,6 +10,9 @@ import {
 } from '../runtime-mirror.ts';
 
 const codexPackage = '@openai/codex';
+const NPM_REGISTRY_ORIGIN = 'https://registry.npmjs.org';
+const DEFAULT_UPSTREAM_METADATA_TIMEOUT_MS = 4_000;
+
 const targets: Record<string, string> = {
   'darwin-arm64': 'aarch64-apple-darwin',
   'darwin-x64': 'x86_64-apple-darwin',
@@ -24,6 +28,18 @@ interface SeedArchive {
   path: string;
   size_bytes: number;
   sha256: string;
+}
+
+export interface ResolvedCodexTarball {
+  readonly version: string;
+  readonly tarballUrl: string;
+  readonly integrity: string;
+  readonly mirrorTarballUrl: string | null;
+  readonly preferredSource: 'mirror' | 'upstream';
+}
+
+export interface StageCodexPayloadOptions {
+  readonly preferOnlineOverSeed?: boolean;
 }
 
 function readFullSeed(fullRoot: string) {
@@ -55,59 +71,166 @@ function copyFullArchive(seed: ReturnType<typeof readFullSeed>, kind: 'package' 
   }
 }
 
-async function resolveCodexTarballMirrorFirst(
+function validateNpmMeta(
+  meta: { version?: string; dist?: { tarball?: string; integrity?: string } } | null | undefined,
+  mirrorBase: string | null,
+  preferredSource: 'mirror' | 'upstream',
+): ResolvedCodexTarball | null {
+  const resolvedVersion = meta?.version ?? '';
+  const tarballUrl = meta?.dist?.tarball ?? '';
+  const integrity = meta?.dist?.integrity ?? '';
+  if (!resolvedVersion || !stableVersion.test(resolvedVersion) || !tarballUrl) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(tarballUrl);
+  } catch {
+    return null;
+  }
+  const assetName = path.posix.basename(parsed.pathname);
+  if (
+    parsed.origin !== NPM_REGISTRY_ORIGIN
+    || !codexTarballAssetRe.test(assetName)
+    || !/^sha512-[A-Za-z0-9+/]+=*$/.test(integrity)
+  ) {
+    return null;
+  }
+  return {
+    version: resolvedVersion,
+    tarballUrl,
+    integrity,
+    mirrorTarballUrl:
+      preferredSource === 'mirror' && mirrorBase
+        ? `${mirrorBase}/runtime-deps/codex/${assetName}`
+        : null,
+    preferredSource,
+  };
+}
+
+async function fetchOfficialNpmTarball(
+  version: string | undefined,
+  mirrorBase: string | null,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<ResolvedCodexTarball> {
+  const selector = version ?? 'latest';
+  if (fetchImpl !== fetch) {
+    const meta = await fetchMirrorJson<{
+      version?: string;
+      dist?: { tarball?: string; integrity?: string };
+    }>(`${NPM_REGISTRY_ORIGIN}/%40openai%2Fcodex/${encodeURIComponent(selector)}`, {
+      timeoutMs,
+      fetchImpl,
+    });
+    const validated = validateNpmMeta(meta, mirrorBase, 'upstream');
+    if (!validated) {
+      throw new Error('Invalid official Codex npm archive source or integrity.');
+    }
+    return validated;
+  }
+
+  try {
+    const meta = await fetchMirrorJson<{
+      version?: string;
+      dist?: { tarball?: string; integrity?: string };
+    }>(`${NPM_REGISTRY_ORIGIN}/%40openai%2Fcodex/${encodeURIComponent(selector)}`, {
+      timeoutMs,
+      fetchImpl,
+    });
+    const validated = validateNpmMeta(meta, mirrorBase, 'upstream');
+    if (validated) return validated;
+  } catch {
+    // Fall back to @opl/pack npm resolver if direct JSON endpoint failed.
+  }
+
+  const resolved = await resolveNpmTarball({
+    packageName: codexPackage,
+    version,
+    signal: AbortSignal.timeout(Math.max(timeoutMs, 15_000)),
+  });
+  const validated = validateNpmMeta(
+    {
+      version: resolved.version,
+      dist: { tarball: resolved.tarball_url, integrity: resolved.integrity ?? '' },
+    },
+    mirrorBase,
+    'upstream',
+  );
+  if (!validated) {
+    throw new Error('Invalid official Codex npm archive source or integrity.');
+  }
+  return validated;
+}
+
+export async function resolveCodexTarballNewestWins(
   version: string | undefined,
   env: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ version: string; tarballUrl: string; integrity: string; mirrorTarballUrl: string | null }> {
+): Promise<ResolvedCodexTarball> {
   const mirrorBase = resolveRuntimeMirrorBaseUrl(env);
-  if (mirrorBase) {
-    try {
-      const selector = version ?? 'latest';
-      const meta = await fetchMirrorJson<{
-        version?: string;
-        dist?: { tarball?: string; integrity?: string };
-      }>(`${mirrorBase}/runtime-deps/npm/@openai/codex/${selector}`, {
-        timeoutMs: DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
-        fetchImpl,
-      });
-      const resolvedVersion = meta?.version ?? '';
-      const tarballUrl = meta?.dist?.tarball ?? '';
-      const integrity = meta?.dist?.integrity ?? '';
-      const parsed = tarballUrl ? new URL(tarballUrl) : null;
-      const assetName = parsed ? path.posix.basename(parsed.pathname) : '';
-      if (
-        resolvedVersion
-        && parsed?.origin === 'https://registry.npmjs.org'
-        && codexTarballAssetRe.test(assetName)
-        && /^sha512-[A-Za-z0-9+/]+=*$/.test(integrity)
-      ) {
-        return {
-          version: resolvedVersion,
-          tarballUrl,
-          integrity,
-          mirrorTarballUrl: `${mirrorBase}/runtime-deps/codex/${assetName}`,
-        };
-      }
-    } catch {
-      // Fall back to official npm registry below.
-    }
+  const selector = version ?? 'latest';
+
+  if (!mirrorBase) {
+    return fetchOfficialNpmTarball(version, null, fetchImpl, 15_000);
   }
 
-  const resolved = await resolveNpmTarball({ packageName: codexPackage, version, signal: AbortSignal.timeout(60_000) });
-  const url = new URL(resolved.tarball_url);
-  if (url.origin !== 'https://registry.npmjs.org' || !/^sha512-[A-Za-z0-9+/]+=*$/.test(resolved.integrity ?? '')) {
-    throw new Error('Invalid official Codex npm archive source or integrity.');
+  const mirrorPromise = fetchMirrorJson<{
+    version?: string;
+    dist?: { tarball?: string; integrity?: string };
+  }>(`${mirrorBase}/runtime-deps/npm/@openai/codex/${selector}`, {
+    timeoutMs: DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
+    fetchImpl,
+  }).then((meta) => validateNpmMeta(meta, mirrorBase, 'mirror'));
+
+  // When resolving a pinned platform version (e.g. 0.174.0-darwin-arm64), we already picked the
+  // winning version; only race upstream on unpinned ('latest') or if mirror fails.
+  if (version && version !== 'latest') {
+    try {
+      const mirrorExact = await mirrorPromise;
+      if (mirrorExact) return mirrorExact;
+    } catch {
+      // Fall back to official npm below.
+    }
+    return fetchOfficialNpmTarball(version, mirrorBase, fetchImpl, 15_000);
   }
-  const assetName = path.posix.basename(url.pathname);
-  return {
-    version: resolved.version,
-    tarballUrl: resolved.tarball_url,
-    integrity: resolved.integrity!,
-    mirrorTarballUrl: mirrorBase && codexTarballAssetRe.test(assetName)
-      ? `${mirrorBase}/runtime-deps/codex/${assetName}`
-      : null,
-  };
+
+  const upstreamPromise = fetchOfficialNpmTarball(
+    version,
+    mirrorBase,
+    fetchImpl,
+    DEFAULT_UPSTREAM_METADATA_TIMEOUT_MS,
+  );
+
+  const [mirrorSettled, upstreamSettled] = await Promise.allSettled([mirrorPromise, upstreamPromise]);
+  const mirrorCandidate = mirrorSettled.status === 'fulfilled' ? mirrorSettled.value : null;
+  const upstreamCandidate = upstreamSettled.status === 'fulfilled' ? upstreamSettled.value : null;
+
+  if (mirrorCandidate && upstreamCandidate) {
+    // Newest SemVer wins; on equal SemVer, prefer edge mirror for low-latency CDN acceleration.
+    if (compareLooseSemver(upstreamCandidate.version, mirrorCandidate.version) > 0) {
+      return upstreamCandidate;
+    }
+    return mirrorCandidate;
+  }
+  if (mirrorCandidate) return mirrorCandidate;
+  if (upstreamCandidate) return upstreamCandidate;
+
+  // Last-chance retry against official npm with standard connect budget.
+  return fetchOfficialNpmTarball(version, mirrorBase, fetchImpl, 15_000);
+}
+
+export async function probeLatestCodexRelease(
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+  options: StageCodexPayloadOptions = {},
+): Promise<{ readonly version: string; readonly source: 'bundled_seed' | 'mirror' | 'upstream' }> {
+  const firstRunPkg = env.OPL_FIRST_RUN_CODEX_PACKAGE_TARBALL?.trim();
+  const fullRoot = env.OPL_FULL_RUNTIME_HOME?.trim();
+  if (!firstRunPkg && fullRoot && !options.preferOnlineOverSeed) {
+    const seed = readFullSeed(fullRoot);
+    return { version: seed.version, source: 'bundled_seed' };
+  }
+  const resolved = await resolveCodexTarballNewestWins(undefined, env, fetchImpl);
+  return { version: resolved.version, source: resolved.preferredSource };
 }
 
 export async function downloadCodexNpmArchive(
@@ -115,8 +238,8 @@ export async function downloadCodexNpmArchive(
   version: string | undefined,
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
-): Promise<string> {
-  const resolved = await resolveCodexTarballMirrorFirst(version, env, fetchImpl);
+): Promise<{ version: string; source: 'mirror' | 'upstream' }> {
+  const resolved = await resolveCodexTarballNewestWins(version, env, fetchImpl);
   if (resolved.mirrorTarballUrl) {
     try {
       await streamVerifiedDownload({
@@ -126,7 +249,7 @@ export async function downloadCodexNpmArchive(
         connectTimeoutMs: DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
         fetchImpl,
       });
-      return resolved.version;
+      return { version: resolved.version, source: 'mirror' };
     } catch {
       // Mirror download failed; fall back cleanly to upstream npm tarball.
     }
@@ -140,13 +263,14 @@ export async function downloadCodexNpmArchive(
     redirect: 'error',
     fetchImpl,
   });
-  return resolved.version;
+  return { version: resolved.version, source: 'upstream' };
 }
 
 export async function stageCodexPayload(
   stage: string,
   env: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch = fetch,
+  options: StageCodexPayloadOptions = {},
 ) {
   const platform = `${process.platform}-${process.arch}`;
   const target = targets[platform];
@@ -154,11 +278,12 @@ export async function stageCodexPayload(
   const firstRunPkg = env.OPL_FIRST_RUN_CODEX_PACKAGE_TARBALL?.trim();
   const firstRunPlat = env.OPL_FIRST_RUN_CODEX_PLATFORM_PACKAGE_TARBALL?.trim();
   const fullRoot = env.OPL_FULL_RUNTIME_HOME?.trim();
-  const seed = !firstRunPkg && fullRoot ? readFullSeed(fullRoot) : null;
+  const seed = !firstRunPkg && fullRoot && !options.preferOnlineOverSeed ? readFullSeed(fullRoot) : null;
   const rootArchive = path.join(stage, 'package.tgz');
   const platformArchive = path.join(stage, 'platform.tgz');
 
   let version: string;
+  let source: 'bundled_seed' | 'mirror' | 'upstream' = 'bundled_seed';
   if (firstRunPkg && firstRunPlat) {
     fs.copyFileSync(firstRunPkg, rootArchive, fs.constants.COPYFILE_EXCL);
     fs.copyFileSync(firstRunPlat, platformArchive, fs.constants.COPYFILE_EXCL);
@@ -173,9 +298,16 @@ export async function stageCodexPayload(
       throw new Error('Codex root Package does not declare the expected platform dependency.');
     }
   } else {
-    version = seed ? seed.version : await downloadCodexNpmArchive(rootArchive, undefined, env, fetchImpl);
+    if (seed) {
+      version = seed.version;
+      source = 'bundled_seed';
+      copyFullArchive(seed, 'package', rootArchive);
+    } else {
+      const downloadedRoot = await downloadCodexNpmArchive(rootArchive, undefined, env, fetchImpl);
+      version = downloadedRoot.version;
+      source = downloadedRoot.source;
+    }
     if (!stableVersion.test(version)) throw new Error('Official Codex root version must be stable.');
-    if (seed) copyFullArchive(seed, 'package', rootArchive);
     const rootDir = path.join(stage, 'root-package');
     extractPackageSourceArchive(rootArchive, rootDir, { expectedRoot: 'package', strip: 1 });
     const rootManifest = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
@@ -184,8 +316,11 @@ export async function stageCodexPayload(
       || rootManifest.optionalDependencies?.[`${codexPackage}-${platform}`] !== `npm:${codexPackage}@${platformVersion}`) {
       throw new Error('Codex root Package does not declare the expected platform dependency.');
     }
-    if (seed) copyFullArchive(seed, 'platform', platformArchive);
-    else await downloadCodexNpmArchive(platformArchive, platformVersion, env, fetchImpl);
+    if (seed) {
+      copyFullArchive(seed, 'platform', platformArchive);
+    } else {
+      await downloadCodexNpmArchive(platformArchive, platformVersion, env, fetchImpl);
+    }
   }
 
   const platformDir = path.join(stage, 'platform-package');
@@ -200,5 +335,5 @@ export async function stageCodexPayload(
   const binary = ['bin', 'codex'].map(dir => path.join(vendorRoot, dir, filename))
     .find(candidate => fs.statSync(candidate, { throwIfNoEntry: false })?.isFile());
   if (!binary) throw new Error('Codex platform Package does not contain its native executable.');
-  return { vendorRoot, binary, version };
+  return { vendorRoot, binary, version, source };
 }

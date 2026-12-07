@@ -3,12 +3,18 @@ import path from 'node:path';
 import { isExecutableFile, posixGuiFallbackPathDirs } from '@opl/core';
 import { RunwayError } from '../../errors.ts';
 import { codexRuntimeRoot } from '../codex/binary.ts';
+import { readEnginePreferences, type EngineSourceMode } from '../engine-preferences.ts';
 
 export type AgyBinarySource = 'explicit' | 'env' | 'path' | 'runtime';
 
 export interface AgyBinaryInfo {
   readonly path: string;
   readonly source: AgyBinarySource;
+}
+
+export interface ResolveAgyBinaryOptions {
+  readonly sourceMode?: EngineSourceMode;
+  readonly stateDir?: string;
 }
 
 export function agyRuntimeRoot(env: NodeJS.ProcessEnv = process.env): string {
@@ -25,11 +31,20 @@ export function resolveAgyFromRuntime(env: NodeJS.ProcessEnv = process.env): Agy
   return { path: candidate, source: 'runtime' };
 }
 
+function isSameDir(dirA: string, dirB: string): boolean {
+  const normA = path.resolve(dirA);
+  const normB = path.resolve(dirB);
+  return process.platform === 'win32'
+    ? normA.toLowerCase() === normB.toLowerCase()
+    : normA === normB;
+}
+
 function resolveAgyFromPath(env: NodeJS.ProcessEnv): AgyBinaryInfo | null {
+  const managedBinDir = path.dirname(managedAgyBinary(env));
   const pathEntries = (env.PATH ?? '')
     .split(path.delimiter)
     .map((entry) => entry.trim())
-    .filter(Boolean);
+    .filter((entry) => Boolean(entry) && !isSameDir(entry, managedBinDir));
   for (const entry of pathEntries) {
     const candidate = path.join(entry, process.platform === 'win32' ? 'agy.exe' : 'agy');
     if (isExecutableFile(candidate)) {
@@ -46,11 +61,13 @@ function resolveAgyFromPath(env: NodeJS.ProcessEnv): AgyBinaryInfo | null {
 }
 
 function resolveAgyFromGuiFallbackDirs(env: NodeJS.ProcessEnv): AgyBinaryInfo | null {
+  const managedBinDir = path.dirname(managedAgyBinary(env));
   const fallbackDirs = posixGuiFallbackPathDirs(env, {
     requireOptInForCustomEnv: true,
     extraDirs: ['/Applications/Antigravity.app/Contents/Resources/app/bin'],
   });
   for (const dir of fallbackDirs) {
+    if (isSameDir(dir, managedBinDir)) continue;
     const candidate = path.join(dir, 'agy');
     if (isExecutableFile(candidate)) {
       return { path: candidate, source: 'path' };
@@ -59,9 +76,14 @@ function resolveAgyFromGuiFallbackDirs(env: NodeJS.ProcessEnv): AgyBinaryInfo | 
   return null;
 }
 
+export function resolveExternalAgyBinary(env: NodeJS.ProcessEnv = process.env): AgyBinaryInfo | null {
+  return resolveAgyFromPath(env) ?? resolveAgyFromGuiFallbackDirs(env);
+}
+
 export function resolveAgyBinary(
   explicitBinaryPath?: string,
   env: NodeJS.ProcessEnv = process.env,
+  options: ResolveAgyBinaryOptions = {},
 ): AgyBinaryInfo | null {
   const explicit = explicitBinaryPath?.trim();
   if (explicit) {
@@ -76,7 +98,10 @@ export function resolveAgyBinary(
   }
 
   const envCandidate = env.OPL_AGY_BIN?.trim();
-  if (envCandidate) {
+  const autoPinnedByDesktop =
+    env.OPL_AGY_RUNTIME_SOURCE === 'opl_managed_current'
+    || env.OPL_AGY_RUNTIME_SOURCE === 'opl_desktop_discovered';
+  if (envCandidate && !autoPinnedByDesktop) {
     if (!isExecutableFile(envCandidate)) {
       throw new RunwayError(
         'EXECUTOR_UNAVAILABLE',
@@ -87,7 +112,11 @@ export function resolveAgyBinary(
     return { path: envCandidate, source: 'env' };
   }
 
-  return resolveAgyFromPath(env) ?? resolveAgyFromRuntime(env) ?? resolveAgyFromGuiFallbackDirs(env);
+  const mode = options.sourceMode ?? readEnginePreferences(env, options.stateDir).engine_source;
+  if (mode === 'external') {
+    return resolveExternalAgyBinary(env) ?? resolveAgyFromRuntime(env);
+  }
+  return resolveAgyFromRuntime(env) ?? resolveExternalAgyBinary(env);
 }
 
 export function observedAgyVersion(binaryPath: string | null | undefined): string | null {
@@ -98,9 +127,10 @@ export function observedAgyVersion(binaryPath: string | null | undefined): strin
       timeout: 2500,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    if (out.status !== 0 || out.error) return null;
     const combined = `${out.stdout ?? ''}\n${out.stderr ?? ''}`.trim();
     const match = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(combined);
-    return match ? match[1] : null;
+    return match ? match[1]! : null;
   } catch {
     return null;
   }

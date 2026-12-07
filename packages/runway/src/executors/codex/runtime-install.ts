@@ -1,20 +1,29 @@
-import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { acquireAdvisoryLock, KernelError } from '@opl/core';
 import { RunwayError } from '../../errors.ts';
+import { compareLooseSemver, readEnginePreferences } from '../engine-preferences.ts';
+import { inspectEngineSlots, stageAndActivateEngineSlot } from '../engine-slots.ts';
 import { codexRuntimeRoot, managedCodexBinary, resolveCodexBinary, resolveCodexFromRuntime } from './binary.ts';
-import { stageCodexPayload } from './runtime-payload.ts';
+import { probeLatestCodexRelease, stageCodexPayload } from './runtime-payload.ts';
 import { activateLegacyCodexGeneration } from './runtime-pending.ts';
 import { checkCodexExecutable, verifyCodexAppServer } from './runtime-probe.ts';
 
-type InstallLockOptions = { timeoutMs?: number; signal?: AbortSignal };
+export type CodexInstallLockOptions = {
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly forceManaged?: boolean;
+  readonly checkUpdate?: boolean;
+  readonly ignoreQuarantine?: boolean;
+};
 
-async function withInstallLock<T>(root: string, run: () => Promise<T>, options: InstallLockOptions): Promise<T> {
+async function withInstallLock<T>(root: string, run: () => Promise<T>, options: CodexInstallLockOptions): Promise<T> {
   const timeoutMs = options.timeoutMs ?? 10 * 60_000;
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new RunwayError('INVALID_INPUT', 'Invalid Codex install lock timeout.');
+  await fs.mkdir(root, { recursive: true });
   const deadline = performance.now() + timeoutMs;
   const busy = () => new RunwayError('CODEX_INSTALL_BUSY', 'Could not acquire the Codex installation lock.', { timeout_ms: timeoutMs });
   for (;;) {
@@ -29,9 +38,9 @@ async function withInstallLock<T>(root: string, run: () => Promise<T>, options: 
       if (remaining <= 0) throw busy();
       try {
         await delay(Math.min(250, remaining), undefined, { signal: options.signal });
-      } catch (error) {
+      } catch (waitErr) {
         if (options.signal?.aborted) throw busy();
-        throw error;
+        throw waitErr;
       }
       if (performance.now() >= deadline) throw busy();
       continue;
@@ -44,79 +53,155 @@ async function withInstallLock<T>(root: string, run: () => Promise<T>, options: 
   }
 }
 
-// The Runtime Substrate shares current/bin with other tools. Only publish
-// the Codex entry; keep the official platform tree so Codex can find helpers.
-async function install(env: NodeJS.ProcessEnv) {
+async function installCodexSlot(
+  env: NodeJS.ProcessEnv,
+  options: {
+    readonly fetchImpl?: typeof fetch;
+    readonly preferOnlineOverSeed?: boolean;
+  } = {},
+) {
   const root = codexRuntimeRoot(env);
   const active = managedCodexBinary(env);
-  const generations = path.join(root, 'generations');
+  const stagingRoot = path.join(root, 'staging');
   const binDir = path.dirname(active);
+  await fs.mkdir(root, { recursive: true });
   const rootReal = await fs.realpath(root);
-  // Check each ancestor before creating any child under it.
-  for (const dir of [generations, path.dirname(binDir), binDir]) {
+  for (const dir of [stagingRoot, path.dirname(binDir), binDir]) {
     await fs.mkdir(dir, { recursive: true });
-    if (!(await fs.realpath(dir)).startsWith(rootReal + path.sep)) throw new Error('Codex runtime directory resolves outside the OPL runtime.');
+    if (!(await fs.realpath(dir)).startsWith(rootReal + path.sep)) {
+      throw new Error('Codex runtime directory resolves outside the OPL runtime.');
+    }
   }
-  const stage = await fs.mkdtemp(path.join(generations, '.prepare-codex-'));
-  const generation = path.join(generations, 'codex-' + randomUUID());
-  const next = path.join(binDir, '.codex-' + randomUUID());
-  let published = false;
+
+  const stage = await fs.mkdtemp(path.join(stagingRoot, '.prepare-codex-'));
   try {
-    const payload = await stageCodexPayload(stage, env);
+    const payload = await stageCodexPayload(stage, env, options.fetchImpl ?? fetch, {
+      preferOnlineOverSeed: options.preferOnlineOverSeed,
+    });
     const relativeBinary = path.relative(payload.vendorRoot, payload.binary);
-    const version = await verifyCodexAppServer(payload.binary, env);
-    if (version !== payload.version) throw new Error('Codex executable version differs from its package.');
-    await fs.rename(payload.vendorRoot, generation);
-    const binary = path.join(generation, relativeBinary);
-    await fs.symlink(path.relative(binDir, binary), next, 'file');
-    await fs.rename(next, active);
-    published = true;
-    return { status: 'installed' as const, runtime_binary_path: active, version };
+    // Smoke-verify isolated Codex App Server handshake & version BEFORE switching current symlink.
+    const verifiedVersion = await verifyCodexAppServer(payload.binary, env);
+    if (verifiedVersion !== payload.version) {
+      throw new Error('Codex executable version differs from its package.');
+    }
+    const activated = await stageAndActivateEngineSlot({
+      runtimeRoot: root,
+      engineId: 'codex',
+      version: verifiedVersion,
+      sourceDir: payload.vendorRoot,
+      binaryRelPath: relativeBinary,
+      source: payload.source,
+    });
+    return {
+      status: 'installed' as const,
+      runtime_binary_path: activated.compatBinaryPath || active,
+      version: verifiedVersion,
+      slot_version: activated.version,
+      previous_version: activated.previousVersion,
+      source: payload.source,
+    };
   } finally {
-    await fs.rm(next, { force: true });
-    if (!published) await fs.rm(generation, { recursive: true, force: true });
     await fs.rm(stage, { recursive: true, force: true });
   }
 }
 
-function configuredRuntime(env: NodeJS.ProcessEnv) {
+function configuredRuntime(env: NodeJS.ProcessEnv, options: { forceManaged?: boolean } = {}) {
   // The App can export the stable OPL executable before first install.
   const configured = env.OPL_CODEX_BIN?.trim();
-  if (configured && path.resolve(configured) === managedCodexBinary(env)) {
-    const entry = statSync(configured, { throwIfNoEntry: false });
-    if (!entry || entry.isFile()) {
-      // Reuse the executor's file and execute-permission checks for this
-      // exact path. A missing or unusable private binary can be installed.
-      return resolveCodexFromRuntime(env);
+  const autoPinnedByDesktop =
+    env.OPL_CODEX_RUNTIME_SOURCE === 'opl_managed_current'
+    || env.OPL_CODEX_RUNTIME_SOURCE === 'opl_desktop_discovered';
+  if (configured && !autoPinnedByDesktop) {
+    if (path.resolve(configured) === managedCodexBinary(env)) {
+      const entry = statSync(configured, { throwIfNoEntry: false });
+      if (!entry || entry.isFile()) {
+        return resolveCodexFromRuntime(env);
+      }
     }
+    return resolveCodexBinary(undefined, env);
   }
-  return resolveCodexBinary(undefined, env);
+
+  if (!options.forceManaged && readEnginePreferences(env).engine_source === 'external') {
+    return resolveCodexBinary(undefined, env, { sourceMode: 'external' });
+  }
+  // In Managed-First mode, ensureCodexRuntime targets the OPL-managed slot rather than
+  // letting an older external PATH binary prevent installing the managed engine.
+  return resolveCodexFromRuntime(env);
 }
 
-export async function ensureCodexRuntime(env: NodeJS.ProcessEnv = process.env, options: InstallLockOptions = {}) {
-  return withInstallLock(codexRuntimeRoot(env), async () => {
-    await activateLegacyCodexGeneration(codexRuntimeRoot(env), env);
-    // A configured external path is authoritative. Surface an unusable
-    // external selection instead of installing a tool that it would shadow.
-    const candidate = configuredRuntime(env);
+export async function ensureCodexRuntime(
+  env: NodeJS.ProcessEnv = process.env,
+  options: CodexInstallLockOptions = {},
+) {
+  const root = codexRuntimeRoot(env);
+  return withInstallLock(root, async () => {
+    await activateLegacyCodexGeneration(root, env);
+
+    const candidate = configuredRuntime(env, { forceManaged: options.forceManaged });
+    let currentVerifiedVersion: string | null = null;
     if (candidate) {
       try {
-        const version = await verifyCodexAppServer(candidate.path, env);
-        return { status: 'already_available' as const, runtime_binary_path: candidate.path, version };
+        currentVerifiedVersion = await verifyCodexAppServer(candidate.path, env);
+        if (!options.checkUpdate || path.resolve(candidate.path) !== managedCodexBinary(env)) {
+          return {
+            status: 'already_available' as const,
+            runtime_binary_path: candidate.path,
+            version: currentVerifiedVersion,
+            source: candidate.source,
+          };
+        }
       } catch (error) {
         if (path.resolve(candidate.path) !== managedCodexBinary(env)) throw error;
       }
     }
-    return install(env);
+
+    const slotInspection = await inspectEngineSlots({ runtimeRoot: root, engineId: 'codex' });
+    const hasExistingManagedSlot = Boolean(currentVerifiedVersion || slotInspection.current_version);
+
+    if (options.checkUpdate && currentVerifiedVersion) {
+      const latest = await probeLatestCodexRelease(env, options.fetchImpl ?? fetch, {
+        preferOnlineOverSeed: true,
+      });
+      if (!options.ignoreQuarantine && slotInspection.quarantined_versions.includes(latest.version)) {
+        return {
+          status: 'quarantined_skipped' as const,
+          runtime_binary_path: candidate!.path,
+          version: currentVerifiedVersion,
+          skipped_version: latest.version,
+          source: candidate!.source,
+        };
+      }
+      if (compareLooseSemver(latest.version, currentVerifiedVersion) <= 0) {
+        return {
+          status: 'already_available' as const,
+          runtime_binary_path: candidate!.path,
+          version: currentVerifiedVersion,
+          source: candidate!.source,
+        };
+      }
+    }
+
+    return installCodexSlot(env, {
+      fetchImpl: options.fetchImpl,
+      preferOnlineOverSeed: options.checkUpdate === true && hasExistingManagedSlot,
+    });
   }, options);
 }
 
 export async function readActiveCodexPath(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
-  const selected = configuredRuntime(env);
+  const configured = env.OPL_CODEX_BIN?.trim();
+  if (configured && path.resolve(configured) === managedCodexBinary(env)) {
+    const entry = statSync(configured, { throwIfNoEntry: false });
+    if (!entry || entry.isFile()) {
+      const runtimeBin = resolveCodexFromRuntime(env);
+      return runtimeBin && await checkCodexExecutable(runtimeBin.path, env) ? runtimeBin.path : null;
+    }
+  }
+  const selected = resolveCodexBinary(undefined, env);
   return selected && await checkCodexExecutable(selected.path, env) ? selected.path : null;
 }
 
-export async function activateCodexRuntime(env: NodeJS.ProcessEnv = process.env, options: InstallLockOptions = {}) {
+export async function activateCodexRuntime(env: NodeJS.ProcessEnv = process.env, options: CodexInstallLockOptions = {}) {
   const root = codexRuntimeRoot(env);
   const pending = path.join(root, 'pending-codex-generation.json');
   let deferred = false;

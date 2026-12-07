@@ -18,7 +18,11 @@ import {
 import {
   createConnectService,
   ensureConnectSchema,
+  gatewayStorePaths,
+  readOplGatewayAccount,
+  refreshOplGatewayAccount,
   resolveCapabilityTitle,
+  withGatewayStateDirectory,
   type ConnectService,
   type ConnectionProvider,
   type ConsumerBindTokenAuthority,
@@ -47,6 +51,7 @@ import {
   CodexExecutorAdapter,
   codexStartupReady,
   ExecutorRegistry,
+  readEnginePreferences,
   RunwayRuntime,
   ScheduleRunner,
   SqliteRunwayStore,
@@ -54,6 +59,7 @@ import {
   type AttemptRole,
   type ExecuteStageOptions,
 } from '@opl/runway';
+import { runEnginesFastLaneCheck } from '../rpc/engine-runtime-actions.ts';
 import {
   createWorkspaceService,
   ensureWorkspaceSchema,
@@ -125,6 +131,8 @@ export class DaemonRuntime {
   readonly #launchingTaskStages = new Map<string, { readonly stageRunId: string; readonly promise: Promise<void> }>();
   readonly #discoveryAbort = new AbortController();
   #initialPackageDiscovery: Promise<void> = Promise.resolve();
+  #engineUpdateBootTimer: NodeJS.Timeout | null = null;
+  #engineUpdateIntervalTimer: NodeJS.Timeout | null = null;
   #initializedAsync = false;
   #closed = false;
 
@@ -373,6 +381,53 @@ export class DaemonRuntime {
     }
     this.runwayRuntime.start();
     this.scheduleRunner.start();
+    this.#startEngineAutoUpdateLoop();
+  }
+
+  async #reconcileGatewayAccountOnBootIfNeeded(): Promise<void> {
+    if (this.#closed || process.env.NODE_TEST_CONTEXT) return;
+    try {
+      const account = withGatewayStateDirectory(this.paths.state_dir, readOplGatewayAccount);
+      if (account.connection_mode !== 'account' || account.status !== 'connected') return;
+      const gwPaths = withGatewayStateDirectory(this.paths.state_dir, gatewayStorePaths);
+      const hasGeminiCreds = fs.existsSync(gwPaths.gateway_gemini_credentials_file);
+      // Reconcile on startup when cached snapshot is stale OR when an upgrading user
+      // has not yet materialized gemini-credentials.json (or had Gemini group newly granted upstream).
+      if (!account.freshness.stale && hasGeminiCreds) return;
+      await withGatewayStateDirectory(this.paths.state_dir, refreshOplGatewayAccount);
+      if (!this.#closed) {
+        this.appStateCache.invalidate();
+        this.#onEvent?.('event.connect.changed', { reason: 'gateway_boot_reconciled' });
+      }
+    } catch {
+      // Strictly fail-open: offline or transient Gateway errors must never disrupt local boot.
+    }
+  }
+
+  #startEngineAutoUpdateLoop(): void {
+    if (this.#closed || process.env.NODE_TEST_CONTEXT) return;
+    const runCheck = async (isBoot = false) => {
+      if (this.#closed) return;
+      if (isBoot) {
+        await this.#reconcileGatewayAccountOnBootIfNeeded();
+      }
+      if (this.#closed) return;
+      const prefs = readEnginePreferences(process.env, this.paths.state_dir);
+      if (prefs.engine_source !== 'managed' || !prefs.auto_update_engines) return;
+      try {
+        const res = await runEnginesFastLaneCheck({ stateDir: this.paths.state_dir });
+        if (res.updated && !this.#closed) {
+          this.appStateCache.invalidate();
+          this.#onEvent?.('event.engines.updated', { checked_at: res.checked_at });
+        }
+      } catch {
+        // Fail-open when offline or mirror/upstream is temporarily unreachable.
+      }
+    };
+    this.#engineUpdateBootTimer = setTimeout(() => { void runCheck(true); }, 8_000);
+    this.#engineUpdateBootTimer.unref?.();
+    this.#engineUpdateIntervalTimer = setInterval(() => { void runCheck(false); }, 6 * 60 * 60_000);
+    this.#engineUpdateIntervalTimer.unref?.();
   }
 
   waitForInitialPackageDiscovery(): Promise<void> {
@@ -901,6 +956,14 @@ export class DaemonRuntime {
     if (this.#closed) return;
     this.#closed = true;
     this.#discoveryAbort.abort();
+    if (this.#engineUpdateBootTimer) {
+      clearTimeout(this.#engineUpdateBootTimer);
+      this.#engineUpdateBootTimer = null;
+    }
+    if (this.#engineUpdateIntervalTimer) {
+      clearInterval(this.#engineUpdateIntervalTimer);
+      this.#engineUpdateIntervalTimer = null;
+    }
 
     try {
       this.scheduleRunner.stop();

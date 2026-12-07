@@ -1,12 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  agyRuntimeRoot,
   codexRuntimeRoot,
   codexStartupReady,
   managedAgyBinary,
   managedCodexBinary,
   observedAgyVersion,
   observedCodexVersion,
+  readActiveEngineSlotReceipt,
+  readEnginePreferences,
   resolveAgyBinary,
   resolveCodexBinary,
 } from '@opl/runway';
@@ -14,15 +17,24 @@ import type { PackService } from '@opl/pack';
 import type { ConnectService } from '@opl/connect';
 import type { WorkspaceService } from '@opl/workspace';
 
-export function projectCodexRuntime() {
-  const runtimeRoot = codexRuntimeRoot(process.env);
-  const managed = managedCodexBinary(process.env);
+export function projectCodexRuntime(stateDir?: string) {
+  const effectiveEnv = stateDir ? { ...process.env, OPL_STATE_DIR: stateDir } : process.env;
+  const prefs = readEnginePreferences(effectiveEnv, stateDir);
+  const runtimeRoot = codexRuntimeRoot(effectiveEnv);
+  const managed = managedCodexBinary(effectiveEnv);
   let selected: ReturnType<typeof resolveCodexBinary> = null;
-  try { selected = resolveCodexBinary(); } catch { /* Invalid configured executable. */ }
-  const ready = selected !== null && codexStartupReady();
-  const selectedVersion = selected && observedCodexVersion(selected.path);
+  try {
+    selected = resolveCodexBinary(undefined, effectiveEnv, { stateDir });
+  } catch {
+    /* Invalid configured executable. */
+  }
+  const ready = selected !== null && codexStartupReady(effectiveEnv);
+  const slotReceipt = readActiveEngineSlotReceipt(runtimeRoot, 'codex');
+  const managedVersion = observedCodexVersion(managed) ?? slotReceipt?.version ?? null;
+  const selectedVersion = selected ? (observedCodexVersion(selected.path) ?? (selected.source === 'runtime' ? slotReceipt?.version ?? null : null)) : null;
   return {
-    installed_version: observedCodexVersion(managed) ?? selectedVersion,
+    installed_version: managedVersion ?? selectedVersion,
+    managed_version: managedVersion,
     selected_version: selectedVersion,
     parsed_version: selectedVersion,
     startup_ready: ready,
@@ -30,16 +42,29 @@ export function projectCodexRuntime() {
     runtime_root: runtimeRoot,
     runtime_binary_path: selected?.path ?? null,
     managed_binary_path: managed,
+    source: selected?.source ?? null,
+    engine_source_preference: prefs.engine_source,
+    auto_update_engines: prefs.auto_update_engines,
   };
 }
 
-export function projectAgyRuntime() {
-  const managed = managedAgyBinary(process.env);
+export function projectAgyRuntime(stateDir?: string) {
+  const effectiveEnv = stateDir ? { ...process.env, OPL_STATE_DIR: stateDir } : process.env;
+  const prefs = readEnginePreferences(effectiveEnv, stateDir);
+  const runtimeRoot = agyRuntimeRoot(effectiveEnv);
+  const managed = managedAgyBinary(effectiveEnv);
   let selected: ReturnType<typeof resolveAgyBinary> = null;
-  try { selected = resolveAgyBinary(); } catch { /* Invalid configured executable. */ }
-  const selectedVersion = selected ? observedAgyVersion(selected.path) : null;
+  try {
+    selected = resolveAgyBinary(undefined, effectiveEnv, { stateDir });
+  } catch {
+    /* Invalid configured executable. */
+  }
+  const slotReceipt = readActiveEngineSlotReceipt(runtimeRoot, 'agy');
+  const managedVersion = observedAgyVersion(managed) ?? slotReceipt?.version ?? null;
+  const selectedVersion = selected ? (observedAgyVersion(selected.path) ?? (selected.source === 'runtime' ? slotReceipt?.version ?? null : null)) : null;
   return {
-    installed_version: observedAgyVersion(managed) ?? selectedVersion,
+    installed_version: managedVersion ?? selectedVersion,
+    managed_version: managedVersion,
     selected_version: selectedVersion,
     parsed_version: selectedVersion,
     startup_ready: selected !== null,
@@ -47,6 +72,8 @@ export function projectAgyRuntime() {
     runtime_binary_path: selected?.path ?? null,
     managed_binary_path: managed,
     source: selected?.source ?? null,
+    engine_source_preference: prefs.engine_source,
+    auto_update_engines: prefs.auto_update_engines,
   };
 }
 
@@ -67,7 +94,7 @@ function inventory(root: string) {
         const dir = fs.opendirSync(target);
         try {
           for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
-            if (++visited > 4096) {
+            if (++visited > 16_384) {
               complete = false;
               pending.length = 0;
               break;

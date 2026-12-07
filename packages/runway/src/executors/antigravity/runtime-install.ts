@@ -7,7 +7,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import zlib from 'node:zlib';
 import { acquireAdvisoryLock, isExecutableFile, KernelError } from '@opl/core';
 import { RunwayError } from '../../errors.ts';
-import { stageAndActivateEngineSlot } from "../engine-slots.ts";
+import { compareLooseSemver, readEnginePreferences } from '../engine-preferences.ts';
+import { inspectEngineSlots, stageAndActivateEngineSlot } from '../engine-slots.ts';
 import {
   DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
   fetchMirrorJson,
@@ -27,7 +28,13 @@ export type AgyInstallLockOptions = {
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
   readonly forceManaged?: boolean;
+  readonly checkUpdate?: boolean;
+  readonly ignoreQuarantine?: boolean;
 };
+
+export interface StageAgyPayloadOptions {
+  readonly preferOnlineOverSeed?: boolean;
+}
 
 interface FullAgySeedManifest {
   readonly schema: string;
@@ -41,7 +48,16 @@ interface FullAgySeedManifest {
   };
 }
 
+interface ResolvedAgyOnlineCandidate {
+  readonly version: string;
+  readonly url: string;
+  readonly sha256: string;
+  readonly fallbackUpstreamUrl: string | null;
+  readonly source: 'mirror' | 'upstream';
+}
+
 const BREW_CASK_API_URL = 'https://formulae.brew.sh/api/cask/antigravity-cli.json';
+const DEFAULT_UPSTREAM_CASK_TIMEOUT_MS = 4_000;
 const ALLOWED_UPSTREAM_HOSTS = new Set([
   'edgedl.me.gvt1.com',
   'dl.google.com',
@@ -156,7 +172,6 @@ async function extractAgyArchiveOrBinary(
     return targetBin;
   }
 
-  // Check if an inner .oplpack manifest wraps runtime-payloads/agy-cli/...
   const innerManifestPath = path.join(extractDir, 'oplpack-manifest.json');
   if (existsSync(innerManifestPath)) {
     const innerManifest = JSON.parse(await fs.readFile(innerManifestPath, 'utf8')) as {
@@ -227,13 +242,14 @@ function readFullAgySeed(fullRoot: string, platform: string): { archivePath: str
 async function resolveUpstreamBrewAgy(
   platform: string,
   fetchImpl: typeof fetch,
+  timeoutMs = 12_000,
 ): Promise<{ url: string; sha256: string; version: string }> {
   const cask = await fetchMirrorJson<{
     version?: string;
     url?: string;
     sha256?: string;
     variations?: Record<string, { url?: string; sha256?: string }>;
-  }>(BREW_CASK_API_URL, { timeoutMs: 12_000, fetchImpl });
+  }>(BREW_CASK_API_URL, { timeoutMs, fetchImpl });
 
   const rawVersion = String(cask?.version ?? '');
   const version = rawVersion.split(',')[0]?.trim() ?? '';
@@ -266,15 +282,90 @@ async function resolveUpstreamBrewAgy(
   return { url: candidateUrl, sha256: candidateSha.toLowerCase(), version };
 }
 
+export async function resolveAgyArchiveNewestWins(
+  platform: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ResolvedAgyOnlineCandidate> {
+  const mirrorTask = fetchRuntimeMirrorManifest(env, fetchImpl).then((mirrorResolved) => {
+    const entry = mirrorResolved?.manifest.agy_cli?.platforms?.[platform];
+    const ver = mirrorResolved?.manifest.agy_cli?.version?.trim() ?? '';
+    if (!mirrorResolved || !entry || !ver || !/^[0-9a-f]{64}$/i.test(entry.sha256)) {
+      return null;
+    }
+    const mirrorUrl = entry.url.startsWith('http')
+      ? entry.url
+      : `${mirrorResolved.mirrorBase}${entry.url.startsWith('/') ? '' : '/'}${entry.url}`;
+    return {
+      version: ver,
+      url: mirrorUrl,
+      sha256: entry.sha256.toLowerCase(),
+      fallbackUpstreamUrl: entry.upstream_url ?? null,
+      source: 'mirror' as const,
+    };
+  });
+
+  const upstreamTask = resolveUpstreamBrewAgy(platform, fetchImpl, DEFAULT_UPSTREAM_CASK_TIMEOUT_MS).then((up) => ({
+    version: up.version,
+    url: up.url,
+    sha256: up.sha256,
+    fallbackUpstreamUrl: null,
+    source: 'upstream' as const,
+  }));
+
+  const [mirrorSettled, upstreamSettled] = await Promise.allSettled([mirrorTask, upstreamTask]);
+  const mirrorCandidate = mirrorSettled.status === 'fulfilled' ? mirrorSettled.value : null;
+  const upstreamCandidate = upstreamSettled.status === 'fulfilled' ? upstreamSettled.value : null;
+
+  if (mirrorCandidate && upstreamCandidate) {
+    if (compareLooseSemver(upstreamCandidate.version, mirrorCandidate.version) > 0) {
+      return upstreamCandidate;
+    }
+    return mirrorCandidate;
+  }
+  if (mirrorCandidate) return mirrorCandidate;
+  if (upstreamCandidate) return upstreamCandidate;
+
+  // Retry upstream Cask with standard timeout if both short probes failed.
+  const retryUp = await resolveUpstreamBrewAgy(platform, fetchImpl, 12_000);
+  return {
+    version: retryUp.version,
+    url: retryUp.url,
+    sha256: retryUp.sha256,
+    fallbackUpstreamUrl: null,
+    source: 'upstream',
+  };
+}
+
+export async function probeLatestAgyRelease(
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+  options: StageAgyPayloadOptions = {},
+): Promise<{ readonly version: string; readonly source: 'bundled_seed' | 'mirror' | 'upstream' }> {
+  const platform = `${process.platform}-${process.arch}`;
+  const envSeedArchive = env.OPL_FIRST_RUN_AGY_ARCHIVE?.trim();
+  if (envSeedArchive) {
+    return { version: env.OPL_FIRST_RUN_AGY_VERSION?.trim() || 'seeded', source: 'bundled_seed' };
+  }
+  const fullRoot = env.OPL_FULL_RUNTIME_HOME?.trim();
+  if (fullRoot && !options.preferOnlineOverSeed) {
+    const seed = readFullAgySeed(fullRoot, platform);
+    if (seed) return { version: seed.version, source: 'bundled_seed' };
+  }
+  const online = await resolveAgyArchiveNewestWins(platform, env, fetchImpl);
+  return { version: online.version, source: online.source };
+}
+
 export async function stageAgyPayload(
   stage: string,
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
+  options: StageAgyPayloadOptions = {},
 ): Promise<{ extractDir: string; binary: string; version: string; source: 'bundled_seed' | 'mirror' | 'upstream' }> {
   const platform = `${process.platform}-${process.arch}`;
   const extractDir = path.join(stage, 'extracted');
 
-  // 1. Explicit first-run seed environment or Full runtime manifest seed
+  // 1. Explicit first-run seed environment or Full runtime manifest seed (Seed-Once on empty slot)
   const envSeedArchive = env.OPL_FIRST_RUN_AGY_ARCHIVE?.trim();
   const envSeedSha = env.OPL_FIRST_RUN_AGY_SHA256?.trim()?.toLowerCase();
   const envSeedVersion = env.OPL_FIRST_RUN_AGY_VERSION?.trim();
@@ -293,7 +384,7 @@ export async function stageAgyPayload(
   }
 
   const fullRoot = env.OPL_FULL_RUNTIME_HOME?.trim();
-  const fullSeed = fullRoot ? readFullAgySeed(fullRoot, platform) : null;
+  const fullSeed = fullRoot && !options.preferOnlineOverSeed ? readFullAgySeed(fullRoot, platform) : null;
   if (fullSeed) {
     const stagedArchive = path.join(stage, path.basename(fullSeed.archivePath));
     await fs.copyFile(fullSeed.archivePath, stagedArchive);
@@ -306,58 +397,48 @@ export async function stageAgyPayload(
     return { extractDir, binary, version, source: 'bundled_seed' };
   }
 
-  // 2. Mirror-first download (dl.* /runtime-deps/manifest.json)
-  let fallbackUpstreamUrl: string | null = null;
-  let fallbackSha256: string | null = null;
-  let fallbackVersion: string | null = null;
+  // 2. Dual-source Newest-Wins (Mirror CDN vs Official Homebrew Cask)
+  const selected = await resolveAgyArchiveNewestWins(platform, env, fetchImpl);
+  const primaryExtName = path.posix.basename(new URL(selected.url).pathname) || 'agy.tar.gz';
+  const primaryDest = path.join(stage, primaryExtName);
 
   try {
-    const mirrorResolved = await fetchRuntimeMirrorManifest(env, fetchImpl);
-    const entry = mirrorResolved?.manifest.agy_cli?.platforms?.[platform];
-    if (mirrorResolved && entry && /^[0-9a-f]{64}$/i.test(entry.sha256)) {
-      const mirrorUrl = entry.url.startsWith('http')
-        ? entry.url
-        : `${mirrorResolved.mirrorBase}${entry.url.startsWith('/') ? '' : '/'}${entry.url}`;
-      const extName = path.posix.basename(new URL(mirrorUrl).pathname) || 'agy.tar.gz';
-      const archiveDest = path.join(stage, extName);
-      fallbackUpstreamUrl = entry.upstream_url ?? null;
-      fallbackSha256 = entry.sha256.toLowerCase();
-      fallbackVersion = mirrorResolved.manifest.agy_cli?.version ?? null;
+    await streamVerifiedDownload({
+      url: selected.url,
+      destination: primaryDest,
+      expectedSha256: selected.sha256,
+      connectTimeoutMs: selected.source === 'mirror' ? DEFAULT_MIRROR_CONNECT_TIMEOUT_MS : 15_000,
+      fetchImpl,
+    });
+    const binary = await extractAgyArchiveOrBinary(primaryDest, extractDir, primaryExtName);
+    const version = observedAgyVersion(binary) ?? selected.version;
+    return { extractDir, binary, version, source: selected.source };
+  } catch (primaryError) {
+    if (selected.source !== 'mirror') throw primaryError;
 
-      await streamVerifiedDownload({
-        url: mirrorUrl,
-        destination: archiveDest,
-        expectedSha256: entry.sha256.toLowerCase(),
-        connectTimeoutMs: DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
-        fetchImpl,
-      });
-      const binary = await extractAgyArchiveOrBinary(archiveDest, extractDir, extName);
-      const version = observedAgyVersion(binary) ?? fallbackVersion ?? 'installed';
-      return { extractDir, binary, version, source: 'mirror' };
+    // Mirror download failed: fall back to the mirror's declared upstream_url or fresh Brew Cask upstream.
+    let fallbackUrl = selected.fallbackUpstreamUrl;
+    let fallbackSha = selected.sha256;
+    let fallbackVersion = selected.version;
+    if (!fallbackUrl) {
+      const upstream = await resolveUpstreamBrewAgy(platform, fetchImpl);
+      fallbackUrl = upstream.url;
+      fallbackSha = upstream.sha256;
+      fallbackVersion = upstream.version;
     }
-  } catch {
-    // Fall back to direct upstream below.
+    const fallbackExt = path.posix.basename(new URL(fallbackUrl).pathname) || 'agy.tar.gz';
+    const fallbackDest = path.join(stage, `upstream-${fallbackExt}`);
+    await streamVerifiedDownload({
+      url: fallbackUrl,
+      destination: fallbackDest,
+      expectedSha256: fallbackSha,
+      connectTimeoutMs: 15_000,
+      fetchImpl,
+    });
+    const binary = await extractAgyArchiveOrBinary(fallbackDest, extractDir, fallbackExt);
+    const version = observedAgyVersion(binary) ?? fallbackVersion;
+    return { extractDir, binary, version, source: 'upstream' };
   }
-
-  // 3. Direct upstream fallback
-  if (!fallbackUpstreamUrl || !fallbackSha256) {
-    const upstream = await resolveUpstreamBrewAgy(platform, fetchImpl);
-    fallbackUpstreamUrl = upstream.url;
-    fallbackSha256 = upstream.sha256;
-    fallbackVersion = upstream.version;
-  }
-  const extName = path.posix.basename(new URL(fallbackUpstreamUrl).pathname) || 'agy.tar.gz';
-  const archiveDest = path.join(stage, extName);
-  await streamVerifiedDownload({
-    url: fallbackUpstreamUrl,
-    destination: archiveDest,
-    expectedSha256: fallbackSha256,
-    connectTimeoutMs: 15_000,
-    fetchImpl,
-  });
-  const binary = await extractAgyArchiveOrBinary(archiveDest, extractDir, extName);
-  const version = observedAgyVersion(binary) ?? fallbackVersion ?? 'installed';
-  return { extractDir, binary, version, source: 'upstream' };
 }
 
 async function publishGeneration(
@@ -366,32 +447,38 @@ async function publishGeneration(
 ) {
   const root = agyRuntimeRoot(env);
   const active = managedAgyBinary(env);
-  const stagingRoot = path.join(root, "staging");
+  const stagingRoot = path.join(root, 'staging');
   await fs.mkdir(stagingRoot, { recursive: true });
   const rootReal = await fs.realpath(root);
   if (!(await fs.realpath(stagingRoot)).startsWith(rootReal + path.sep)) {
-    throw new Error("Antigravity runtime directory resolves outside the OPL runtime.");
+    throw new Error('Antigravity runtime directory resolves outside the OPL runtime.');
   }
 
-  const stage = await fs.mkdtemp(path.join(stagingRoot, ".prepare-agy-"));
+  const stage = await fs.mkdtemp(path.join(stagingRoot, '.prepare-agy-'));
   try {
     const payload = await producePayload(stage);
     if (!isExecutableFile(payload.binary)) {
-      throw new Error("Staged Antigravity binary is not executable.");
+      throw new Error('Staged Antigravity binary is not executable.');
     }
+    // Pre-switch smoke verification: ensure `agy --version` succeeds in isolation before flipping symlink.
+    const smokeVersion = observedAgyVersion(payload.binary);
+    if (!smokeVersion) {
+      throw new Error('Staged Antigravity binary failed pre-activation --version smoke check.');
+    }
+    const effectiveVersion = smokeVersion || payload.version;
     const relativeBinary = path.relative(payload.extractDir, payload.binary);
     const activated = await stageAndActivateEngineSlot({
       runtimeRoot: root,
-      engineId: "agy",
-      version: payload.version,
+      engineId: 'agy',
+      version: effectiveVersion,
       sourceDir: payload.extractDir,
       binaryRelPath: relativeBinary,
       source: payload.source,
     });
     return {
-      status: "installed" as const,
+      status: 'installed' as const,
       runtime_binary_path: activated.compatBinaryPath || active,
-      version: payload.version,
+      version: effectiveVersion,
       slot_version: activated.version,
       previous_version: activated.previousVersion,
       source: payload.source,
@@ -401,45 +488,79 @@ async function publishGeneration(
   }
 }
 
-function configuredAgyRuntime(env: NodeJS.ProcessEnv) {
+function configuredAgyRuntime(env: NodeJS.ProcessEnv, options: { forceManaged?: boolean } = {}) {
   const configured = env.OPL_AGY_BIN?.trim();
-  if (configured && path.resolve(configured) === managedAgyBinary(env)) {
-    const entry = statSync(configured, { throwIfNoEntry: false });
-    if (!entry || entry.isFile()) {
-      return resolveAgyFromRuntime(env);
+  const autoPinnedByDesktop =
+    env.OPL_AGY_RUNTIME_SOURCE === 'opl_managed_current'
+    || env.OPL_AGY_RUNTIME_SOURCE === 'opl_desktop_discovered';
+  if (configured && !autoPinnedByDesktop) {
+    if (path.resolve(configured) === managedAgyBinary(env)) {
+      const entry = statSync(configured, { throwIfNoEntry: false });
+      if (!entry || entry.isFile()) {
+        return resolveAgyFromRuntime(env);
+      }
     }
+    return resolveAgyBinary(undefined, env);
   }
-  return resolveAgyBinary(undefined, env);
+  if (!options.forceManaged && readEnginePreferences(env).engine_source === 'external') {
+    return resolveAgyBinary(undefined, env, { sourceMode: 'external' });
+  }
+  // In Managed-First mode, ensureAgyRuntime targets the OPL-managed slot rather than
+  // letting an external PATH binary shadow managed slot installation.
+  return resolveAgyFromRuntime(env);
 }
 
 export async function ensureAgyRuntime(
   env: NodeJS.ProcessEnv = process.env,
   options: AgyInstallLockOptions = {},
 ) {
-  return withAgyInstallLock(agyRuntimeRoot(env), async () => {
-    if (!options.forceManaged) {
-      const existing = configuredAgyRuntime(env);
-      if (existing && isExecutableFile(existing.path)) {
+  const root = agyRuntimeRoot(env);
+  return withAgyInstallLock(root, async () => {
+    const existing = configuredAgyRuntime(env, { forceManaged: options.forceManaged });
+    const currentVersion = existing && isExecutableFile(existing.path)
+      ? observedAgyVersion(existing.path)
+      : null;
+
+    if (existing && isExecutableFile(existing.path)) {
+      if (!options.checkUpdate || path.resolve(existing.path) !== managedAgyBinary(env)) {
         return {
           status: 'already_available' as const,
           runtime_binary_path: existing.path,
-          version: observedAgyVersion(existing.path),
+          version: currentVersion,
           source: existing.source,
         };
       }
-    } else {
-      const explicitEnv = env.OPL_AGY_BIN?.trim();
-      if (explicitEnv && path.resolve(explicitEnv) !== managedAgyBinary(env)) {
-        const verified = resolveAgyBinary(undefined, env);
+    }
+
+    const slotInspection = await inspectEngineSlots({ runtimeRoot: root, engineId: 'agy' });
+    const hasExistingManagedSlot = Boolean(currentVersion || slotInspection.current_version);
+
+    if (options.checkUpdate && currentVersion && existing) {
+      const latest = await probeLatestAgyRelease(env, options.fetchImpl ?? fetch, {
+        preferOnlineOverSeed: true,
+      });
+      if (!options.ignoreQuarantine && slotInspection.quarantined_versions.includes(latest.version)) {
+        return {
+          status: 'quarantined_skipped' as const,
+          runtime_binary_path: existing.path,
+          version: currentVersion,
+          skipped_version: latest.version,
+          source: existing.source,
+        };
+      }
+      if (compareLooseSemver(latest.version, currentVersion) <= 0) {
         return {
           status: 'already_available' as const,
-          runtime_binary_path: verified!.path,
-          version: observedAgyVersion(verified!.path),
-          source: 'env' as const,
+          runtime_binary_path: existing.path,
+          version: currentVersion,
+          source: existing.source,
         };
       }
     }
-    return publishGeneration(env, (stage) => stageAgyPayload(stage, env, options.fetchImpl ?? fetch));
+
+    return publishGeneration(env, (stage) => stageAgyPayload(stage, env, options.fetchImpl ?? fetch, {
+      preferOnlineOverSeed: options.checkUpdate === true && hasExistingManagedSlot,
+    }));
   }, options);
 }
 
@@ -482,7 +603,15 @@ export async function importAgyRuntime(
 
 export function readActiveAgyPath(env: NodeJS.ProcessEnv = process.env): string | null {
   try {
-    const selected = configuredAgyRuntime(env);
+    const configured = env.OPL_AGY_BIN?.trim();
+    if (configured && path.resolve(configured) === managedAgyBinary(env)) {
+      const entry = statSync(configured, { throwIfNoEntry: false });
+      if (!entry || entry.isFile()) {
+        const runtimeBin = resolveAgyFromRuntime(env);
+        return runtimeBin && isExecutableFile(runtimeBin.path) ? runtimeBin.path : null;
+      }
+    }
+    const selected = resolveAgyBinary(undefined, env);
     return selected && isExecutableFile(selected.path) ? selected.path : null;
   } catch {
     return null;

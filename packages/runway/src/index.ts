@@ -75,8 +75,31 @@ export {
   type TerminateProcessResult,
 } from './executors/spi.ts';
 
+export {
+  compareLooseSemver,
+  enginePreferencesFilePath,
+  readEnginePreferences,
+  resolveEnginePreferencesStateDir,
+  writeEnginePreferences,
+  type EnginePreferences,
+  type EngineSourceMode,
+} from './executors/engine-preferences.ts';
+
 export { codexStartupReady, observedCodexVersion, waitForCodexStartupProbe } from './executors/codex/runtime-probe.ts';
-export { activateCodexRuntime, ensureCodexRuntime, readActiveCodexPath } from './executors/codex/runtime-install.ts';
+export {
+  activateCodexRuntime,
+  ensureCodexRuntime,
+  readActiveCodexPath,
+  type CodexInstallLockOptions,
+} from './executors/codex/runtime-install.ts';
+export {
+  downloadCodexNpmArchive,
+  probeLatestCodexRelease,
+  resolveCodexTarballNewestWins,
+  stageCodexPayload,
+  type ResolvedCodexTarball,
+  type StageCodexPayloadOptions,
+} from './executors/codex/runtime-payload.ts';
 
 export { ExecutorRegistry } from './executors/registry.ts';
 
@@ -84,8 +107,11 @@ export {
   codexRuntimeRoot,
   managedCodexBinary,
   resolveCodexBinary,
+  resolveCodexFromRuntime,
+  resolveExternalCodexBinary,
   type CodexBinaryInfo,
   type CodexBinarySource,
+  type ResolveCodexBinaryOptions,
 } from './executors/codex/binary.ts';
 export {
   appendPerRunMcpConfig,
@@ -136,15 +162,20 @@ export {
   parseAgyModelsOutput,
   resolveAgyBinary,
   resolveAgyFromRuntime,
+  resolveExternalAgyBinary,
   type AgyBinaryInfo,
   type AgyBinarySource,
+  type ResolveAgyBinaryOptions,
 } from './executors/antigravity/binary.ts';
 export {
   ensureAgyRuntime,
   importAgyRuntime,
+  probeLatestAgyRelease,
   readActiveAgyPath,
+  resolveAgyArchiveNewestWins,
   stageAgyPayload,
   type AgyInstallLockOptions,
+  type StageAgyPayloadOptions,
 } from './executors/antigravity/runtime-install.ts';
 export {
   DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
@@ -163,6 +194,9 @@ export {
   gcEngineSlots,
   inspectEngineSlots,
   listActiveEngineLeases,
+  markEngineSlotHealthy,
+  pruneVerifiedPreviousSlot,
+  readActiveEngineSlotReceipt,
   recordEngineLaunchFailure,
   rollbackEngineSlot,
   stageAndActivateEngineSlot,
