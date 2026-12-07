@@ -97,6 +97,25 @@ test('resolveMirrorToolArtifact resolves optional per-platform tools and fails o
   }, async () => { throw new Error('offline'); }), null);
 });
 
+test('resolveMirrorToolArtifact selects top-level Codex platform and package entries', async () => {
+  const integrity = 'sha512-' + Buffer.alloc(64).toString('base64');
+  const fetchImpl = async () => Response.json({
+    schema: 'opl_runtime_deps_mirror_manifest.v1',
+    codex_cli: {
+      version: '1.0.0',
+      package: { url: '/package.tgz', integrity },
+      platforms: { 'darwin-arm64': { url: '/darwin-arm64.tgz', integrity } },
+    },
+  });
+  const env = { OPL_DL_MIRROR_BASE_URL: 'https://mirror.example' };
+  assert.deepEqual(await resolveMirrorToolArtifact('codex-cli', 'darwin-arm64', env, fetchImpl), {
+    url: 'https://mirror.example/darwin-arm64.tgz', version: '1.0.0', integrity,
+  });
+  assert.deepEqual(await resolveMirrorToolArtifact('codex-cli', 'linux-x64', env, fetchImpl), {
+    url: 'https://mirror.example/package.tgz', version: '1.0.0', integrity,
+  });
+});
+
 test('ensureAgyRuntime installs from Full agy_offline_seed without network calls', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-agy-full-seed-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

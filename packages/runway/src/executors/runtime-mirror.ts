@@ -9,6 +9,8 @@ export interface MirrorCodexEntry {
   readonly url: string;
   readonly upstream_url?: string;
   readonly shasum?: string;
+  readonly sha256?: string;
+  readonly size_bytes?: number;
   readonly integrity?: string;
 }
 
@@ -16,15 +18,17 @@ export interface MirrorAgyPlatformEntry {
   readonly url: string;
   readonly upstream_url?: string;
   readonly sha256: string;
+  readonly size_bytes?: number;
 }
 
 export interface MirrorToolManifest {
   readonly version?: string;
-  readonly package?: MirrorCodexEntry & { readonly sha256?: string };
+  readonly package?: MirrorCodexEntry;
   readonly platforms?: Record<string, {
     readonly url: string;
     readonly sha256: string;
     readonly upstream_url?: string;
+    readonly size_bytes?: number;
   }>;
 }
 
@@ -101,7 +105,12 @@ export function selectMirrorToolArtifact(
   platform: string,
 ) {
   const tool = resolved?.manifest.tools?.[toolId];
-  const artifact = tool?.package ?? tool?.platforms?.[platform];
+  const legacyAgy = toolId === 'agy-cli' ? resolved?.manifest.agy_cli : undefined;
+  const legacyCodex = toolId === 'codex-cli' ? resolved?.manifest.codex_cli : undefined;
+  const toolArtifact = tool?.package ?? tool?.platforms?.[platform];
+  const artifact = toolArtifact ?? legacyAgy?.platforms?.[platform]
+    ?? legacyCodex?.platforms?.[platform] ?? legacyCodex?.package;
+  const version = toolArtifact ? tool?.version : legacyAgy?.version ?? legacyCodex?.version;
   if (!resolved || !artifact || typeof artifact.url !== 'string') return null;
   const sha256 = typeof artifact.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(artifact.sha256)
     ? artifact.sha256.toLowerCase() : undefined;
@@ -117,7 +126,9 @@ export function selectMirrorToolArtifact(
   if (url.origin !== new URL(resolved.mirrorBase).origin || url.username || url.password) return null;
   return {
     url: url.href,
-    ...(tool?.version ? { version: tool.version } : {}),
+    ...(version ? { version } : {}),
+    ...(typeof artifact.size_bytes === 'number' && Number.isSafeInteger(artifact.size_bytes) && artifact.size_bytes > 0
+      ? { size_bytes: artifact.size_bytes } : {}),
     ...(sha256 ? { sha256 } : {}),
     ...(integrity ? { integrity } : {}),
     ...(typeof artifact.upstream_url === 'string' ? { upstream_url: artifact.upstream_url } : {}),

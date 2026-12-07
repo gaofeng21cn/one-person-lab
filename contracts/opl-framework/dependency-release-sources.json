@@ -11,7 +11,7 @@
     "runtime_deps_manifest_path": "/runtime-deps/manifest.json"
   },
   "sources": {
-    "agy-cli": { "kind": "mirror-or-cask", "cask": "antigravity-cli", "mirror_manifest_path": "/runtime-deps/manifest.json", "install_metadata": { "format": "archive-or-binary", "binary": "agy" } },
+    "agy-cli": { "runtime_mirror": true, "kind": "mirror-or-cask", "cask": "antigravity-cli", "mirror_manifest_path": "/runtime-deps/manifest.json", "install_metadata": { "format": "archive-or-binary", "binary": "agy" } },
     "codex-cli": { "kind": "npm", "package": "@openai/codex", "dist_tag": "latest", "platform_optional_dependency": "@openai/codex-{platform}-{architecture}", "install_metadata": { "format": "npm", "binary": "codex" } },
     "mineru-open-api": { "runtime_mirror": true, "kind": "npm", "package": "mineru-open-api", "repository": "opendatalab/MinerU-Ecosystem", "source_commit_required": true, "dist_tag": "latest", "install_metadata": { "format": "npm", "binary": "mineru-open-api" } },
     "playwright-mcp": { "kind": "npm", "package": "@playwright/mcp", "dist_tag": "latest", "install_metadata": { "format": "npm", "binary": "mcp-server-playwright" } },
