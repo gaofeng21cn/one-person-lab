@@ -179,7 +179,7 @@ test('xberg freezes the official SHA-256 and uses matching mirror bytes before f
     platform: 'linux',
     architecture: 'x64',
     githubApi: async (endpoint: string) => {
-      assert.equal(endpoint, 'repos/kreuzberg-dev/kreuzberg/releases/latest');
+      assert.equal(endpoint, 'repos/xberg-io/xberg/releases/latest');
       return { tag_name: 'v1.5.5', assets: [{
         name: new URL(url).pathname.split('/').at(-1),
         browser_download_url: url, digest: 'sha256:' + sha256,
@@ -218,5 +218,52 @@ test('xberg freezes the official SHA-256 and uses matching mirror bytes before f
     }
     assert.deepEqual(downloads,
       failure === 'none' ? [mirror] : ['stale', 'manifest-timeout'].includes(failure) ? [url] : [mirror, url]);
+  }
+});
+
+test('xberg Darwin uses the matching first-party tag and verifies both mirror archives', async () => {
+  const bytes = 'signed Darwin archive fixture';
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const tag = 'runtime-deps-xberg-v1.5.5';
+  const assetRepo = 'gaofeng21cn/opl-release';
+  for (const [architecture, rustArch] of [['arm64', 'aarch64'], ['x64', 'x86_64']]) {
+    const name = `xberg-cli-${rustArch}-apple-darwin.tar.gz`;
+    const url = `https://github.com/${assetRepo}/releases/download/${tag}/${name}`;
+    const mirrorUrl = `https://mirror.example/runtime-deps/tools/xberg/darwin-${architecture}/${digest}/${name}`;
+    const requests: string[] = [];
+    const options = {
+      platform: 'darwin', architecture,
+      env: { OPL_DL_MIRROR_BASE_URL: 'https://mirror.example' },
+      githubApi: async (endpoint: string) => {
+        if (endpoint === 'repos/xberg-io/xberg/releases/latest') return { tag_name: 'v1.5.5' };
+        assert.equal(endpoint, `repos/${assetRepo}/releases/tags/${tag}`);
+        return { tag_name: tag, assets: [{ name, browser_download_url: url, digest: `sha256:${digest}` }] };
+      },
+      fetch: (async (input) => {
+        const request = String(input);
+        if (request.endsWith('/manifest.json')) return Response.json({
+          schema: 'opl_runtime_deps_mirror_manifest.v1',
+          tools: { xberg: { version: '1.5.5', platforms: {
+            [`darwin-${architecture}`]: { url: mirrorUrl, upstream_url: url, sha256: digest },
+          } } },
+        });
+        requests.push(request);
+        return new Response(bytes);
+      }) as typeof fetch,
+    };
+    const result = await resolveDependencyRelease('xberg', options);
+    assert.equal(result.version, '1.5.5');
+    assert.equal(result.source_ref, `https://github.com/${assetRepo}/releases/tag/${tag}`);
+    assert.equal(result.archive_url, url);
+    assert.equal(result.archive_sha256, digest);
+    assert.equal(result.install_metadata.release_tag, tag);
+    assert.deepEqual(requests, [mirrorUrl]);
+
+    await assert.rejects(resolveDependencyRelease('xberg', {
+      ...options,
+      githubApi: async (endpoint) => endpoint.endsWith('/latest')
+        ? { tag_name: 'v1.5.5' }
+        : { tag_name: 'runtime-deps-xberg-v1.5.4' },
+    }), /did not publish a stable release/);
   }
 });

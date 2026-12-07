@@ -12,7 +12,7 @@ for (let index = 0; index < args.length; index += 1) {
   if (arg === '--metadata-only') { options.verifyArchive = false; continue; }
   if (arg === '--json') continue;
   if (arg === '--help') {
-    console.log('Resolve current stable dependency releases without installing.\nUsage: resolve-dependency-releases.mjs --dependency ID [--dependency ID...] [--platform darwin|linux|win32] [--arch arm64|x64] [--output FILE] [--metadata-only]\n--metadata-only accepts official SHA-256 metadata without downloading; npm archives still require an integrity-verified digest.');
+    console.log('Resolve current stable dependency releases without installing.\nUsage: resolve-dependency-releases.mjs --dependency ID [--dependency ID...] [--platform darwin|linux|win32] [--arch arm64|x64] [--output FILE] [--metadata-only]\nPlatform-specific releases use the current upstream version.\n--metadata-only accepts official SHA-256 metadata without downloading; npm archives still require an integrity-verified digest.');
     process.exit(0);
   }
   const value = args[++index];
