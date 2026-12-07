@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 
 const PACKAGE_ARTIFACT_TYPE = 'application/vnd.onepersonlab.package.v1';
 const PACKAGE_MANIFEST_MEDIA_TYPE = 'application/vnd.onepersonlab.package.manifest.v1+json';
+const ORAS_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 const PACKAGE_REGISTRY_PROJECTION_FIELDS = [
   'publication_projection_order',
   'publication_source',
@@ -109,6 +110,7 @@ function runOras(args, registryConfig = '') {
   return spawnSync('oras', fullArgs, {
     encoding: 'utf8',
     stdio: 'pipe',
+    maxBuffer: ORAS_MAX_BUFFER_BYTES,
     env: {
       ...process.env,
       ...(registryConfig ? { DOCKER_CONFIG: path.dirname(registryConfig) } : {}),
