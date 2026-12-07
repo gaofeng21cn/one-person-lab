@@ -194,6 +194,7 @@ export {
   collectEnabledAgyOverlay,
   getAgyCarrierPaths,
   mirrorUserInstructionsToAgyHome,
+  resolveFlowAgyBaselineRelative,
   projectPackageToAgyCarrier,
   removeAgyCarrierProjection,
   resolveAgyCarrierRoot,

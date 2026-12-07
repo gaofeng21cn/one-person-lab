@@ -46,6 +46,18 @@ test('only trusted clients can read or restore the selected Flow instructions', 
   assert.equal((await app()).opl_flow_default_user_agents.content, 'First draft.\n');
   fs.writeFileSync(linked, template);
   assert.equal((await app()).opl_flow_default_user_agents.content, template);
+  assert.equal((await app()).opl_flow_default_agy_gemini.status, 'invalid');
+  const agyTemplate = 'Synthetic AGY instructions.\n';
+  fs.mkdirSync(path.join(other, 'antigravity'));
+  fs.writeFileSync(path.join(other, 'antigravity', 'GEMINI.md'), 'Legacy AGY template.\n');
+  assert.equal((await app()).opl_flow_default_agy_gemini.content, 'Legacy AGY template.\n');
+  fs.writeFileSync(path.join(other, 'agy-reviewed.md'), agyTemplate);
+  fs.writeFileSync(path.join(profiles, 'manifest.json'), JSON.stringify({
+    schema: 'opl_flow_profile_manifest.v2',
+    runtime_profile: { path: 'profile/reviewed.md' },
+    antigravity_profile: { path: 'templates/agy-reviewed.md' },
+  }));
+  assert.equal((await app()).opl_flow_default_agy_gemini.content, agyTemplate);
   const restore = { action_id: 'codex_user_instructions_restore_opl_flow_default', payload: { expected_sha256: digest(previous) } };
   await assert.rejects(plugin.call('app.action.execute', restore), /trusted host/i);
   await host.call('app.action.execute', { ...restore, dry_run: true });
@@ -53,6 +65,9 @@ test('only trusted clients can read or restore the selected Flow instructions', 
   const result = await host.call('app.action.execute', restore) as any;
   assert.equal(result.app_action_execution.result.codex_user_instructions_restore.write.readback.sha256, digest(template));
   assert.equal((await app()).user_agents.content, template);
+  const gemini = result.app_action_execution.result.codex_user_instructions_restore.write.agy_mirror.gemini_md_path;
+  assert.equal(fs.readFileSync(gemini, 'utf8'),
+    '<!-- OPL_FLOW_AGY_BASELINE_START -->\n' + agyTemplate + '<!-- OPL_FLOW_AGY_BASELINE_END -->\n');
   await assert.rejects(host.call('app.action.execute', restore), /REVISION_CONFLICT/);
   fs.rmSync(source);
   fs.symlinkSync(target, source);

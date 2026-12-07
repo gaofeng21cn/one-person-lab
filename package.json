@@ -22,6 +22,7 @@
     "sdks/node-client",
     "contracts/opl-package.v2.schema.json",
     "contracts/opl-framework/dependency-release-sources.json",
+    "packages/runway/src/executors/runtime-mirror.ts",
     "scripts/dependency-release-resolution.ts",
     "scripts/resolve-dependency-releases.mjs"
   ],

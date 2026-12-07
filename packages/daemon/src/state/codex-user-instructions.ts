@@ -28,10 +28,14 @@ export function readCodexUserInstructions() {
   return readInstructions(path.join(resolveConfiguredCodexHome(), 'AGENTS.md'));
 }
 
-// Writes are restricted to the daemon's effective Codex home. Also mirror the
-// saved canonical AGENTS.md into the managed AGY home (GEMINI.md + AGENTS.md)
-// so both Codex CLI and AGY CLI share identical global user instructions.
-export function writeCodexUserInstructions(stateDir: string, payload: Record<string, unknown>, dryRun: boolean) {
+// Save Codex instructions in the effective Codex home. An explicitly supplied
+// Flow AGY baseline can refresh the managed GEMINI.md independently.
+export function writeCodexUserInstructions(
+  stateDir: string,
+  payload: Record<string, unknown>,
+  dryRun: boolean,
+  agyBaselineContent?: string | null,
+) {
   const target = path.join(resolveConfiguredCodexHome(), 'AGENTS.md');
   if (payload.expected_path !== undefined && payload.expected_path !== target) {
     throw new KernelError('REVISION_CONFLICT', 'The reviewed Profile targets a different Codex home.');
@@ -87,10 +91,18 @@ export function writeCodexUserInstructions(stateDir: string, payload: Record<str
     }
     const readback = readInstructions(target);
     if (readback.sha256 !== next) throw new KernelError('REVISION_CONFLICT', 'User instructions changed during readback.');
-    const agyMirror = mirrorUserInstructionsToAgyHome({ content, stateDir });
+    let agyMirror: ReturnType<typeof mirrorUserInstructionsToAgyHome> | null = null;
+    let agyWarning: string | undefined;
+    try {
+      agyMirror = mirrorUserInstructionsToAgyHome({
+        content, stateDir, agyBaselineContent, codexBaselineContent: agyBaselineContent ? content : undefined,
+      });
+    } catch (error) {
+      agyWarning = error instanceof Error ? error.message : String(error);
+    }
     return { codex_user_instructions_write: {
       ...receipt(current.sha256), status: 'saved', backup_path: backup, readback,
-      agy_mirror: agyMirror,
+      agy_mirror: agyMirror, ...(agyWarning ? { agy_warning: agyWarning } : {}),
     } };
   });
 }

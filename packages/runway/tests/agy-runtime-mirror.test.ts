@@ -14,6 +14,7 @@ import {
   importAgyRuntime,
   managedAgyBinary,
   resolveRuntimeMirrorBaseUrl,
+  resolveMirrorToolArtifact,
 } from '../src/index.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -71,6 +72,29 @@ test('buildAgyGatewayEnv and buildAgyEphemeralSettingsPayload enforce determinis
   assert.equal(resolveRuntimeMirrorBaseUrl({ OPL_DL_MIRROR_DISABLED: '1' }), null);
   const defaultMirror = resolveRuntimeMirrorBaseUrl({});
   assert.ok(defaultMirror && defaultMirror.startsWith('https://dl.'));
+});
+
+test('resolveMirrorToolArtifact resolves optional per-platform tools and fails open', async () => {
+  const sha256 = 'a'.repeat(64);
+  const fetchImpl: typeof fetch = async (input) => {
+    assert.equal(String(input), 'https://mirror.example/runtime-deps/manifest.json');
+    return new Response(JSON.stringify({
+      schema: 'opl_runtime_deps_mirror_manifest.v1',
+      tools: { rg: { platforms: { 'linux-x64': {
+        url: '/runtime-deps/tools/rg/linux-x64/rg.tar.gz', sha256, upstream_url: 'https://github.com/BurntSushi/ripgrep/releases/latest',
+      } } } },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  assert.deepEqual(await resolveMirrorToolArtifact('rg', 'linux-x64', {
+    OPL_DL_MIRROR_BASE_URL: 'https://mirror.example',
+  }, fetchImpl), {
+    url: 'https://mirror.example/runtime-deps/tools/rg/linux-x64/rg.tar.gz',
+    sha256,
+    upstream_url: 'https://github.com/BurntSushi/ripgrep/releases/latest',
+  });
+  assert.equal(await resolveMirrorToolArtifact('fd', 'linux-x64', {
+    OPL_DL_MIRROR_BASE_URL: 'https://mirror.example',
+  }, async () => { throw new Error('offline'); }), null);
 });
 
 test('ensureAgyRuntime installs from Full agy_offline_seed without network calls', async (t) => {

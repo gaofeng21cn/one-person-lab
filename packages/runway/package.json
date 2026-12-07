@@ -8,10 +8,12 @@
       "opl-source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./runtime-mirror": "./src/executors/runtime-mirror.ts"
   },
   "files": [
-    "dist"
+    "dist",
+    "src/executors/runtime-mirror.ts"
   ],
   "dependencies": {
     "@opl/connect": "2.0.0",

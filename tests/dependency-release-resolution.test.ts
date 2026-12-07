@@ -137,14 +137,86 @@ test('Full source identity follows the exact release tag rather than target_comm
   assert.deepEqual(endpoints, ['repos/iOfficeAI/OfficeCLI/releases/latest', 'repos/iOfficeAI/OfficeCLI/commits/v1.0.155']);
 });
 
-test('npm Full source uses the published gitHead and rejects a mismatched repository commit', async () => {
+test('mineru-open-api accepts the registry-verified mirror archive and validates its gitHead', async () => {
   const bytes = new TextEncoder().encode('verified npm fixture');
   const integrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
-  const policy = { schema_version: 'test', sources: { mineru: { kind: 'npm' as const, package: 'mineru-open-api', repository: 'opendatalab/MinerU-Ecosystem', source_commit_required: true } } };
-  const fetch = async (url: any) => String(url).endsWith('/latest')
-    ? new Response(JSON.stringify({ version: '0.5.9', gitHead: 'c'.repeat(40), dist: { tarball: 'https://registry.npmjs.org/mineru-open-api/-/mineru-open-api-0.5.9.tgz', integrity } }))
-    : new Response(bytes);
-  const options = { policy, fetch, githubApi: async () => ({ sha: 'c'.repeat(40) }) };
-  assert.equal((await resolveDependencyRelease('mineru', options)).resolved_commit, 'c'.repeat(40));
-  await assert.rejects(() => resolveDependencyRelease('mineru', { ...options, githubApi: async () => ({ sha: 'd'.repeat(40) }) }), /configured repository/);
+  const tarball = 'https://registry.npmjs.org/mineru-open-api/-/mineru-open-api-0.5.9.tgz';
+  const mirror = 'https://mirror.example/runtime-deps/mineru-open-api/mineru-open-api-0.5.9.tgz';
+  const commit = 'c'.repeat(40);
+  const downloads: string[] = [];
+  const options = {
+    env: { OPL_DL_MIRROR_BASE_URL: 'https://mirror.example' },
+    githubApi: async () => ({ sha: commit }),
+    fetch: async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith('/manifest.json')) {
+        return Response.json({
+          schema: 'opl_runtime_deps_mirror_manifest.v1',
+          tools: { 'mineru-open-api': { version: '0.5.9', kind: 'npm', package: {
+            version: '0.5.9', url: mirror, upstream_url: tarball, integrity,
+          } } },
+        });
+      }
+      if (url.endsWith('/latest')) return Response.json({ version: '0.5.9', gitHead: commit, dist: { tarball, integrity } });
+      downloads.push(url);
+      return new Response(bytes);
+    },
+  };
+  const resolved = await resolveDependencyRelease('mineru-open-api', options);
+  assert.equal(resolved.resolved_commit, commit);
+  assert.equal(resolved.archive_sha256, createHash('sha256').update(bytes).digest('hex'));
+  assert.deepEqual(downloads, [mirror]);
+  await assert.rejects(() => resolveDependencyRelease('mineru-open-api', { ...options, githubApi: async () => ({ sha: 'd'.repeat(40) }) }), /configured repository/);
+});
+
+test('xberg freezes the official SHA-256 and uses matching mirror bytes before falling back', async () => {
+  const url = 'https://github.com/xberg-io/xberg/releases/download/v1.5.5/xberg-cli-x86_64-unknown-linux-musl.tar.gz';
+  const mirror = 'https://mirror.example/runtime-deps/xberg/linux-x64/tool.tar.gz';
+  const bytes = 'official xberg archive';
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const options = {
+    env: { OPL_DL_MIRROR_BASE_URL: 'https://mirror.example' },
+    platform: 'linux',
+    architecture: 'x64',
+    githubApi: async (endpoint: string) => {
+      assert.equal(endpoint, 'repos/kreuzberg-dev/kreuzberg/releases/latest');
+      return { tag_name: 'v1.5.5', assets: [{
+        name: new URL(url).pathname.split('/').at(-1),
+        browser_download_url: url, digest: 'sha256:' + sha256,
+      }] };
+    },
+  };
+
+  for (const failure of ['none', 'bad-digest', 'unreachable', 'stale', 'manifest-timeout', 'bad-upstream']) {
+    const downloads: string[] = [];
+    const run = () => resolveDependencyRelease('xberg', {
+      ...options,
+      fetch: async (input) => {
+        const request = String(input);
+        if (request.endsWith('/manifest.json')) {
+          if (failure === 'manifest-timeout') throw new DOMException('mirror timed out', 'TimeoutError');
+          return Response.json({
+            schema: 'opl_runtime_deps_mirror_manifest.v1',
+            tools: { xberg: { version: failure === 'stale' ? '1.5.4' : '1.5.5', platforms: {
+              'linux-x64': { url: mirror, upstream_url: url, sha256 },
+            } } },
+          });
+        }
+        downloads.push(request);
+        if (request === mirror && failure === 'unreachable') throw new Error('mirror unreachable');
+        return new Response((request === mirror && failure === 'bad-digest') || failure === 'bad-upstream'
+          ? 'corrupt archive' : bytes);
+      },
+    });
+    if (failure === 'bad-upstream') {
+      await assert.rejects(run(), /archive SHA-256/);
+    } else {
+      const result = await run();
+      assert.equal(result.archive_sha256, sha256);
+      assert.equal(result.archive_url, url);
+      assert.equal(result.install_metadata.format, 'tar.gz');
+    }
+    assert.deepEqual(downloads,
+      failure === 'none' ? [mirror] : ['stale', 'manifest-timeout'].includes(failure) ? [url] : [mirror, url]);
+  }
 });
