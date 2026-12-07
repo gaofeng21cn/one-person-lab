@@ -267,3 +267,117 @@ test('xberg Darwin uses the matching first-party tag and verifies both mirror ar
     }), /did not publish a stable release/);
   }
 });
+
+test('agy-cli resolves mirror metadata without bytes and verifies the mirror download', async (t) => {
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-agy-cache-'));
+  t.after(() => fs.rmSync(cache, { recursive: true, force: true }));
+  const base = 'https://mirror.example';
+  const manifestUrl = base + '/runtime-deps/manifest.json';
+  const mirrorPath = '/runtime-deps/agy/cli_mac_arm64.tar.gz';
+  const upstream = 'https://example.test/agy/cli_mac_arm64.tar.gz';
+  const bytes = 'official agy archive';
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const requests: string[] = [];
+  let archiveBytes = bytes;
+  const options = {
+    platform: 'darwin',
+    architecture: 'arm64',
+    archiveCacheDir: cache,
+    env: { OPL_DL_MIRROR_BASE_URL: base },
+    fetch: (async (input) => {
+      const url = String(input);
+      requests.push(url);
+      if (url === manifestUrl) return Response.json({
+        schema: 'opl_runtime_deps_mirror_manifest.v1',
+        agy_cli: { version: '1.0.0', platforms: { 'darwin-arm64': {
+          url: mirrorPath, upstream_url: upstream, sha256: digest, size_bytes: Buffer.byteLength(bytes),
+        } } },
+      });
+      assert.ok([base + mirrorPath, upstream].includes(url), url);
+      return new Response(archiveBytes);
+    }) as typeof fetch,
+  };
+
+  const metadata = await resolveDependencyRelease('agy-cli', { ...options, verifyArchive: false });
+  assert.equal(metadata.version, '1.0.0');
+  assert.equal(metadata.archive_url, upstream);
+  assert.equal(metadata.archive_sha256, digest);
+  assert.equal(metadata.archive_size_bytes, Buffer.byteLength(bytes));
+  assert.deepEqual(metadata.install_metadata, { format: 'tar.gz', binary: 'agy' });
+  assert.deepEqual(requests.splice(0), [manifestUrl]);
+
+  assert.deepEqual(await resolveDependencyRelease('agy-cli', options), metadata);
+  assert.deepEqual(requests.splice(0), [manifestUrl, base + mirrorPath]);
+
+  fs.unlinkSync(dependencyArchiveCachePath(upstream, cache));
+  archiveBytes = 'corrupt archive';
+  await assert.rejects(resolveDependencyRelease('agy-cli', options), /archive SHA-256/);
+  assert.deepEqual(requests, [manifestUrl, base + mirrorPath, upstream]);
+});
+
+test('agy-cli falls back to the official Cask for each macOS architecture', async () => {
+  const caskUrl = 'https://formulae.brew.sh/api/cask/antigravity-cli.json';
+  const armArchive = { url: 'https://example.test/agy-arm.tar.gz', sha256: 'a'.repeat(64) };
+  const intelArchive = { url: 'https://example.test/agy-x64.tar.gz', sha256: 'b'.repeat(64) };
+  const options = {
+    platform: 'darwin',
+    verifyArchive: false,
+    env: { OPL_DL_MIRROR_DISABLED: '1' },
+    fetch: (async (input) => {
+      assert.equal(String(input), caskUrl);
+      return Response.json({
+        version: '1.0.0,12345',
+        ...armArchive,
+        variations: { tahoe: intelArchive, x86_64_linux: { url: 'https://example.test/linux.tar.gz' } },
+      });
+    }) as typeof fetch,
+  };
+  for (const [architecture, expected] of [['arm64', armArchive], ['x64', intelArchive]] as const) {
+    const result = await resolveDependencyRelease('agy-cli', { ...options, architecture });
+    assert.equal(result.version, '1.0.0');
+    assert.equal(result.archive_url, expected.url);
+    assert.equal(result.archive_sha256, expected.sha256);
+    assert.equal(result.source_ref, caskUrl);
+  }
+  await assert.rejects(resolveDependencyRelease('agy-cli', { ...options, platform: 'win32', architecture: 'arm64' }),
+    { message: 'No authenticated mirror or cask archive for win32/arm64.' });
+});
+
+test('CLI metadata-only resolves every configured default source including agy-cli', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-default-dependency-cli-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const policyPath = path.join(root, 'policy.json');
+  const preload = path.join(root, 'fetch.mjs');
+  // Keep the shipped agy source and exercise the CLI's default enumeration with offline fixtures.
+  const policy = readDependencyReleasePolicy();
+  const fixtureUrl = 'https://example.test/latest.json';
+  const sources = Object.fromEntries(Object.keys(policy.sources).map((id) => [id, id === 'agy-cli' ? policy.sources[id] : {
+    kind: 'json-manifest', url: fixtureUrl, platforms: { 'darwin-arm64': 'archive' },
+  }]));
+  fs.writeFileSync(policyPath, JSON.stringify({ ...policy, sources }));
+  const archiveUrl = 'https://example.test/archive.tar.gz';
+  const digest = 'a'.repeat(64);
+  fs.writeFileSync(preload, `
+    globalThis.fetch = async (input) => {
+      if (String(input) === 'https://mirror.example/runtime-deps/manifest.json') return Response.json({
+        schema: 'opl_runtime_deps_mirror_manifest.v1',
+        agy_cli: { version: '1.0.0', platforms: { 'darwin-arm64': {
+          url: '/runtime-deps/agy/archive.tar.gz', upstream_url: '${archiveUrl}', sha256: '${digest}',
+        } } },
+      });
+      if (String(input) === '${fixtureUrl}') return Response.json({
+        version: '1.0.0', archive: { url: '${archiveUrl}', sha256: '${digest}' },
+      });
+      throw new Error('Unexpected request: ' + input);
+    };
+  `);
+  const script = fileURLToPath(new URL('../scripts/resolve-dependency-releases.mjs', import.meta.url));
+  const run = spawnSync(process.execPath, ['--experimental-strip-types', '--import', preload, script,
+    '--policy', policyPath, '--platform', 'darwin', '--arch', 'arm64', '--metadata-only'], {
+    encoding: 'utf8', env: { ...process.env, OPL_DL_MIRROR_BASE_URL: 'https://mirror.example', OPL_DL_MIRROR_DISABLED: '' },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const dependencies = JSON.parse(run.stdout).dependencies;
+  assert.deepEqual(dependencies.map((entry: { dependency_id: string }) => entry.dependency_id), Object.keys(policy.sources));
+  assert.equal(dependencies.find((entry: { dependency_id: string }) => entry.dependency_id === 'agy-cli').archive_sha256, digest);
+});

@@ -8,10 +8,11 @@ import {
 } from '@opl/runway/runtime-mirror';
 
 export interface DependencyReleaseSource {
-  kind: 'npm' | 'github-release' | 'json-manifest' | 'git-default' | 'node-index' | 'go-index';
+  kind: 'npm' | 'github-release' | 'json-manifest' | 'git-default' | 'node-index' | 'go-index' | 'mirror-or-cask';
   url?: string;
   repository?: string;
   package?: string;
+  cask?: string;
   dist_tag?: string;
   asset?: string;
   asset_overrides?: Record<string, string>;
@@ -408,6 +409,49 @@ async function resolveIndex(source: DependencyReleaseSource, options: Dependency
     ...await fingerprint(archiveUrl, file.sha256, file.size, undefined, options), install_metadata: source.install_metadata ?? {} };
 }
 
+async function resolveMirrorOrCask(
+  source: DependencyReleaseSource,
+  options: DependencyReleaseResolutionOptions,
+  platform: string,
+  architecture: string,
+  mirror: MirrorArtifact,
+): Promise<Partial<ResolvedDependencyRelease>> {
+  let archive: { version: string; url: string; sha: string; sourceRef: string; mirror?: NonNullable<MirrorArtifact> } | undefined;
+  const trustedSha = sha256(mirror?.sha256);
+  if (mirror && trustedSha) {
+    try {
+      const url = httpsUrl(mirror.upstream_url || mirror.url);
+      archive = { version: stableVersion(mirror.version, ''), url, sha: trustedSha, sourceRef: url, mirror };
+    } catch { /* Incomplete mirror metadata can use the official Cask. */ }
+  }
+
+  if (!archive && platform === 'darwin' && source.cask && ['arm64', 'x64'].includes(architecture)) {
+    const sourceRef = `https://formulae.brew.sh/api/cask/${encodeURIComponent(source.cask)}.json`;
+    try {
+      const cask = await json(sourceRef, options);
+      const variations = Object.entries<Json>(cask.variations ?? {});
+      // Homebrew uses unprefixed macOS names for Intel and arm64_ names for Apple Silicon.
+      const variation = variations.find(([tag]) => architecture === 'arm64'
+        ? tag === 'arm64' || (tag.startsWith('arm64_') && !tag.endsWith('_linux'))
+        : tag === 'x64' || tag === 'x86_64' || (!tag.startsWith('arm64') && !tag.endsWith('_linux')))?.[1];
+      const release = { ...cask, ...variation };
+      const digest = sha256(release.sha256);
+      if (digest) {
+        const version = stableVersion(String(release.version ?? '').split(',')[0], '');
+        archive = { version, url: httpsUrl(release.url), sha: digest, sourceRef };
+      }
+    } catch { /* Report the requested platform when neither source can resolve it. */ }
+  }
+
+  if (!archive) throw new Error(`No authenticated mirror or cask archive for ${platform}/${architecture}.`);
+  const format = /\.(tar\.gz|tar\.xz|tar\.zst|zip)$/.exec(new URL(archive.url).pathname)?.[1];
+  return {
+    version: archive.version, source_ref: archive.sourceRef, archive_url: archive.url,
+    ...await fingerprint(archive.url, archive.sha, archive.mirror?.size_bytes, undefined, options, undefined, archive.mirror?.url),
+    install_metadata: { ...source.install_metadata, ...(format ? { format } : {}) },
+  };
+}
+
 async function resolveRelease(
   dependencyId: string,
   options: DependencyReleaseResolutionOptions,
@@ -424,6 +468,7 @@ async function resolveRelease(
   let result: Partial<ResolvedDependencyRelease>;
   if (source.kind === 'npm') result = await resolveNpm(source, options, platform, architecture, mirror);
   else if (source.kind === 'github-release') result = await resolveGithub(source, options, platform, architecture, mirror);
+  else if (source.kind === 'mirror-or-cask') result = await resolveMirrorOrCask(source, options, platform, architecture, mirror);
   else if (source.kind === 'json-manifest') result = await resolveManifest(source, options, platform, architecture);
   else if (source.kind === 'git-default') {
     result = await resolveGit(source, options);
