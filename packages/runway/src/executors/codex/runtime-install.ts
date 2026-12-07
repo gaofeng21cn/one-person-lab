@@ -108,7 +108,10 @@ async function installCodexSlot(
 function configuredRuntime(env: NodeJS.ProcessEnv, options: { forceManaged?: boolean } = {}) {
   // The App can export the stable OPL executable before first install.
   const configured = env.OPL_CODEX_BIN?.trim();
-  if (configured) {
+  const autoPinnedByDesktop =
+    env.OPL_CODEX_RUNTIME_SOURCE === 'opl_managed_current'
+    || env.OPL_CODEX_RUNTIME_SOURCE === 'opl_desktop_discovered';
+  if (configured && !autoPinnedByDesktop) {
     if (path.resolve(configured) === managedCodexBinary(env)) {
       const entry = statSync(configured, { throwIfNoEntry: false });
       if (!entry || entry.isFile()) {

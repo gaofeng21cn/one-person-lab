@@ -490,7 +490,10 @@ async function publishGeneration(
 
 function configuredAgyRuntime(env: NodeJS.ProcessEnv, options: { forceManaged?: boolean } = {}) {
   const configured = env.OPL_AGY_BIN?.trim();
-  if (configured) {
+  const autoPinnedByDesktop =
+    env.OPL_AGY_RUNTIME_SOURCE === 'opl_managed_current'
+    || env.OPL_AGY_RUNTIME_SOURCE === 'opl_desktop_discovered';
+  if (configured && !autoPinnedByDesktop) {
     if (path.resolve(configured) === managedAgyBinary(env)) {
       const entry = statSync(configured, { throwIfNoEntry: false });
       if (!entry || entry.isFile()) {
