@@ -275,7 +275,33 @@ def merge_release_changes(root, repo, base, package_id, version, *, delivery_kin
     return merged
 
 
-def release_version(root, base, current, previous):
+_FEAT_SUBJECT_RE = re.compile(r'^feat(?:\([^)\r\n]+\))?!?:(?:\s|$)', re.IGNORECASE)
+
+
+def commit_subjects_since(root, base_commit, head_commit='HEAD', paths=None):
+    """Collect non-merge commit subjects affecting paths between base_commit and head_commit."""
+    if not base_commit or not re.fullmatch(r'[a-f0-9]{40}', str(base_commit)):
+        return []
+    if run(['git', 'merge-base', '--is-ancestor', base_commit, head_commit], cwd=root, check=False).returncode != 0:
+        return []
+    argv = ['git', 'log', '--no-merges', '--format=%s', f'{base_commit}..{head_commit}']
+    if paths:
+        argv += ['--', *paths]
+    result = run(argv, cwd=root, check=False)
+    if result.returncode != 0:
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def next_semantic_version(version, subjects):
+    """Bump minor (reset patch) on Conventional Commits feat, otherwise bump patch."""
+    major, minor, patch = version_tuple(version)
+    if any(_FEAT_SUBJECT_RE.match(subject) for subject in subjects):
+        return f'{major}.{minor + 1}.0'
+    return f'{major}.{minor}.{patch + 1}'
+
+
+def release_version(root, base, current, previous, *, previous_commit=None, release_paths=None):
     current_version = version_tuple(current)
     published_version = version_tuple(previous)
     if current_version < published_version:
@@ -283,8 +309,8 @@ def release_version(root, base, current, previous):
     tag = run(['git', 'rev-parse', '--verify', f'refs/tags/v{current}^{{}}'], cwd=root, check=False)
     tag_matches = tag.returncode == 0 and tag.stdout.strip() == base
     if current_version == published_version or (tag.returncode == 0 and (not tag_matches or git(root, 'status', '--porcelain'))):
-        a, b, c = current_version
-        return f'{a}.{b}.{c + 1}'
+        subjects = commit_subjects_since(root, previous_commit, base, release_paths)
+        return next_semantic_version(current, subjects)
     return current
 
 
@@ -305,8 +331,8 @@ def root_v2_version(root, commit, package_id, source_root='.'):
     return identity['version']
 
 
-def v2_candidate_version(root, base, current, previous):
-    version = release_version(root, base, current, previous)
+def v2_candidate_version(root, base, current, previous, *, previous_commit=None, release_paths=None):
+    version = release_version(root, base, current, previous, previous_commit=previous_commit, release_paths=release_paths)
     # A matching current tag can be resumed. A new version needs an unused tag.
     while version != current:
         tag = run(['git', 'show-ref', '--verify', '--quiet', f'refs/tags/v{version}'], cwd=root, check=False)
@@ -319,11 +345,12 @@ def v2_candidate_version(root, base, current, previous):
     return version
 
 
-def prepare_v2_owner(root, projection, repo, settings, current, controller, *, apply, source_root='.'):
+def prepare_v2_owner(root, projection, repo, settings, current, controller, *, apply, source_root='.', previous_commit=None):
     package_id = projection['package_id']
     previous = (projection.get('v2_release') or projection)['version']
     base = git(root, 'rev-parse', 'HEAD')
-    version = v2_candidate_version(root, base, current, previous)
+    scope_paths = settings.get('release_paths') or ([source_root] if source_root not in ('.', './', '') else None)
+    version = v2_candidate_version(root, base, current, previous, previous_commit=previous_commit, release_paths=scope_paths)
     result = {'version': version, 'owner_source_commit': base, 'package_format': 'v2'}
     if not apply:
         return {**result, 'status': 'needs_release'}
@@ -382,5 +409,5 @@ def prepare_owner(root, projection, allowlist, framework, repo, *, apply, payloa
         v2_version = root_v2_version(root, base, projection['package_id'], source_root)
         if v2_version is not None:
             return prepare_v2_owner(root, projection, repo, settings, v2_version, v2_controller,
-                                    apply=apply, source_root=source_root)
+                                    apply=apply, source_root=source_root, previous_commit=payload.get('source_commit'))
     raise ReleaseError('Owner commit does not declare a valid opl.package.v2 descriptor')
