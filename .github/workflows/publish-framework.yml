@@ -1,7 +1,7 @@
 name: Publish OPL Framework
 on:
   push:
-    tags: ['v*', 'framework-v*']
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       version:
@@ -45,7 +45,7 @@ jobs:
           ref = os.environ['GITHUB_REF']
           automatic = os.environ['GITHUB_EVENT_NAME'] == 'push'
           if automatic:
-              if ref not in ('refs/tags/v' + version, 'refs/tags/framework-v' + version):
+              if ref != 'refs/tags/v' + version:
                   raise SystemExit('Framework tag/version mismatch')
               kind = subprocess.check_output(['git', 'cat-file', '-t', ref], text=True).strip()
               if kind != 'tag':
@@ -173,11 +173,7 @@ jobs:
           test -f "$archive"
           checksum_file="${archive}.sha256"
           shasum -a 256 "$archive" | awk -v name="one-person-lab-framework-${version}.tar.gz" '{print $1 "  " name}' > "$checksum_file"
-          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_NAME}" == framework-v* ]]; then
-            tag="${GITHUB_REF_NAME}"
-          else
-            tag="v${version}"
-          fi
+          tag="v${version}"
           digest="$(oras resolve "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/one-person-lab-framework:${version}")"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
