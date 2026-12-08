@@ -69,6 +69,9 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '26'
@@ -161,10 +164,19 @@ jobs:
           fi
           oras tag "$image@$digest" latest-stable
           node scripts/oci-publication-preflight.mjs --ref "$image:latest-stable" "${args[@]}" --verify-only --expected-digest "$digest" --anonymous
+      - name: Checkout OPL release note writer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}/opl-release
+          ref: v1
+          path: .opl-note-writer
+          persist-credentials: false
       - name: Attach prebuilt Framework tarball to GitHub Release
         id: release_tarball
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          OPL_RELEASE_NOTES_CODEX_API_KEY: ${{ secrets.OPL_RELEASE_NOTES_CODEX_API_KEY }}
         shell: bash
         run: |
           set -euo pipefail
@@ -177,14 +189,74 @@ jobs:
           digest="$(oras resolve "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/one-person-lab-framework:${version}")"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          prev_tag="$(python3 - "$version" <<'PY'
+          import re, subprocess, sys
+          cur_tuple = tuple(int(x) for x in sys.argv[1].split('.'))
+          tags = subprocess.check_output(['git', 'tag', '-l'], text=True).splitlines()
+          candidates = []
+          for t in tags:
+              t = t.strip()
+              m = re.match(r'^(?:framework-)?v(\d+)\.(\d+)\.(\d+)$', t)
+              if m:
+                  tup = tuple(int(x) for x in m.groups())
+                  if tup < cur_tuple:
+                      candidates.append((tup, 0 if t.startswith('framework-') else 1, t))
+          candidates.sort(reverse=True)
+          print(candidates[0][2] if candidates else '')
+          PY
+          )"
+          node .opl-note-writer/scripts/release-note-writer/writer.mjs --prepare || true
+          gen_args=(
+            --repo "$GITHUB_REPOSITORY"
+            --tag "$tag"
+            --current-ref "$GITHUB_SHA"
+            --product-name "OPL Framework"
+            --output "$RUNNER_TEMP/generic-framework-notes.md"
+            --sparkle-output "$RUNNER_TEMP/framework-highlights.md"
+            --receipt-output "$RUNNER_TEMP/framework-notes-receipt.json"
+          )
+          if [[ -n "$prev_tag" ]]; then
+            gen_args+=(--previous-tag "$prev_tag")
+          fi
+          node .opl-note-writer/scripts/release-note-writer/generate-product-notes.mjs "${gen_args[@]}"
+          rm -rf .opl-note-writer
+          VERSION="$version" TAG="$tag" PREV_TAG="$prev_tag" DIGEST="$digest" HIGHLIGHTS_FILE="$RUNNER_TEMP/framework-highlights.md" NOTES_OUT="$RUNNER_TEMP/framework-release-notes.md" python3 - <<'PY'
+          import os
+          from pathlib import Path
+          version = os.environ['VERSION']
+          tag = os.environ['TAG']
+          prev_tag = os.environ.get('PREV_TAG', '').strip()
+          digest = os.environ['DIGEST']
+          repo = os.environ['GITHUB_REPOSITORY']
+          owner_lc = os.environ['GITHUB_REPOSITORY_OWNER'].lower()
+          highlights = Path(os.environ['HIGHLIGHTS_FILE']).read_text().strip()
+          compare_line = (
+              f'**完整变更记录**：[`{prev_tag}...{tag}`](https://github.com/{repo}/compare/{prev_tag}...{tag})'
+              if prev_tag else
+              f'**发布版本标签**：[`{tag}`](https://github.com/{repo}/releases/tag/{tag})'
+          )
+          sections = [
+              highlights,
+              '## 安装与升级\n\n'
+              f'- **Homebrew CLI 安装与升级（macOS / Linux）**：运行 `brew install {owner_lc}/one-person-lab/opl` 或 `brew upgrade {owner_lc}/one-person-lab/opl`。\n'
+              f'- **预编译运行时归档**：下载 `one-person-lab-framework-{version}.tar.gz`，部署前请核对同目录 `one-person-lab-framework-{version}.tar.gz.sha256`。\n'
+              f'- **签名 OCI 制品镜像（Cosign SLSA Provenance & SPDX SBOM）**：`ghcr.io/{owner_lc}/one-person-lab-framework:{version}`（不可变摘要：`ghcr.io/{owner_lc}/one-person-lab-framework@{digest}`）。',
+              compare_line,
+          ]
+          Path(os.environ['NOTES_OUT']).write_text('\n\n'.join(sections) + '\n')
+          PY
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" "$archive" "$checksum_file" --clobber --repo "$GITHUB_REPOSITORY"
+            existing_body="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""')"
+            if [[ "$existing_body" != *"## 更新亮点"* ]]; then
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "OPL Framework v${version}" --notes-file "$RUNNER_TEMP/framework-release-notes.md"
+            fi
           else
             gh release create "$tag" "$archive" "$checksum_file" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "OPL Framework v${version}" \
-              --notes "Prebuilt OPL Framework v${version} runtime archive (mirror of ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/one-person-lab-framework@${digest})."
+              --notes-file "$RUNNER_TEMP/framework-release-notes.md"
           fi
       - name: Dispatch immediate Homebrew Formula sync
         if: vars.PACKAGE_RELEASE_APP_ID != ''
