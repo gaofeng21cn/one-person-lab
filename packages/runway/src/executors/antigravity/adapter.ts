@@ -131,7 +131,9 @@ export class AntigravityExecutorAdapter implements ExecutorAdapter {
     const lease = runtimeRoot
       ? await acquireEngineLease({ runtimeRoot, engineId: 'agy' }).catch(() => null)
       : null;
-    const settingsPayload = buildAgyEphemeralSettingsPayload(req);
+    const settingsPayload = buildAgyEphemeralSettingsPayload(req, {
+      useGeminiApiKey: Boolean(env.GEMINI_API_KEY?.trim()),
+    });
     let ephemeralSettingsPath: string | undefined;
     let spoolFd: number | undefined;
 

@@ -53,7 +53,7 @@ test('buildAgyGatewayEnv and buildAgyEphemeralSettingsPayload enforce determinis
   assert.equal(built.env.ANTIGRAVITY_SENTRY_SAMPLE_RATE, '0');
   assert.equal('GOOGLE_API_KEY' in built.env, false);
 
-  const settings = buildAgyEphemeralSettingsPayload({
+  const defaultSettings = buildAgyEphemeralSettingsPayload({
     task_id: 't1',
     stage_run_id: 'sr1',
     attempt_id: 'att1',
@@ -66,8 +66,25 @@ test('buildAgyGatewayEnv and buildAgyEphemeralSettingsPayload enforce determinis
     mcp_servers: [],
     skill_dirs: [],
   });
-  assert.deepEqual(settings?.['agy-plugin-marketplaces'], []);
-  assert.equal(settings?.['enable-marketplace-search-tool'], false);
+  assert.equal(defaultSettings, null);
+
+  const apiKeySettings = buildAgyEphemeralSettingsPayload(
+    {
+      task_id: 't1',
+      stage_run_id: 'sr1',
+      attempt_id: 'att1',
+      stage_id: 's1',
+      role: 'producer',
+      workspace_root: '/tmp',
+      sandbox_mode: 'workspace-write',
+      prompt: 'hi',
+      knowledge_snapshot_refs: [],
+      mcp_servers: [],
+      skill_dirs: [],
+    },
+    { useGeminiApiKey: true },
+  );
+  assert.deepEqual(apiKeySettings, { modelProvider: 'gemini' });
 
   assert.equal(resolveRuntimeMirrorBaseUrl({ OPL_DL_MIRROR_DISABLED: '1' }), null);
   const defaultMirror = resolveRuntimeMirrorBaseUrl({});
@@ -225,4 +242,24 @@ test('ensureAgyRuntime verifies SHA-256 on mirror stream and importAgyRuntime im
   assert.equal(imported.status, 'installed');
   assert.equal(imported.source, 'local_import');
   assert.equal(imported.version, '1.5.17');
+
+  // Verify upstream Linux tarballs naming the executable `antigravity` instead of `agy` also install cleanly
+  const upstreamDir = path.join(root, 'upstream-src');
+  fs.mkdirSync(upstreamDir, { recursive: true });
+  fs.copyFileSync(STUB_AGY_PATH, path.join(upstreamDir, 'antigravity'));
+  fs.chmodSync(path.join(upstreamDir, 'antigravity'), 0o755);
+  const upstreamTgz = path.join(root, 'cli_linux_x64.tar.gz');
+  const tarRes = spawnSync('tar', ['-czf', upstreamTgz, '-C', upstreamDir, 'antigravity'], {
+    env: { ...process.env, COPYFILE_DISABLE: '1' },
+    encoding: 'utf8',
+  });
+  assert.equal(tarRes.status, 0, tarRes.stderr);
+  const tgzSha = crypto.createHash('sha256').update(fs.readFileSync(upstreamTgz)).digest('hex');
+  const upstreamImported = await importAgyRuntime(
+    { sourcePath: upstreamTgz, expectedSha256: tgzSha },
+    env,
+  );
+  assert.equal(upstreamImported.status, 'installed');
+  assert.equal(upstreamImported.version, '1.5.17');
+  assert.equal(fs.existsSync(managedAgyBinary(env)), true);
 });

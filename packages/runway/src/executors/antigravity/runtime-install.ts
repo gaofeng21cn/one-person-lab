@@ -112,7 +112,11 @@ function sha256FileHex(filePath: string): string {
 }
 
 function findAgyBinaryInTree(rootDir: string): string | null {
-  const targetNames = process.platform === 'win32' ? ['agy.exe', 'agy.cmd', 'agy'] : ['agy'];
+  const targetNames =
+    process.platform === 'win32'
+      ? ['agy.exe', 'agy.cmd', 'agy', 'antigravity.exe', 'antigravity']
+      : ['agy', 'antigravity'];
+  const matches = new Array<string | null>(targetNames.length).fill(null);
   const queue = [rootDir];
   while (queue.length > 0) {
     const current = queue.shift()!;
@@ -120,15 +124,16 @@ function findAgyBinaryInTree(rootDir: string): string | null {
     for (const entry of entries) {
       const fullPath = path.join(current, entry.name);
       if (entry.isSymbolicLink()) continue;
-      if (entry.isFile() && targetNames.includes(entry.name)) {
-        return fullPath;
-      }
-      if (entry.isDirectory()) {
+      const rank = targetNames.indexOf(entry.name);
+      if (entry.isFile() && rank !== -1) {
+        if (!matches[rank]) matches[rank] = fullPath;
+        if (rank === 0) return fullPath;
+      } else if (entry.isDirectory()) {
         queue.push(fullPath);
       }
     }
   }
-  return null;
+  return matches.find((item) => item !== null) ?? null;
 }
 
 async function extractAgyArchiveOrBinary(
@@ -194,10 +199,22 @@ async function extractAgyArchiveOrBinary(
   if (!found) {
     throw new Error('Extracted archive does not contain an agy executable.');
   }
-  if (process.platform !== 'win32') {
-    await fs.chmod(found, 0o755);
+  let finalBin = found;
+  const baseName = path.basename(found);
+  if (baseName === 'antigravity' || baseName === 'antigravity.exe') {
+    const canonicalPath = path.join(
+      path.dirname(found),
+      baseName === 'antigravity.exe' ? 'agy.exe' : 'agy',
+    );
+    if (!existsSync(canonicalPath)) {
+      await fs.rename(found, canonicalPath);
+      finalBin = canonicalPath;
+    }
   }
-  return found;
+  if (process.platform !== 'win32') {
+    await fs.chmod(finalBin, 0o755);
+  }
+  return finalBin;
 }
 
 function readFullAgySeed(fullRoot: string, platform: string): { archivePath: string; sha256: string; sizeBytes: number; version: string } | null {

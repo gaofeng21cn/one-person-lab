@@ -494,7 +494,7 @@ test('T5-RUNWAY-06 (BUG-P1-09): sanitizes human_gate.question and error.code in 
 
 test('T5-RUNWAY-07 (BUG-P1-10 & BUG-P1-11): concurrent pauseTask during adapter.reconcile() preserves paused_by_human without REVISION_CONFLICT, and buildAgyEphemeralSettingsPayload handles undefined skill_dirs', async (t) => {
   // BUG-P1-11
-  const settings = buildAgyEphemeralSettingsPayload({
+  const settingsWithoutKey = buildAgyEphemeralSettingsPayload({
     task_id: 't1',
     stage_run_id: 'sr1',
     attempt_id: 'att1',
@@ -506,8 +506,21 @@ test('T5-RUNWAY-07 (BUG-P1-10 & BUG-P1-11): concurrent pauseTask during adapter.
     sandbox_mode: 'workspace-write',
     mcp_servers: [{ id: 'srv1', transport: 'stdio', command: 'node', args: ['srv.mjs'] }],
   } as unknown as Parameters<typeof buildAgyEphemeralSettingsPayload>[0]);
-  assert.ok(settings && 'mcpServers' in settings);
-  assert.equal('skillDirs' in settings, false);
+  assert.equal(settingsWithoutKey, null);
+
+  const settingsWithKey = buildAgyEphemeralSettingsPayload({
+    task_id: 't1',
+    stage_run_id: 'sr1',
+    attempt_id: 'att1',
+    stage_id: 's1',
+    role: 'producer',
+    executor_id: 'antigravity',
+    workspace_root: '/tmp',
+    prompt: 'hello',
+    sandbox_mode: 'workspace-write',
+    mcp_servers: [{ id: 'srv1', transport: 'stdio', command: 'node', args: ['srv.mjs'] }],
+  } as unknown as Parameters<typeof buildAgyEphemeralSettingsPayload>[0], { useGeminiApiKey: true });
+  assert.deepEqual(settingsWithKey, { modelProvider: 'gemini' });
 
   // BUG-P1-10
   const env = createRunwayTestEnv();

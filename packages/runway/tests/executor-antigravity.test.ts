@@ -8,6 +8,7 @@ import { isProcessAlive } from '@opl/core';
 import {
   AntigravityExecutorAdapter,
   buildAgyArgs,
+  parseAgyStreamJsonLine,
   resolveAgyBinary,
   type ExecutorEvent,
 } from '../src/index.ts';
@@ -116,6 +117,60 @@ test('buildAgyArgs enforces --mode plan --sandbox for reviewer or read-only', ()
   assert.equal(defaultArgs.includes('--model'), false);
   assert.equal(defaultArgs.includes('--effort'), false);
   assert.equal(defaultArgs[defaultArgs.indexOf('--mode') + 1], 'accept-edits');
+  assert.equal(defaultArgs.indexOf('--output-format') < defaultArgs.indexOf('--print'), true);
+  assert.equal(defaultArgs.at(-2), '--print');
+  assert.equal(defaultArgs.at(-1), 'Use CLI defaults');
+});
+
+test('parseAgyStreamJsonLine parses agy event-keyed init, step_update, and result frames', () => {
+  const init = parseAgyStreamJsonLine(JSON.stringify({
+    event: 'init',
+    conversation_id: 'conv-real-1',
+    init: { model: 'gemini-4-neon', cwd: '/tmp' },
+  }));
+  assert.equal(init?.sessionRef, 'conv-real-1');
+  assert.equal(init?.events.some((e) => e.kind === 'session_bound'), true);
+
+  const delta = parseAgyStreamJsonLine(JSON.stringify({
+    event: 'step_update',
+    step_update: {
+      conversation_id: 'conv-real-1',
+      step_index: 1,
+      state: 'DONE',
+      step_type: 'agent_response',
+      text_delta: 'REAL_AGY_DELTA',
+      usage: { input_tokens: 120, output_tokens: 15, cache_read_tokens: 80 },
+    },
+  }));
+  assert.equal(delta?.sessionRef, 'conv-real-1');
+  assert.equal(delta?.events.some((e) => e.kind === 'text_delta' && e.delta === 'REAL_AGY_DELTA'), true);
+  assert.equal(delta?.usage?.cached_tokens, 80);
+
+  const ok = parseAgyStreamJsonLine(JSON.stringify({
+    event: 'result',
+    result: {
+      conversation_id: 'conv-real-1',
+      status: 'SUCCESS',
+      response: 'REAL_AGY_DELTA\n',
+      usage: { input_tokens: 120, output_tokens: 15, cache_read_tokens: 80 },
+    },
+  }));
+  assert.equal(ok?.isResult, true);
+  assert.equal(ok?.isError, false);
+  assert.equal(ok?.finalText, 'REAL_AGY_DELTA\n');
+
+  const fail = parseAgyStreamJsonLine(JSON.stringify({
+    event: 'result',
+    result: {
+      conversation_id: 'conv-real-1',
+      status: 'ERROR',
+      response: '',
+      error: 'Error 404: model unavailable',
+    },
+  }));
+  assert.equal(fail?.isResult, true);
+  assert.equal(fail?.isError, true);
+  assert.equal(fail?.errorMessage, 'Error 404: model unavailable');
 });
 
 test('AntigravityExecutorAdapter healthCheck, ephemeral --settings cleanup, stream-json, and spool reconcile()', async (t) => {
@@ -131,6 +186,7 @@ test('AntigravityExecutorAdapter healthCheck, ephemeral --settings cleanup, stre
     spoolDir,
     env: {
       ...process.env,
+      GEMINI_API_KEY: 'test-gemini-key',
       OPL_STUB_AGY_LOG: logFile,
       OPL_STUB_AGY_CONV_ID: 'ag-conv-neon-77',
     },
@@ -176,11 +232,11 @@ test('AntigravityExecutorAdapter healthCheck, ephemeral --settings cleanup, stre
   // Ephemeral --settings file was captured by stub during execution AND deleted immediately in finally!
   const logEntry = JSON.parse(fs.readFileSync(logFile, 'utf8').trim()) as {
     argv: string[];
-    settingsSnapshot: { path: string; content: { mcpServers: Record<string, unknown> } };
+    settingsSnapshot: { path: string; content: { modelProvider?: string } };
   };
   assert.ok(logEntry.argv.includes('--mode') && logEntry.argv.includes('plan'));
   assert.ok(logEntry.argv.includes('--sandbox'));
-  assert.ok(logEntry.settingsSnapshot?.content?.mcpServers?.relay);
+  assert.equal(logEntry.settingsSnapshot?.content?.modelProvider, 'gemini');
   assert.equal(
     fs.existsSync(logEntry.settingsSnapshot.path),
     false,
@@ -211,6 +267,7 @@ test('AntigravityExecutorAdapter SIGTERM -> SIGKILL cleanup on abort leaves zero
     spoolDir: path.join(tmpDir, 'spools'),
     env: {
       ...process.env,
+      GEMINI_API_KEY: 'test-gemini-key',
       OPL_STUB_AGY_LOG: logFile,
       OPL_STUB_AGY_MODE: 'hang_ignore_sigterm',
     },
