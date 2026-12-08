@@ -513,6 +513,89 @@ class ProductReleaseTests(unittest.TestCase):
                 1,
             )
 
+    def test_v2_owner_supports_opl_release_v1_and_resumes_tagged_product_commit(self):
+        from package_release.owner import normalize_owner_settings, owner_settings
+
+        projection, allowlist, payload = self.package_selection()
+        (self.root / 'release-automation.json').unlink()
+        (self.root / '.opl-release.json').write_text(json.dumps({
+            'schema_version': 'opl.release.v1',
+            'subject_id': 'fixture',
+            'kind': 'product',
+            'repository': 'gaofeng21cn/fixture',
+            'schedule': 'daily_patch',
+            'trigger': 'tag',
+            'tag_prefix': 'v',
+            'delivery_paths': ['app', 'product-version.json', 'opl-package.json'],
+            'version_files': [{'path': 'product-version.json', 'kind': 'json'}],
+            'prepare': [[
+                'python3', '-c',
+                "import json, os; from pathlib import Path; p = Path('opl-package.json'); "
+                "d = json.loads(p.read_text()); d['identity']['version'] = os.environ['OPL_RELEASE_VERSION']; "
+                "p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + '\\n')",
+            ]],
+            'verify': [['python3', '-c', "import os; assert os.environ.get('OPL_RELEASE_VERSION')"]],
+            'lanes': [{
+                'lane': 'macos-sparkle',
+                'workflow': 'release.yml',
+                'primary': True,
+                'match': 'tag',
+                'channel': {'kind': 'github_release', 'asset_pattern': 'Fixture\\.dmg'},
+            }],
+        }, indent=2) + '\n')
+        (self.root / 'product-version.json').write_text('{\n  "version": "1.2.4"\n}\n')
+        (self.root / 'opl-package.json').write_text(json.dumps({
+            'schema_version': 'opl.package.v2',
+            'identity': {
+                'id': 'fixture',
+                'version': '1.2.4',
+                'intent': 'app',
+                'name': {'en-US': 'Fixture', 'zh-CN': '样例'},
+                'summary': {'en-US': 'Fixture', 'zh-CN': '样例'},
+                'publisher': 'fixture',
+            },
+        }, ensure_ascii=False, indent=2) + '\n')
+        self.commit()
+        tagged_head = self.git('rev-parse', 'HEAD')
+        self.git('tag', '-a', 'v1.2.4', '-m', 'Release Fixture v1.2.4')
+
+        parsed = owner_settings(self.root)
+        self.assertEqual(parsed['strategy'], 'daily_patch')
+        self.assertEqual(parsed['release_workflows'], ['release.yml'])
+        self.assertEqual(parsed['release_paths'], ['app', 'product-version.json', 'opl-package.json'])
+        self.assertEqual(
+            normalize_owner_settings({
+                'schema_version': 'opl.release.v1',
+                'schedule': 'owner_schedule',
+                'lanes': [{'lane': 'stable', 'workflow': 'release.yml', 'primary': True}],
+            })['strategy'],
+            'manual',
+        )
+
+        remote = self.root.parent / ('remote-v1-' + self.root.name + '.git')
+        self.addCleanup(lambda: shutil.rmtree(remote, ignore_errors=True))
+        subprocess.run(['git', 'clone', '--bare', str(self.root), str(remote)], check=True, capture_output=True)
+        self.git('remote', 'add', 'origin', str(remote))
+
+        def fake_gh(endpoint, *, method='GET', payload=None):
+            if '/actions/workflows/release.yml/runs?' in endpoint:
+                return {'workflow_runs': [{
+                    'id': 99,
+                    'head_sha': tagged_head,
+                    'head_branch': 'v1.2.4',
+                    'status': 'completed',
+                    'conclusion': 'success',
+                }]}
+            raise AssertionError(endpoint)
+
+        with patch('package_release.owner.wait_for_checks'), patch('package_release.owner.gh', side_effect=fake_gh):
+            resumed = prepare_owner(
+                self.root, projection, allowlist, ROOT, 'gaofeng21cn/fixture',
+                apply=True, payload_path=payload, v2_controller=ROOT,
+            )
+        self.assertEqual((resumed['status'], resumed['version'], resumed['owner_source_commit']), ('prepared', '1.2.4', tagged_head))
+        self.assertEqual(self.git('rev-parse', 'HEAD'), tagged_head)
+
 
 if __name__ == '__main__':
     unittest.main()
