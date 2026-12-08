@@ -15,6 +15,7 @@ import {
 
 import { isOfficialCatalogPackage, projectCatalogEntries, type SoftwareCatalogSnapshot } from './package-catalog.ts';
 import type { readAppPackagePreferences } from './app-package-preferences.ts';
+import { readSupplementalProfileReceipt } from './package-supplemental.ts';
 
 const MAX_INLINE_PACKAGE_ICON_BYTES = 256 * 1024;
 const installedSizeCache = new Map<string, number | undefined>();
@@ -127,7 +128,10 @@ const install = defineAction('agent_package_install', 'Install', ['package_id'],
 const update = defineAction('agent_package_update', 'Update', ['package_id'], true);
 const repair = defineAction('agent_package_repair', 'Repair', ['package_id'], true);
 const updates = defineAction('settings_apply_opl_packages', 'Update packages', [], true);
+const supplementalInstall = defineAction('package_supplemental_install', 'Install offline accelerator pack', ['package_id', 'profile_id'], true);
+const supplementalUninstall = defineAction('package_supplemental_uninstall', 'Remove offline accelerator pack', ['package_id', 'profile_id'], true);
 export const packageActions = [install, update, repair, toggle, preferences, uninstall, contribution, updates,
+  supplementalInstall, supplementalUninstall,
   defineAction('package_operation_start', 'Start Package operation', ['action_id', 'package_id'], true),
   defineAction('package_operation_cancel', 'Cancel Package operation', ['operation_id'], false)];
 
@@ -197,9 +201,19 @@ function filesPresent(pkg: InstalledPackageRecord) {
 
 export function projectPackageDirectory(
   installed: readonly InstalledPackageRecord[], prefs: AppPreferences, catalog: SoftwareCatalogSnapshot,
-  store: Pick<PackStore, 'getInstallSource'>,
+  store: Pick<PackStore, 'getInstallSource'>, stateDir?: string,
 ) {
   const installedById = new Map(installed.map(pkg => [pkg.package_id, pkg]));
+  const requiredByMap = new Map<string, string[]>();
+  for (const consumer of installed) {
+    for (const dep of consumer.manifest.dependencies?.packages ?? []) {
+      const list = requiredByMap.get(dep.id) ?? [];
+      if (!list.includes(consumer.package_id)) {
+        list.push(consumer.package_id);
+        requiredByMap.set(dep.id, list);
+      }
+    }
+  }
   const entries = installed.map(pkg => {
     const { identity, ui } = pkg.manifest;
     const appEnabled = prefs.enabled.get(pkg.package_id) ?? true;
@@ -245,6 +259,55 @@ export function projectPackageDirectory(
     const dependency = catalogEntry
       ? catalogEntry.catalog_scope === 'dependency'
       : pkg.intent === 'extension' && !hasUserFacingExtensionSurface;
+    const dependencyChecks = (pkg.manifest.dependencies?.packages ?? []).map(requirement => {
+      const required = requirement.optional !== true && requirement.presence !== 'optional';
+      const provider = installedById.get(requirement.id);
+      const providerActive = Boolean(provider?.enabled && (prefs.enabled.get(requirement.id) ?? true));
+      if (!provider) {
+        return {
+          package_id: requirement.id,
+          required,
+          present: false,
+          callable: false,
+          status: required ? 'missing' : 'optional_missing',
+          reasons: ['not_installed'],
+        };
+      }
+      if (!providerActive) {
+        return {
+          package_id: requirement.id,
+          required,
+          present: true,
+          callable: false,
+          status: required ? 'missing' : 'disabled',
+          reasons: ['disabled'],
+        };
+      }
+      try {
+        assertRequiredPackageDependency(
+          pkg.package_id,
+          { ...requirement, optional: undefined, presence: 'required' },
+          provider.manifest,
+        );
+        return {
+          package_id: requirement.id,
+          required,
+          present: true,
+          callable: true,
+          status: 'ready',
+          reasons: [] as string[],
+        };
+      } catch (err) {
+        return {
+          package_id: requirement.id,
+          required,
+          present: true,
+          callable: false,
+          status: required ? 'missing' : 'incompatible',
+          reasons: [err instanceof Error ? err.message : 'dependency_mismatch'],
+        };
+      }
+    });
     const missingDependencies = (pkg.manifest.dependencies?.packages ?? []).flatMap(requirement => {
       const provider = installedById.get(requirement.id);
       try {
@@ -254,6 +317,7 @@ export function projectPackageDirectory(
         return [requirement.id];
       }
     });
+    const requiredByPackageIds = requiredByMap.get(pkg.package_id) ?? [];
     const files = enabled && filesPresent(pkg);
     const carrierSyncRequired = shouldSyncToCodex(pkg.manifest) || shouldSyncToAgy(pkg.manifest);
     const callable = files && missingDependencies.length === 0 && Boolean(
@@ -276,6 +340,43 @@ export function projectPackageDirectory(
     if (currentness.update) availableActions.push(currentness.update);
     const repairAction = managed ? rowAction(repair, 'repair', { package_id: pkg.package_id }) : undefined;
     if (repairAction) availableActions.push(repairAction);
+    const projectedSupplemental = (pkg.manifest.distribution?.supplemental_profiles ?? []).map(profile => {
+      const receiptState = readSupplementalProfileReceipt(pkg, profile.id, stateDir);
+      const canExecute = Boolean(profile.handler) && files;
+      return {
+        profile_id: profile.id,
+        label_i18n: profile.label,
+        ...(profile.summary ? { summary_i18n: profile.summary } : {}),
+        oci: profile.oci,
+        ...(profile.approximate_download_bytes ? { approximate_download_bytes: profile.approximate_download_bytes } : {}),
+        ...(profile.approximate_unpacked_bytes ? { approximate_unpacked_bytes: profile.approximate_unpacked_bytes } : {}),
+        handler_available: Boolean(profile.handler),
+        installed: receiptState.installed,
+        status: receiptState.installed ? 'installed' : 'not_installed',
+        ...(receiptState.installed && receiptState.installed_bytes ? { installed_bytes: receiptState.installed_bytes } : {}),
+        ...(receiptState.installed && receiptState.file_count ? { file_count: receiptState.file_count } : {}),
+        ...(receiptState.installed && receiptState.updated_at ? { updated_at: receiptState.updated_at } : {}),
+        can_install: canExecute && !receiptState.installed,
+        can_uninstall: canExecute && receiptState.installed,
+      };
+    });
+    for (const sup of projectedSupplemental) {
+      if (sup.can_install) {
+        availableActions.push(rowAction(supplementalInstall, 'install_supplemental', {
+          package_id: pkg.package_id,
+          profile_id: sup.profile_id,
+        }));
+      } else if (sup.can_uninstall) {
+        availableActions.push(rowAction(supplementalUninstall, 'uninstall_supplemental', {
+          package_id: pkg.package_id,
+          profile_id: sup.profile_id,
+        }));
+      }
+    }
+    const supplementalInstalledBytes = projectedSupplemental.reduce(
+      (sum, sup) => sum + (sup.installed ? (sup.installed_bytes ?? 0) : 0),
+      0,
+    );
     const iconDataUrl = files ? readSafePackageIconDataUrl(pkg) : undefined;
     const publishedAt = catalogEntry?.published_at || pkg.updated_at || pkg.installed_at || undefined;
     const unpackedBytes = measureInstalledDirectoryBytesCached(pkg) ?? catalogEntry?.unpacked_bytes;
@@ -314,7 +415,14 @@ export function projectPackageDirectory(
       ...(repairAction && { repair: repairAction }),
       management_scope: catalogEntry?.management_scope ?? (pkg.origin === 'external' ? 'codex_plugin_manager' : 'opl_packages'),
       deployment_target: catalogEntry?.deployment_target ?? 'local',
-      dependency_readiness: { status: missingDependencies.length ? 'missing' : 'ready', missing_package_ids: missingDependencies },
+      dependency_readiness: {
+        status: missingDependencies.length ? 'missing' : 'ready',
+        missing_package_ids: missingDependencies,
+        ...(dependencyChecks.length ? { checks: dependencyChecks } : {}),
+      },
+      ...(requiredByPackageIds.length ? { required_by_package_ids: requiredByPackageIds } : {}),
+      ...(projectedSupplemental.length ? { supplemental_profiles: projectedSupplemental } : {}),
+      ...(supplementalInstalledBytes > 0 ? { supplemental_installed_bytes: supplementalInstalledBytes } : {}),
       package_access: catalog.entries.get(pkg.package_id)?.package_access ?? {
         visibility: 'public', status: 'unknown', discover_allowed: true, download_allowed: false,
       },

@@ -429,7 +429,11 @@ export const OplPackageManifestV2Schema = z
             z.strictObject({
               id: ScopedIdSchema,
               label: I18nTextSchema,
+              summary: I18nTextSchema.optional(),
               oci: z.string().trim().min(1),
+              approximate_download_bytes: z.number().int().positive().optional(),
+              approximate_unpacked_bytes: z.number().int().positive().optional(),
+              handler: ModuleOrCommandEntrypointSchema.optional(),
             }),
           )
           .optional(),
@@ -632,6 +636,18 @@ export const OplPackageManifestV2Schema = z
       }
     }
 
+    const supplementalIds = new Set<string>();
+    for (const [idx, profile] of (manifest.distribution?.supplemental_profiles ?? []).entries()) {
+      if (supplementalIds.has(profile.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['distribution', 'supplemental_profiles', idx, 'id'],
+          message: `Duplicate supplemental_profile id '${profile.id}'.`,
+        });
+      }
+      supplementalIds.add(profile.id);
+    }
+
     const declarative = manifest.ui?.declarative;
     if (declarative) {
       const views = declarative.views ?? [];
@@ -786,6 +802,7 @@ export const OplPackageManifestV2Schema = z
   });
 
 export type OplPackageManifestV2 = z.infer<typeof OplPackageManifestV2Schema>;
+export type SupplementalProfile = NonNullable<NonNullable<OplPackageManifestV2['distribution']>['supplemental_profiles']>[number];
 export type I18nText = z.infer<typeof I18nTextSchema>;
 export type CommandEntrypoint = z.infer<typeof CommandEntrypointSchema>;
 export type ModuleEntrypoint = z.infer<typeof ModuleEntrypointSchema>;

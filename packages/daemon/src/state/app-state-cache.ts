@@ -28,6 +28,7 @@ import { createDomainTaskInventoryReader, type DomainTaskInventory } from './dom
 import { fileStatFingerprint } from './file-stat-cache.ts';
 import { applyAuthorizedPrivatePackageOverlay, OfficialSoftwareCatalog } from './package-catalog.ts';
 import { packageActions, projectPackageCurrentness, projectPackageDirectory } from './package-projection.ts';
+import { supplementalReceiptsFingerprint } from './package-supplemental.ts';
 import { buildRunwayWorkbench } from './task-projection.ts';
 import { ensureTaskVisibilitySchema } from './task-visibility.ts';
 import { projectUiContributions } from './ui-projection.ts';
@@ -212,6 +213,8 @@ export class AppStateCache {
   readonly #inventoryReader = createDomainTaskInventoryReader();
   readonly #personalizationReader = createCodexPersonalizationReader();
   #lastInventory: DomainTaskInventory | undefined;
+  #lastSupplementalFingerprint: string | undefined;
+  #supplementalWatchPackages: InstalledPackageRecord[] = [];
   #revision = 1;
   #fastSnapshot: AppStateSnapshot | null = null;
   #fullSnapshot: AppStateSnapshot | null = null;
@@ -506,11 +509,17 @@ export class AppStateCache {
     if (previous) {
       const inventory = this.#inventoryReader.read(previous.packages, previous.workspaces);
       if (inventory !== this.#lastInventory) this.invalidate();
+      if (this.#supplementalWatchPackages.length > 0) {
+        const supFp = supplementalReceiptsFingerprint(this.#supplementalWatchPackages, this.#packService.stateDir);
+        if (supFp !== this.#lastSupplementalFingerprint) this.invalidate();
+      }
     }
     const cached = profile === 'fast' ? this.#fastSnapshot : this.#fullSnapshot;
     if (cached) return cached;
 
     const installed = this.#packService.list();
+    this.#supplementalWatchPackages = installed.filter(pkg => Boolean(pkg.manifest.distribution?.supplemental_profiles?.length));
+    this.#lastSupplementalFingerprint = supplementalReceiptsFingerprint(this.#supplementalWatchPackages, this.#packService.stateDir);
     const packages = installed.map(toProjectedPackageSummary);
     const preferences = readAppPackagePreferences(this.#db);
     const appPackages = installed.filter(pkg => preferences.enabled.get(pkg.package_id) !== false);
@@ -558,7 +567,7 @@ export class AppStateCache {
       app_state: {
         meta: { generated_at: generatedAt, profile },
         operator: { workbench: buildRunwayWorkbench(this.#db, packages, generatedAt, inventory) },
-        agent_packages: projectPackageDirectory(installed, preferences, catalog, this.#packService.store),
+        agent_packages: projectPackageDirectory(installed, preferences, catalog, this.#packService.store, this.#packService.stateDir),
         ui_contributions: projectUiContributions(appPackages),
         actions: [...packageActions, {
           action_id: 'runway_human_gate_resolve', label: 'Resolve human gate',
