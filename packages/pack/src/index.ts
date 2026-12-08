@@ -63,6 +63,7 @@ export {
   type OplPackageManifestV2,
   type OplReleaseLockV2,
   type SettingsDestination,
+  type SupplementalProfile,
 } from './manifest/schema.ts';
 
 export {

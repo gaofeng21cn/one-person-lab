@@ -117,8 +117,13 @@ export function prioritizeContributionPath(
   return [...new Set([...preferredDirs, ...existing])].join(path.delimiter);
 }
 
-function invokeHandler(root: string, handler: ModuleOrCommandEntrypoint, request: unknown, inherited?: NodeJS.ProcessEnv) {
-  const baseEnv: NodeJS.ProcessEnv = { ...(inherited ?? process.env) };
+export function invokePackageEntrypoint(
+  root: string,
+  handler: ModuleOrCommandEntrypoint,
+  request: unknown,
+  options?: { readonly env?: NodeJS.ProcessEnv; readonly timeoutMs?: number },
+) {
+  const baseEnv: NodeJS.ProcessEnv = { ...(options?.env ?? process.env) };
   const mergedPath = mergePosixGuiFallbackPath(baseEnv);
   const env: NodeJS.ProcessEnv = mergedPath ? { ...baseEnv, PATH: mergedPath } : baseEnv;
   let effectiveHandler = handler;
@@ -146,7 +151,14 @@ function invokeHandler(root: string, handler: ModuleOrCommandEntrypoint, request
   env.OPL_NODE_SDK_ENTRY = nodeSdkEntry;
   env.NODE_PATH = env.NODE_PATH ? nodeModulesPath + path.delimiter + env.NODE_PATH : nodeModulesPath;
 
-  return runModuleOrCommandEntrypoint(root, effectiveHandler, request, { env });
+  return runModuleOrCommandEntrypoint(root, effectiveHandler, request, {
+    env,
+    ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+  });
+}
+
+function invokeHandler(root: string, handler: ModuleOrCommandEntrypoint, request: unknown, inherited?: NodeJS.ProcessEnv) {
+  return invokePackageEntrypoint(root, handler, request, { env: inherited });
 }
 
 export interface ContributionReadRequest {

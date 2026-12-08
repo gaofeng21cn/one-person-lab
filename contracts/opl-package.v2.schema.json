@@ -1078,9 +1078,32 @@
               "label": {
                 "$ref": "#/$defs/I18nText"
               },
+              "summary": {
+                "$ref": "#/$defs/I18nText"
+              },
               "oci": {
                 "type": "string",
                 "minLength": 1
+              },
+              "approximate_download_bytes": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "approximate_unpacked_bytes": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "handler": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/CommandEntrypoint"
+                  },
+                  {
+                    "$ref": "#/$defs/ModuleEntrypoint"
+                  }
+                ]
               }
             },
             "required": [

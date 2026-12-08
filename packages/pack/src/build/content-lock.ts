@@ -284,4 +284,10 @@ export function verifyManifestPathsExist(
       assertRegularFilePath(packageRoot, manifest.ui.dsh_client.host_entry, allowSymlinks);
     }
   }
+
+  for (const profile of manifest.distribution?.supplemental_profiles ?? []) {
+    if (profile.handler) {
+      assertEntrypointPaths(packageRoot, profile.handler, allowSymlinks);
+    }
+  }
 }

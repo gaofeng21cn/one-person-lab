@@ -734,4 +734,44 @@ test('enforces plugin_name & path regexes in JSON Schema and rejects duplicate c
   for (const provides of duplicatePayloads) {
     assert.throws(() => parsePackageManifestV2({ ...base, provides }), PackError);
   }
+
+  // Supplemental profiles support summary, approximate sizes, and handler while rejecting duplicate IDs
+  const withSupplemental = parsePackageManifestV2({
+    ...base,
+    distribution: {
+      oci: 'ghcr.io/example/dup-check',
+      visibility: 'public',
+      supplemental_profiles: [
+        {
+          id: 'studio-pack',
+          label: { 'zh-CN': '离线加速包', 'en-US': 'Offline Accelerator Pack' },
+          summary: { 'zh-CN': '预置活跃运行时资源', 'en-US': 'Preload active runtime assets' },
+          oci: 'ghcr.io/example/dup-check',
+          approximate_download_bytes: 144_365_247,
+          approximate_unpacked_bytes: 151_010_000,
+          handler: {
+            kind: 'cli',
+            argv: ['python3', './tools/offline_installation.py', '--stdin'],
+            transport: 'stdin_json_stdout_json',
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(withSupplemental.distribution?.supplemental_profiles?.[0]?.id, 'studio-pack');
+  assert.equal(withSupplemental.distribution?.supplemental_profiles?.[0]?.approximate_download_bytes, 144_365_247);
+
+  assert.throws(
+    () =>
+      parsePackageManifestV2({
+        ...base,
+        distribution: {
+          supplemental_profiles: [
+            { id: 'dup', label: { 'zh-CN': 'A', 'en-US': 'A' }, oci: 'ghcr.io/example/a' },
+            { id: 'dup', label: { 'zh-CN': 'B', 'en-US': 'B' }, oci: 'ghcr.io/example/b' },
+          ],
+        },
+      }),
+    PackError,
+  );
 });
