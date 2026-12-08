@@ -46,6 +46,7 @@ export async function planOciPackageDownload(input: {
   readonly ociRef: string;
   readonly installLocation: string;
   readonly cacheRoot: string;
+  readonly expectedUnpackedBytes?: number | null;
   readonly authHeader?: string;
   readonly fetchImpl?: RegistryFetch;
   readonly signal?: AbortSignal;
@@ -71,6 +72,11 @@ export async function planOciPackageDownload(input: {
     return stat?.isFile() ? stat.size : 0;
   });
   const totalBytes = resolved.layers.reduce((sum, layer) => sum + layer.size, 0);
+  const unpackedBytes = typeof input.expectedUnpackedBytes === 'number'
+    && Number.isFinite(input.expectedUnpackedBytes)
+    && input.expectedUnpackedBytes > 0
+    ? Math.trunc(input.expectedUnpackedBytes)
+    : null;
 
   return {
     package_id: input.packageId,
@@ -79,7 +85,7 @@ export async function planOciPackageDownload(input: {
     source: 'oci',
     download_bytes: totalBytes,
     cached_bytes: Math.min(resolved.size, Math.max(...cachedSizes)),
-    unpacked_bytes: null,
+    unpacked_bytes: unpackedBytes,
     available_disk_bytes: availableDiskBytes,
     size_status: 'known',
     digest: resolved.digest,

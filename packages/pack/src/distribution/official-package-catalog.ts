@@ -49,6 +49,9 @@ export interface OfficialPackageCatalogEntry {
   readonly category?: string;
   readonly version?: string;
   readonly selected_version?: string;
+  readonly published_at?: string;
+  readonly archive_bytes?: number;
+  readonly unpacked_bytes?: number;
   readonly software_type?: string;
   readonly manifest?: Record<string, unknown>;
   readonly payload?: Record<string, unknown>;
@@ -58,6 +61,14 @@ export interface OfficialPackageCatalogEntry {
 export function officialPackageRuntimeRoot(options: OfficialPackageCatalogOptions): string | null {
   if (options.runtimeRoot !== undefined) return options.runtimeRoot;
   return (options.env ?? process.env).OPL_FULL_RUNTIME_HOME?.trim() || null;
+}
+
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+function nonEmptyIsoString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() && Number.isFinite(Date.parse(value)) ? value.trim() : undefined;
 }
 
 function parseEntries(raw: unknown): Map<string, OfficialPackageCatalogEntry> {
@@ -71,19 +82,58 @@ function parseEntries(raw: unknown): Map<string, OfficialPackageCatalogEntry> {
       || (item.visibility !== 'public' && item.visibility !== 'authorized_only') || entries.has(item.package_id)) {
       throw new PackError('INVALID_MANIFEST', 'Invalid or duplicate official catalog Package identity.');
     }
+    const manifest = isRecord(item.manifest) ? item.manifest : undefined;
+    const v2Release = isRecord(manifest?.v2_release) ? manifest.v2_release : undefined;
+    const publishedAt = nonEmptyIsoString(item.published_at) ?? nonEmptyIsoString(v2Release?.published_at);
+    const archiveBytes = positiveInteger(item.archive_bytes) ?? positiveInteger(v2Release?.archive_bytes);
+    const unpackedBytes = positiveInteger(item.unpacked_bytes) ?? positiveInteger(v2Release?.unpacked_bytes);
     entries.set(item.package_id, {
       package_id: item.package_id,
       visibility: item.visibility,
       ...(typeof item.category === 'string' ? { category: item.category } : {}),
       ...(typeof item.selected_version === 'string' ? { selected_version: item.selected_version } : {}),
       ...(typeof item.version === 'string' ? { version: item.version } : {}),
+      ...(publishedAt ? { published_at: publishedAt } : {}),
+      ...(archiveBytes ? { archive_bytes: archiveBytes } : {}),
+      ...(unpackedBytes ? { unpacked_bytes: unpackedBytes } : {}),
       ...(typeof item.software_type === 'string' ? { software_type: item.software_type } : {}),
-      ...(isRecord(item.manifest) ? { manifest: item.manifest } : {}),
+      ...(manifest ? { manifest } : {}),
       ...(isRecord(item.payload) ? { payload: item.payload } : {}),
       ...(isRecord(item.public_summary) ? { public_summary: item.public_summary } : {}),
     });
   }
   return entries;
+}
+
+function enrichWithLocalCatalogMetadata(
+  entries: Map<string, OfficialPackageCatalogEntry>,
+  options: OfficialPackageCatalogOptions,
+): void {
+  const env = options.env ?? process.env;
+  if (options.fetchImpl || env.NODE_TEST_CONTEXT) return;
+  const candidatePath = env.OPL_LOCAL_CATALOG_INDEX_PATH?.trim()
+    || path.resolve(import.meta.dirname, '../../../../../opl-catalog/catalog-index.json');
+  try {
+    if (!fs.existsSync(candidatePath)) return;
+    const localEntries = parseEntries(JSON.parse(fs.readFileSync(candidatePath, 'utf8')));
+    for (const [id, current] of entries) {
+      const local = localEntries.get(id);
+      if (!local) continue;
+      if (officialPackageSelectedVersion(local) !== officialPackageSelectedVersion(current)) continue;
+      const mergedSummary = current.public_summary && local.public_summary
+        ? { ...local.public_summary, ...current.public_summary }
+        : (current.public_summary ?? local.public_summary);
+      entries.set(id, {
+        ...current,
+        ...(current.published_at ? {} : (local.published_at ? { published_at: local.published_at } : {})),
+        ...(current.archive_bytes ? {} : (local.archive_bytes ? { archive_bytes: local.archive_bytes } : {})),
+        ...(current.unpacked_bytes ? {} : (local.unpacked_bytes ? { unpacked_bytes: local.unpacked_bytes } : {})),
+        ...(mergedSummary ? { public_summary: mergedSummary } : {}),
+      });
+    }
+  } catch {
+    /* Optional local workspace metadata overlay is best-effort only. */
+  }
 }
 
 export function readCachedOfficialPackageCatalog(db: SqliteDb) {
@@ -189,6 +239,7 @@ export async function readOfficialCatalogSelection(options: OfficialPackageCatal
     if (!seed.size && !cached) throw error;
     const entries = new Map(cached ? cached.entries : []);
     for (const [id, entry] of seed) if (entries.get(id)?.visibility !== 'authorized_only') entries.set(id, entry);
+    enrichWithLocalCatalogMetadata(entries, options);
     return { entries, seed, online: false };
   }
   if (options.db) {
@@ -213,6 +264,7 @@ export async function readOfficialCatalogSelection(options: OfficialPackageCatal
       online.set(id, { ...entry, ...current, manifest: current.manifest });
     }
   }
+  enrichWithLocalCatalogMetadata(online, options);
   return { entries: online, seed, online: true };
 }
 

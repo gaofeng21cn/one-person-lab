@@ -1,5 +1,6 @@
 import { sharedPanelEntry } from '@opl/mcp-app-shared/bridge';
 import fs from 'node:fs';
+import path from 'node:path';
 import semver from 'semver';
 import {
   assertRequiredPackageDependency,
@@ -16,6 +17,50 @@ import { isOfficialCatalogPackage, projectCatalogEntries, type SoftwareCatalogSn
 import type { readAppPackagePreferences } from './app-package-preferences.ts';
 
 const MAX_INLINE_PACKAGE_ICON_BYTES = 256 * 1024;
+const installedSizeCache = new Map<string, number | undefined>();
+
+function measureInstalledDirectoryBytesCached(pkg: InstalledPackageRecord): number | undefined {
+  const key = `${pkg.package_id}\0${pkg.version}\0${pkg.content_digest}\0${pkg.install_path}`;
+  if (installedSizeCache.has(key)) return installedSizeCache.get(key);
+  let total = 0;
+  let visited = 0;
+  const pending = [pkg.install_path];
+  try {
+    while (pending.length) {
+      const current = pending.pop()!;
+      const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+      if (!stat) continue;
+      if (stat.isFile()) {
+        total += stat.size;
+      } else if (stat.isDirectory()) {
+        const dir = fs.opendirSync(current);
+        try {
+          for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
+            if (entry.name === '.git' || entry.name === '.cache') continue;
+            if (++visited > 4_096) {
+              pending.length = 0;
+              break;
+            }
+            if (entry.isFile() || entry.isDirectory()) {
+              pending.push(path.join(current, entry.name));
+            }
+          }
+        } finally {
+          dir.closeSync();
+        }
+      }
+    }
+  } catch {
+    total = 0;
+  }
+  const value = total > 0 ? total : undefined;
+  if (installedSizeCache.size >= 256) {
+    const oldest = installedSizeCache.keys().next().value;
+    if (oldest !== undefined) installedSizeCache.delete(oldest);
+  }
+  installedSizeCache.set(key, value);
+  return value;
+}
 
 function detectSafeRasterMime(bytes: Buffer): 'image/png' | 'image/webp' | 'image/jpeg' | undefined {
   if (
@@ -187,7 +232,19 @@ export function projectPackageDirectory(
     const official = officialRepository || hasOfficialSource;
     const selectedVersion = official && hasOfficialSource ? catalogEntry?.selected_version : undefined;
     const currentness = projectPackageCurrentness(pkg.package_id, pkg.version, selectedVersion ?? undefined);
-    const dependency = catalogEntry?.catalog_scope === 'dependency' || pkg.intent === 'extension';
+    const hasUserFacingExtensionSurface = Boolean(
+      pkg.manifest.identity.home_shortcuts?.length
+      || pkg.manifest.ui?.mcp_apps?.length
+      || pkg.manifest.ui?.declarative?.views?.length
+      || pkg.manifest.ui?.dsh_client
+      || pkg.manifest.provides?.contribution_handler
+      || pkg.manifest.provides?.cli_extensions?.length
+      || pkg.manifest.provides?.cli_bin?.length
+      || pkg.manifest.provides?.mcp_servers?.length,
+    );
+    const dependency = catalogEntry
+      ? catalogEntry.catalog_scope === 'dependency'
+      : pkg.intent === 'extension' && !hasUserFacingExtensionSurface;
     const missingDependencies = (pkg.manifest.dependencies?.packages ?? []).flatMap(requirement => {
       const provider = installedById.get(requirement.id);
       try {
@@ -220,6 +277,8 @@ export function projectPackageDirectory(
     const repairAction = managed ? rowAction(repair, 'repair', { package_id: pkg.package_id }) : undefined;
     if (repairAction) availableActions.push(repairAction);
     const iconDataUrl = files ? readSafePackageIconDataUrl(pkg) : undefined;
+    const publishedAt = catalogEntry?.published_at || pkg.updated_at || pkg.installed_at || undefined;
+    const unpackedBytes = measureInstalledDirectoryBytesCached(pkg) ?? catalogEntry?.unpacked_bytes;
     return {
       package_id: pkg.package_id,
       display_name: mergedDisplayNameI18n['en-US'] ?? identity.name['en-US'] ?? pkg.package_id,
@@ -232,6 +291,11 @@ export function projectPackageDirectory(
       installed: true,
       installed_version: pkg.version,
       ...(selectedVersion && { selected_version: selectedVersion }),
+      ...(publishedAt && { published_at: publishedAt }),
+      ...(pkg.installed_at && { installed_at: pkg.installed_at }),
+      ...(pkg.updated_at && { updated_at: pkg.updated_at }),
+      ...(catalogEntry?.download_bytes && { download_bytes: catalogEntry.download_bytes }),
+      ...(unpackedBytes && { unpacked_bytes: unpackedBytes }),
       activated: pkg.enabled,
       app_enabled: appEnabled,
       install_state: 'installed',

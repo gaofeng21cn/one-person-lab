@@ -13,7 +13,7 @@ import type { InstalledPackageRecord, PackService } from '@opl/pack';
 import type { ScheduleRunner } from '@opl/runway';
 import type { WorkspaceService } from '@opl/workspace';
 import { knowledgeSourceActions, projectKnowledgeSources } from '../rpc/knowledge-source-actions.ts';
-import { projectAgyRuntime, projectApplicationManagement, projectCodexRuntime, readStorageLifecycle } from './settings-projection.ts';
+import { projectAgyRuntime, projectApplicationManagement, projectCodexRuntime, projectRuntimeDependencies, readStorageLifecycle } from './settings-projection.ts';
 import { agyImportAction, agyInstallAction } from '../rpc/agy-runtime.ts';
 import { codexInstallAction } from '../rpc/codex-runtime.ts';
 import { engineRuntimeActions } from '../rpc/engine-runtime-actions.ts';
@@ -438,8 +438,15 @@ export class AppStateCache {
         core: { codex, agy },
         managed_update: { components: [{
           component_id: 'opl_base', lifecycle_owner: 'opl_base', state: 'current',
-          current: { installed_version: this.#version, runtime_version: this.#version,
-            build_identity: '@opl/daemon@' + this.#version, install_identity: process.argv[1] ?? null },
+          current: {
+            installed_version: this.#version,
+            runtime_version: this.#version,
+            build_identity: '@opl/daemon@' + this.#version,
+            install_identity: process.argv[1] ?? null,
+            dependency_catalog: {
+              dependencies: projectRuntimeDependencies({ stateDir: gatewayStateDir, codex, agy }),
+            },
+          },
           auto_apply: { eligible: false, app_background_safe: false, command_ref: null },
           available_actions: [],
         }] },

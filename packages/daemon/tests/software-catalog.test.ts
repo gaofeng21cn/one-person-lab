@@ -5,6 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { readPackageManifestFromDir, type InstalledPackageRecord, type PackStore } from '@opl/pack';
 import { projectPackageDirectory } from '../src/state/package-projection.ts';
+import { projectAgyRuntime, projectCodexRuntime, projectRuntimeDependencies } from '../src/state/settings-projection.ts';
 import { writeMinimalV2Package } from './helpers/sandbox.ts';
 import {
   OfficialSoftwareCatalog,
@@ -377,4 +378,133 @@ test('Cloud entitlements overlay authorizes listed and unlisted restricted packa
   const expiredRow = expiredOverlay.directory.entries[0] as Record<string, any>;
   assert.equal(expiredRow.package_access.status, 'expired');
   assert.equal(expiredRow.installability.reason, 'gateway_session_expired');
+});
+
+test('user-facing extensions retain software catalog_scope after install while headless skill extensions stay dependency, and size/date metadata projects cleanly', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'opl-ext-scope-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const flowEntry = {
+    package_id: 'opl-flow',
+    software_type: 'extension',
+    version: '0.1.3',
+    selected_version: '0.1.3',
+    published_at: '2026-12-07T08:30:00Z',
+    archive_bytes: 184_320,
+    unpacked_bytes: 512_000,
+    visibility: 'public',
+    manifest: {
+      package_id: 'opl-flow',
+      package_role: 'extension',
+      source_repo: 'https://github.com/gaofeng21cn/opl-flow.git',
+      display_name: 'OPL Flow',
+      presentation: { description_i18n: { 'zh-CN': '工作流编排扩展', 'en-US': 'Workflow orchestration extension' } },
+      codex_surface: {
+        configured_codex_plugin_carrier: {
+          publication_ref: 'ghcr.io/gaofeng21cn/one-person-lab-packages/opl-flow:stable',
+        },
+      },
+      v2_release: {
+        version: '0.1.3',
+        source_commit: 'e'.repeat(40),
+        payload_manifest_ref: 'payloads/opl-flow-0.1.3.json',
+        payload_sha256: 'sha256:' + 'f'.repeat(64),
+        published_at: '2026-12-07T08:30:00Z',
+        archive_bytes: 184_320,
+        unpacked_bytes: 512_000,
+      },
+    },
+  };
+
+  const catalog = new OfficialSoftwareCatalog(() => {}, {
+    runtimeRoot: null,
+    fetchImpl: async () => Response.json({
+      schema_version: 'opl_software_catalog_index.v1',
+      catalog_id: 'public-registry:opl',
+      packages: [flowEntry],
+    }),
+  });
+  await catalog.refresh();
+  const snapshot = catalog.read();
+  const uninstalledFlow = snapshot.entries.get('opl-flow');
+  assert.equal(uninstalledFlow?.catalog_scope, 'software');
+  assert.equal(uninstalledFlow?.published_at, '2026-12-07T08:30:00Z');
+  assert.equal(uninstalledFlow?.download_bytes, 184_320);
+  assert.equal(uninstalledFlow?.unpacked_bytes, 512_000);
+
+  const flowDir = writeMinimalV2Package(path.join(root, 'opl-flow'), {
+    id: 'opl-flow',
+    intent: 'extension',
+  });
+  const headlessDir = writeMinimalV2Package(path.join(root, 'headless-skill'), {
+    id: 'headless-skill',
+    intent: 'extension',
+  });
+  const flowManifest = readPackageManifestFromDir(flowDir).manifest;
+  const headlessManifest = readPackageManifestFromDir(headlessDir).manifest;
+  const records: InstalledPackageRecord[] = [
+    {
+      package_id: 'opl-flow',
+      version: '0.1.3',
+      intent: 'extension',
+      origin: 'opl',
+      install_mode: 'release',
+      install_path: flowDir,
+      content_digest: 'sha256:' + '1'.repeat(64),
+      manifest: flowManifest,
+      manifest_json: JSON.stringify(flowManifest),
+      enabled: true,
+      carrier_synced: true,
+      codex_synced: true,
+      installed_at: '2026-12-07T09:00:00Z',
+      updated_at: '2026-12-07T09:05:00Z',
+    },
+    {
+      package_id: 'headless-skill',
+      version: '0.1.0',
+      intent: 'extension',
+      origin: 'local_dev',
+      install_mode: 'dev_link',
+      install_path: headlessDir,
+      content_digest: 'sha256:' + '2'.repeat(64),
+      manifest: headlessManifest,
+      manifest_json: JSON.stringify(headlessManifest),
+      enabled: true,
+      carrier_synced: true,
+      codex_synced: true,
+      installed_at: '2026-12-07T09:00:00Z',
+      updated_at: '2026-12-07T09:00:00Z',
+    },
+  ];
+
+  const projected = projectPackageDirectory(
+    records,
+    { enabled: new Map(), shortcuts: new Map() },
+    snapshot,
+    { getInstallSource: (id) => (id === 'opl-flow' ? { kind: 'official', package_id: id } : null) },
+  );
+  const byId = new Map(projected.directory.entries.map((entry) => [String(entry.package_id), entry as Record<string, any>]));
+  assert.equal(byId.get('opl-flow')?.catalog_scope, 'software');
+  assert.equal(byId.get('opl-flow')?.published_at, '2026-12-07T08:30:00Z');
+  assert.equal(byId.get('opl-flow')?.download_bytes, 184_320);
+  assert.ok((byId.get('opl-flow')?.unpacked_bytes ?? 0) > 0);
+  assert.ok(byId.get('opl-flow')?.available_actions.some((a: any) => a.action_id === 'package_app_set_enabled'));
+  assert.ok(byId.get('opl-flow')?.available_actions.some((a: any) => a.action_id === 'agent_package_uninstall'));
+  assert.equal(byId.get('headless-skill')?.catalog_scope, 'dependency');
+});
+
+test('projectRuntimeDependencies projects all 17 contract dependencies plus local host CLI probes with cached fast readback', () => {
+  const codex = projectCodexRuntime();
+  const agy = projectAgyRuntime();
+  const deps = projectRuntimeDependencies({ codex, agy });
+  assert.ok(deps.length >= 21);
+  const ids = new Set(deps.map((item) => item.dependency_id));
+  for (const expected of [
+    'agy-cli', 'codex-cli', 'mineru-open-api', 'playwright-mcp', 'officecli',
+    'bun', 'uv', 'python', 'node', 'go', 'zstd', 'rg', 'fd', 'jq', 'rtk', 'xberg', 'typst',
+    'ffmpeg', 'gh', 'git', 'docker',
+  ]) {
+    assert.ok(ids.has(expected), `missing runtime dependency projection: ${expected}`);
+  }
+  assert.equal(projectRuntimeDependencies({ codex, agy }), deps);
 });

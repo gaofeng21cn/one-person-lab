@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { isRecord } from '@opl/core';
 import {
   OPL_CLOUD_SOFTWARE_SOURCE_ID,
@@ -23,6 +26,92 @@ function localized(value: unknown): Record<string, string> {
   }));
 }
 
+type LocalToolInstallation = {
+  readonly installation_id: string;
+  readonly kind: 'uv_tool';
+  readonly version: string;
+  readonly mode: 'installed';
+  readonly manager: 'uv';
+  readonly management_scope: 'owner_only';
+  readonly entrypoint_verified: true;
+  readonly location_ref: string;
+  readonly evidence_ref: string;
+};
+
+let uvToolCache: { readAt: number; tools: ReadonlyMap<string, LocalToolInstallation> } | null = null;
+
+function parseUvToolVersion(toolDir: string, receiptPath: string): string {
+  try {
+    const raw = fs.readFileSync(receiptPath, 'utf8');
+    const match = /version\s*=\s*"([^"]+)"/.exec(raw);
+    if (match?.[1]) return match[1];
+  } catch {
+    /* Fall back to dist-info directory scan. */
+  }
+  try {
+    const libDir = path.join(toolDir, 'lib');
+    if (fs.existsSync(libDir)) {
+      for (const pyDir of fs.readdirSync(libDir, { withFileTypes: true })) {
+        if (!pyDir.isDirectory()) continue;
+        const sitePackages = path.join(libDir, pyDir.name, 'site-packages');
+        if (!fs.existsSync(sitePackages)) continue;
+        for (const entry of fs.readdirSync(sitePackages)) {
+          const distMatch = /-(\d+\.\d+\.\d+[^-]*)\.dist-info$/.exec(entry);
+          if (distMatch?.[1]) return distMatch[1];
+        }
+      }
+    }
+  } catch {
+    /* Default version fallback when dist-info is unreadable. */
+  }
+  return 'installed';
+}
+
+function readVerifiedUvToolInstallations(): ReadonlyMap<string, LocalToolInstallation> {
+  if (process.env.NODE_TEST_CONTEXT) return new Map();
+  const now = Date.now();
+  if (uvToolCache && now - uvToolCache.readAt < 60_000) return uvToolCache.tools;
+  const result = new Map<string, LocalToolInstallation>();
+  try {
+    const home = os.homedir();
+    const toolsRoot = path.join(home, '.local', 'share', 'uv', 'tools');
+    const localBin = path.join(home, '.local', 'bin');
+    if (fs.existsSync(toolsRoot)) {
+      for (const dir of fs.readdirSync(toolsRoot, { withFileTypes: true })) {
+        if (!dir.isDirectory()) continue;
+        const toolDir = path.join(toolsRoot, dir.name);
+        const receipt = path.join(toolDir, 'uv-receipt.toml');
+        if (!fs.lstatSync(receipt, { throwIfNoEntry: false })?.isFile()) continue;
+        const binPath = path.join(localBin, dir.name);
+        if (!fs.lstatSync(binPath, { throwIfNoEntry: false })?.isFile() && !fs.lstatSync(binPath, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+        result.set(dir.name, {
+          installation_id: `uv_tool:${dir.name}`,
+          kind: 'uv_tool',
+          version: parseUvToolVersion(toolDir, receipt),
+          mode: 'installed',
+          manager: 'uv',
+          management_scope: 'owner_only',
+          entrypoint_verified: true,
+          location_ref: binPath,
+          evidence_ref: receipt,
+        });
+      }
+    }
+  } catch {
+    /* Verified uv_tool receipt discovery is best-effort. */
+  }
+  uvToolCache = { readAt: now, tools: result };
+  return result;
+}
+
+function positiveInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+function validIso(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() && Number.isFinite(Date.parse(value)) ? value.trim() : undefined;
+}
+
 function projectEntry(entry: OfficialPackageCatalogEntry, runtimeRoot: string | null, online: boolean) {
   const manifest = entry.manifest;
   if (manifest?.package_id !== entry.package_id) return;
@@ -31,12 +120,23 @@ function projectEntry(entry: OfficialPackageCatalogEntry, runtimeRoot: string | 
   if (restricted && (!summary || typeof summary.owner_source_repo !== 'string'
     || !summary.owner_source_repo || summary.owner_source_repo !== manifest.source_repo)) return;
 
-  // Restricted entries expose only their owner-approved public description.
+  // Restricted entries expose only their owner-approved public description and public release sizing.
   const presentation = restricted ? summary : manifest.presentation;
   const name = restricted ? summary?.display_name : manifest.display_name;
   if (typeof name !== 'string' || !name.trim()) return;
   const displayNames = localized(isRecord(presentation) && presentation.display_name_i18n);
   const descriptions = localized(isRecord(presentation) && presentation.description_i18n);
+  const v2Release = isRecord(manifest.v2_release) ? manifest.v2_release : undefined;
+  const publishedAt = restricted
+    ? validIso(summary?.published_at)
+    : (entry.published_at ?? validIso(v2Release?.published_at));
+  const downloadBytes = restricted
+    ? positiveInt(summary?.archive_bytes)
+    : (entry.archive_bytes ?? positiveInt(v2Release?.archive_bytes));
+  const unpackedBytes = restricted
+    ? positiveInt(summary?.unpacked_bytes)
+    : (entry.unpacked_bytes ?? positiveInt(v2Release?.unpacked_bytes));
+  const uvInstall = !restricted ? readVerifiedUvToolInstallations().get(entry.package_id) : undefined;
   let installable = false;
   let selectedVersion: string | null = null;
   if (!restricted) {
@@ -84,6 +184,10 @@ function projectEntry(entry: OfficialPackageCatalogEntry, runtimeRoot: string | 
       package_role: manifest.package_role ?? (entry.software_type === 'agent' ? 'standard_agent' : undefined),
       selected_version: selectedVersion,
     }),
+    ...(publishedAt ? { published_at: publishedAt } : {}),
+    ...(downloadBytes ? { download_bytes: downloadBytes } : {}),
+    ...(unpackedBytes ? { unpacked_bytes: unpackedBytes } : {}),
+    ...(uvInstall ? { local_installations: [uvInstall] } : {}),
     installed: false,
     activated: false,
     install_state: 'not_installed',
