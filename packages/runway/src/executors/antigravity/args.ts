@@ -16,6 +16,10 @@ export interface BuildAgyArgsOptions {
   readonly ephemeralSettingsPath?: string;
 }
 
+export interface BuildAgyEphemeralSettingsOptions {
+  readonly useGeminiApiKey?: boolean;
+}
+
 /**
  * Builds Antigravity (`agy`) CLI arguments.
  * Forces `--mode plan --sandbox` whenever `role === 'reviewer' || sandbox_mode === 'read-only'`.
@@ -35,7 +39,6 @@ export function buildAgyArgs(
   const needsSandbox = isReadOnlyReviewer || req.sandbox_mode !== 'danger-full-access';
 
   const args: string[] = [
-    '--print',
     '--output-format',
     'stream-json',
   ];
@@ -84,36 +87,18 @@ export function buildAgyArgs(
     args.push('--settings', options.ephemeralSettingsPath);
   }
 
-  args.push(req.prompt);
+  args.push('--print', req.prompt);
   return args;
 }
 
 export function buildAgyEphemeralSettingsPayload(
-  req: StageExecutionRequest,
+  _req: StageExecutionRequest,
+  options: BuildAgyEphemeralSettingsOptions = {},
 ): Record<string, unknown> | null {
-  const mcpList = req.mcp_servers ?? [];
-  const skillDirs = req.skill_dirs ?? [];
-
-  const mcpServers: Record<string, unknown> = {};
-  for (const srv of mcpList) {
-    if (srv.transport === 'stdio' && srv.command) {
-      mcpServers[srv.id] = {
-        command: srv.command,
-        ...(srv.args ? { args: [...srv.args] } : {}),
-        ...(srv.env ? { env: { ...srv.env } } : {}),
-      };
-    } else if (srv.transport === 'streamable_http' && srv.url) {
-      mcpServers[srv.id] = {
-        type: 'http',
-        url: srv.url,
-      };
-    }
+  if (options.useGeminiApiKey) {
+    return {
+      modelProvider: 'gemini',
+    };
   }
-
-  return {
-    'agy-plugin-marketplaces': [],
-    'enable-marketplace-search-tool': false,
-    ...(Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
-    ...(skillDirs.length > 0 ? { skillDirs: [...skillDirs] } : {}),
-  };
+  return null;
 }

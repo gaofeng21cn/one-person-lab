@@ -25,7 +25,9 @@ function extractUsage(raw: unknown): AgyUsageTotals | undefined {
   if (!isRecord(raw)) return undefined;
   const input = nonNegativeNum(raw.input_tokens ?? raw.prompt_tokens);
   const output = nonNegativeNum(raw.output_tokens ?? raw.completion_tokens);
-  const cached = nonNegativeNum(raw.cached_tokens ?? raw.cache_read_input_tokens ?? raw.cached_input_tokens);
+  const cached = nonNegativeNum(
+    raw.cached_tokens ?? raw.cache_read_tokens ?? raw.cache_read_input_tokens ?? raw.cached_input_tokens,
+  );
   if (input === undefined && output === undefined && cached === undefined) {
     return undefined;
   }
@@ -71,8 +73,76 @@ export function parseAgyStreamJsonLine(line: string): ParsedAgyStreamLine | null
         ? parsed.session_id.trim()
         : undefined;
 
+  const event = typeof parsed.event === 'string' ? parsed.event : '';
   const type = typeof parsed.type === 'string' ? parsed.type : '';
   const usage = extractUsage(parsed.usage);
+
+  if (event === 'init') {
+    if (sessionRef) {
+      events.push({ kind: 'session_bound', session_ref: sessionRef });
+    }
+    events.push({ kind: 'progress', message: 'Antigravity session initialized', phase: 'init' });
+    return { sessionRef, events, usage };
+  }
+
+  if (event === 'step_update' && isRecord(parsed.step_update)) {
+    const su = parsed.step_update;
+    const suSessionRef =
+      sessionRef
+      ?? (typeof su.conversation_id === 'string' && su.conversation_id.trim()
+        ? su.conversation_id.trim()
+        : undefined);
+    const suUsage = extractUsage(su.usage) ?? usage;
+    const stepType = typeof su.step_type === 'string' ? su.step_type : '';
+    if (stepType === 'agent_response' && typeof su.text_delta === 'string' && su.text_delta.length > 0) {
+      events.push({ kind: 'text_delta', delta: su.text_delta });
+    }
+    if (suUsage) {
+      events.push({ kind: 'usage', ...suUsage });
+    }
+    return { sessionRef: suSessionRef, events, usage: suUsage };
+  }
+
+  if (event === 'result' && isRecord(parsed.result)) {
+    const res = parsed.result;
+    const resSessionRef =
+      sessionRef
+      ?? (typeof res.conversation_id === 'string' && res.conversation_id.trim()
+        ? res.conversation_id.trim()
+        : undefined);
+    const resUsage = extractUsage(res.usage) ?? usage;
+    const statusStr = typeof res.status === 'string' ? res.status.toUpperCase() : '';
+    const isErr = res.is_error === true || statusStr === 'ERROR' || statusStr === 'FAILED';
+    const finalText =
+      typeof res.response === 'string'
+        ? res.response
+        : typeof res.result === 'string'
+          ? res.result
+          : typeof res.text === 'string'
+            ? res.text
+            : undefined;
+    const rawErrorText =
+      typeof res.error === 'string'
+        ? res.error.trim()
+        : isRecord(res.error) && typeof res.error.message === 'string'
+          ? res.error.message.trim()
+          : '';
+    const errorMessage = isErr
+      ? rawErrorText || finalText?.trim() || 'Antigravity execution failed'
+      : rawErrorText || undefined;
+    if (resUsage) {
+      events.push({ kind: 'usage', ...resUsage });
+    }
+    return {
+      sessionRef: resSessionRef,
+      events,
+      finalText,
+      isResult: true,
+      isError: isErr,
+      errorMessage,
+      usage: resUsage,
+    };
+  }
 
   if (type === 'system' || type === 'init') {
     if (sessionRef) {
