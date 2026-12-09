@@ -22,6 +22,7 @@ const targets: Record<string, string> = {
   'win32-x64': 'x86_64-pc-windows-msvc',
 };
 const stableVersion = /^\d+\.\d+\.\d+$/;
+const codexPackageVersion = /^\d+\.\d+\.\d+(?:-(?:darwin|linux|win32)-(?:arm64|x64))?$/;
 const codexTarballAssetRe = /^codex-\d+\.\d+\.\d+(?:-(?:darwin|linux|win32)-(?:arm64|x64))?\.tgz$/;
 
 interface SeedArchive {
@@ -79,7 +80,7 @@ function validateNpmMeta(
   const resolvedVersion = meta?.version ?? '';
   const tarballUrl = meta?.dist?.tarball ?? '';
   const integrity = meta?.dist?.integrity ?? '';
-  if (!resolvedVersion || !stableVersion.test(resolvedVersion) || !tarballUrl) return null;
+  if (!resolvedVersion || !codexPackageVersion.test(resolvedVersion) || !tarballUrl) return null;
   let parsed: URL;
   try {
     parsed = new URL(tarballUrl);
@@ -90,6 +91,7 @@ function validateNpmMeta(
   if (
     parsed.origin !== NPM_REGISTRY_ORIGIN
     || !codexTarballAssetRe.test(assetName)
+    || assetName !== `codex-${resolvedVersion}.tgz`
     || !/^sha512-[A-Za-z0-9+/]+=*$/.test(integrity)
   ) {
     return null;

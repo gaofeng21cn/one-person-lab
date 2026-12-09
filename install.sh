@@ -19,6 +19,7 @@ ARCHIVE_EXTRACT_ROOT_TO_CLEAN=
 PREEXISTING_OPL_PATH=$(command -v opl 2>/dev/null || true)
 SYSTEM_GIT_PATH=${OPL_SYSTEM_GIT_PATH:-/usr/bin/git}
 XCODE_SELECT=${OPL_XCODE_SELECT:-/usr/bin/xcode-select}
+OPL_MIRROR_BASE_URL=${OPL_MIRROR_BASE_URL:-${OPL_DL_MIRROR_BASE_URL:-https://dl.medopl.com}}
 
 HEADLESS=0
 WITH_APP=0
@@ -70,6 +71,18 @@ esac
 
 log() {
   printf '==> %s\n' "$1"
+}
+
+mirror_enabled() {
+  [ "${OPL_DISABLE_MIRROR:-0}" != "1" ] \
+    && [ "${OPL_DL_MIRROR_DISABLED:-0}" != "1" ] \
+    && [ "${OPL_DL_MIRROR_DISABLED:-}" != "true" ] \
+    && [ -n "${OPL_MIRROR_BASE_URL%/}" ] \
+    && [ "${OPL_MIRROR_BASE_URL}" != "off" ]
+}
+
+mirror_base_url() {
+  printf '%s\n' "${OPL_MIRROR_BASE_URL%/}"
 }
 
 is_darwin() {
@@ -158,13 +171,32 @@ install_managed_node() {
     trap 'rm -rf "$staging"' EXIT
     expected=${OPL_MANAGED_NODE_SHA256:-}
     if [ -z "$expected" ]; then
-      curl --http1.1 --connect-timeout 20 --max-time 300 --retry 3 --retry-delay 2 --retry-all-errors -fsSL \
-        "https://nodejs.org/dist/$MANAGED_NODE_VERSION/SHASUMS256.txt" -o "$staging/SHASUMS256.txt" || exit 1
+      if ! curl --http1.1 --connect-timeout 8 --max-time 60 --retry 1 -fsSL \
+        "https://nodejs.org/dist/$MANAGED_NODE_VERSION/SHASUMS256.txt" -o "$staging/SHASUMS256.txt" 2>/dev/null; then
+        if mirror_enabled; then
+          curl --http1.1 --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 -fsSL \
+            "$(mirror_base_url)/nodejs-dist/$MANAGED_NODE_VERSION/SHASUMS256.txt" -o "$staging/SHASUMS256.txt" || exit 1
+        else
+          curl --http1.1 --connect-timeout 20 --max-time 120 --retry 3 --retry-delay 2 --retry-all-errors -fsSL \
+            "https://nodejs.org/dist/$MANAGED_NODE_VERSION/SHASUMS256.txt" -o "$staging/SHASUMS256.txt" || exit 1
+        fi
+      fi
       expected=$(awk -v name="$archive_name" '$2 == name { print $1 }' "$staging/SHASUMS256.txt")
     fi
     [[ "$expected" =~ ^[[:xdigit:]]{64}$ ]] || { printf 'Node.js archive checksum is missing or invalid.\n' >&2; exit 1; }
     expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
-    curl --http1.1 --connect-timeout 20 --max-time 300 --retry 3 --retry-delay 2 --retry-all-errors -fsSL "$archive_url" -o "$staging/$archive_name" || exit 1
+    downloaded_from_mirror=0
+    if [ -z "${OPL_MANAGED_NODE_URL:-}" ] && mirror_enabled; then
+      if curl --http1.1 --connect-timeout 10 --max-time 300 --retry 2 --retry-delay 1 -fsSL \
+        "$(mirror_base_url)/nodejs-dist/$MANAGED_NODE_VERSION/$archive_name" -o "$staging/$archive_name" 2>/dev/null; then
+        downloaded_from_mirror=1
+      else
+        rm -f "$staging/$archive_name"
+      fi
+    fi
+    if [ "$downloaded_from_mirror" != "1" ]; then
+      curl --http1.1 --connect-timeout 20 --max-time 300 --retry 3 --retry-delay 2 --retry-all-errors -fsSL "$archive_url" -o "$staging/$archive_name" || exit 1
+    fi
     if command -v shasum >/dev/null 2>&1; then
       actual=$(shasum -a 256 "$staging/$archive_name" | awk '{ print $1 }') || exit 1
     else
@@ -256,7 +288,16 @@ need_cmd() {
 
 install_node_dependencies() {
   if [ -f package-lock.json ]; then
-    npm ci "$@"
+    if npm ci --fetch-retries=4 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=15000 "$@"; then
+      return 0
+    fi
+    if [ -z "${NPM_CONFIG_REGISTRY:-}" ] && [ -z "${npm_config_registry:-}" ] && mirror_enabled; then
+      log "Primary npm registry was unreachable; retrying lockfile-verified install via registry mirror"
+      rm -rf node_modules
+      npm ci --registry="https://registry.npmmirror.com" --fetch-retries=4 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=15000 "$@"
+      return 0
+    fi
+    return 1
   else
     npm install "$@"
   fi
@@ -307,6 +348,11 @@ resolve_archive_source_identity() {
     return 0
   fi
 
+  if [ -n "${OPL_FRAMEWORK_SOURCE_REF:-}" ] && commit=$(normalize_framework_source_commit "$OPL_FRAMEWORK_SOURCE_REF" 2>/dev/null); then
+    printf '%s|explicit_source_commit\n' "$commit"
+    return 0
+  fi
+
   if commit=$(normalize_framework_source_commit "$BRANCH" 2>/dev/null); then
     printf '%s|install_ref\n' "$commit"
     return 0
@@ -319,8 +365,15 @@ resolve_archive_source_identity() {
     return 0
   fi
 
-  commit_payload=$(curl --http1.1 --connect-timeout 20 --max-time 60 --retry 3 --retry-delay 2 --retry-all-errors -fsSL \
-    "https://api.github.com/repos/gaofeng21cn/one-person-lab/commits/$BRANCH")
+  commit_payload=""
+  if mirror_enabled; then
+    commit_payload=$(curl --http1.1 --connect-timeout 10 --max-time 30 --retry 2 --retry-delay 1 -fsSL \
+      "$(mirror_base_url)/github-api/repos/gaofeng21cn/one-person-lab/commits/$BRANCH" 2>/dev/null || true)
+  fi
+  if [ -z "$commit_payload" ]; then
+    commit_payload=$(curl --http1.1 --connect-timeout 20 --max-time 60 --retry 3 --retry-delay 2 --retry-all-errors -fsSL \
+      "https://api.github.com/repos/gaofeng21cn/one-person-lab/commits/$BRANCH")
+  fi
   commit=$(printf '%s' "$commit_payload" | node -e '
     let payload = "";
     process.stdin.setEncoding("utf8");
@@ -428,9 +481,21 @@ install_from_archive() {
   source_identity=$(resolve_archive_source_identity)
   IFS='|' read -r source_commit identity_source <<< "$source_identity"
   archive_url=${OPL_SOURCE_ARCHIVE_URL:-$(source_archive_url "$source_commit")}
-  curl --http1.1 --connect-timeout 20 --max-time 300 --retry 3 --retry-delay 2 --retry-all-errors -fsSL \
-    "$archive_url" \
-    -o "$archive_tmp"
+  archive_downloaded=0
+  if mirror_enabled && [ "$archive_url" = "$(source_archive_url "$source_commit")" ]; then
+    if curl --http1.1 --connect-timeout 10 --max-time 300 --retry 2 --retry-delay 1 -fsSL \
+      "$(mirror_base_url)/framework-archive/${source_commit}.tar.gz" \
+      -o "$archive_tmp" 2>/dev/null && tar -tzf "$archive_tmp" >/dev/null 2>&1; then
+      archive_downloaded=1
+    else
+      rm -f "$archive_tmp"
+    fi
+  fi
+  if [ "$archive_downloaded" != "1" ]; then
+    curl --http1.1 --connect-timeout 20 --max-time 300 --retry 3 --retry-delay 2 --retry-all-errors -fsSL \
+      "$archive_url" \
+      -o "$archive_tmp"
+  fi
   tar -xzf "$archive_tmp" -C "$extract_root"
   source_dir=$(find "$extract_root" -mindepth 1 -maxdepth 1 -type d | head -n 1)
   if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
@@ -494,7 +559,9 @@ else
     exit 1
   fi
   if ! git_is_usable; then
-    if is_darwin; then
+    if [ "$REPO_URL" = "https://github.com/gaofeng21cn/one-person-lab.git" ]; then
+      install_from_archive
+    elif is_darwin; then
       install_from_archive
     else
       need_cmd git
@@ -507,9 +574,17 @@ else
   }
   trap cleanup_clone_tmp EXIT
   log "Cloning One Person Lab into $INSTALL_DIR"
-  git clone --branch "$BRANCH" "$REPO_URL" "$CLONE_TMP"
-  mv "$CLONE_TMP" "$INSTALL_DIR"
-  trap - EXIT
+  if git clone --branch "$BRANCH" "$REPO_URL" "$CLONE_TMP"; then
+    mv "$CLONE_TMP" "$INSTALL_DIR"
+    trap - EXIT
+  elif [ "$REPO_URL" = "https://github.com/gaofeng21cn/one-person-lab.git" ]; then
+    rm -rf "$CLONE_TMP"
+    trap - EXIT
+    log "Git clone from GitHub failed; falling back to edge-mirrored source archive"
+    install_from_archive
+  else
+    exit 1
+  fi
   fi
 fi
 
@@ -566,7 +641,16 @@ if [ "$WITH_APP" = "1" ]; then
     set -- "$@" --release-tag "v${OPL_RELEASE_VERSION#v}"
   fi
   export OPL_APP_RELEASE_REPO="${OPL_RELEASE_REPO:-${OPL_APP_RELEASE_REPO:-gaofeng21cn/one-person-lab-app}}"
-  curl -fsSL "${OPL_APP_INSTALL_SCRIPT_URL:-https://raw.githubusercontent.com/gaofeng21cn/one-person-lab-app/main/install.sh}" | bash -s -- "$@"
+  app_script_tmp=$(mktemp "${TMPDIR:-/tmp}/opl-app-install.XXXXXX")
+  trap 'rm -f "$app_script_tmp"' EXIT
+  if [ -z "${OPL_APP_INSTALL_SCRIPT_URL:-}" ] && mirror_enabled \
+    && curl --http1.1 --connect-timeout 10 --max-time 60 --retry 2 -fsSL "$(mirror_base_url)/install/app.sh" -o "$app_script_tmp" 2>/dev/null \
+    && [ -s "$app_script_tmp" ]; then
+    :
+  else
+    curl --http1.1 --connect-timeout 20 --max-time 120 --retry 3 -fsSL "${OPL_APP_INSTALL_SCRIPT_URL:-https://raw.githubusercontent.com/gaofeng21cn/one-person-lab-app/main/install.sh}" -o "$app_script_tmp"
+  fi
+  bash "$app_script_tmp" "$@"
   exit 0
 fi
 printf '\nNext steps:\n'

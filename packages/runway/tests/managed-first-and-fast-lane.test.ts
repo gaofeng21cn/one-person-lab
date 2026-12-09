@@ -122,6 +122,30 @@ test('Dual-source Newest-Wins selects upstream immediately when newer than mirro
   );
   assert.equal(codexEqual.version, '0.175.0');
   assert.equal(codexEqual.preferredSource, 'mirror');
+
+  const mirrorOrigin = ['https:', '', 'dl.medopl.com'].join('/');
+  const npmOrigin = ['https:', '', 'registry.npmjs.org'].join('/');
+  const codexPlatformExact = await resolveCodexTarballNewestWins(
+    '0.175.0-darwin-arm64',
+    { OPL_DL_MIRROR_BASE_URL: mirrorOrigin },
+    async (input) => {
+      const url = String(input);
+      assert.equal(url, `${mirrorOrigin}/runtime-deps/npm/@openai/codex/0.175.0-darwin-arm64`);
+      return new Response(JSON.stringify({
+        version: '0.175.0-darwin-arm64',
+        dist: {
+          tarball: `${npmOrigin}/@openai/codex/-/codex-0.175.0-darwin-arm64.tgz`,
+          integrity: dummySha512,
+        },
+      }), { status: 200 });
+    },
+  );
+  assert.equal(codexPlatformExact.version, '0.175.0-darwin-arm64');
+  assert.equal(codexPlatformExact.preferredSource, 'mirror');
+  assert.equal(
+    codexPlatformExact.mirrorTarballUrl,
+    `${mirrorOrigin}/runtime-deps/codex/codex-0.175.0-darwin-arm64.tgz`,
+  );
   assert.equal(codexEqual.mirrorTarballUrl, 'https://dl.medopl.com/runtime-deps/codex/codex-0.175.0.tgz');
 
   const agyUpstreamNewer = await resolveAgyArchiveNewestWins(

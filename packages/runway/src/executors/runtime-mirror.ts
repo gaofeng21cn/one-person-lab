@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
-export const DEFAULT_MIRROR_CONNECT_TIMEOUT_MS = 3_000;
+export const DEFAULT_MIRROR_CONNECT_TIMEOUT_MS = 8_000;
 export const DEFAULT_TRANSFER_IDLE_TIMEOUT_MS = 60_000;
 
 export interface MirrorCodexEntry {
