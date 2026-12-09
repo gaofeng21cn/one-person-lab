@@ -381,3 +381,41 @@ test('CLI metadata-only resolves every configured default source including agy-c
   assert.deepEqual(dependencies.map((entry: { dependency_id: string }) => entry.dependency_id), Object.keys(policy.sources));
   assert.equal(dependencies.find((entry: { dependency_id: string }) => entry.dependency_id === 'agy-cli').archive_sha256, digest);
 });
+
+test('bun dependency source resolves cross-platform oven-sh/bun asset names', async () => {
+  const policy = readDependencyReleasePolicy();
+  const expectedAssets = [
+    ['darwin', 'arm64', 'bun-darwin-aarch64.zip'],
+    ['darwin', 'x64', 'bun-darwin-x64.zip'],
+    ['linux', 'arm64', 'bun-linux-aarch64.zip'],
+    ['linux', 'x64', 'bun-linux-x64.zip'],
+    ['win32', 'x64', 'bun-windows-x64.zip'],
+  ] as const;
+  const mockDigest = 'a'.repeat(64);
+  const assets = expectedAssets.map(([, , name]) => ({
+    name,
+    browser_download_url: `https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/${name}`,
+    digest: `sha256:${mockDigest}`,
+    size: 1,
+  }));
+  const githubApi = async (endpoint: string) => {
+    assert.equal(endpoint, 'repos/oven-sh/bun/releases/latest');
+    return { tag_name: 'bun-v1.4.5', assets };
+  };
+  for (const [platform, architecture, assetName] of expectedAssets) {
+    const resolved = await resolveDependencyRelease('bun', {
+      policy,
+      platform,
+      architecture,
+      githubApi,
+      verifyArchive: false,
+    });
+    assert.equal(resolved.version, '1.4.5');
+    assert.equal(resolved.install_metadata.asset_name, assetName);
+    assert.equal(
+      resolved.archive_url,
+      `https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/${assetName}`,
+    );
+    assert.equal(resolved.archive_sha256, mockDigest);
+  }
+});
