@@ -419,3 +419,44 @@ test('bun dependency source resolves cross-platform oven-sh/bun asset names', as
     assert.equal(resolved.archive_sha256, mockDigest);
   }
 });
+
+test('agy-cli falls back to official Cask Linux variations and fails closed when missing', async () => {
+  const caskUrl = 'https://formulae.brew.sh/api/cask/antigravity-cli.json';
+  const linuxX64 = { url: 'https://example.test/agy-linux-x64.tar.gz', sha256: 'c'.repeat(64) };
+  const linuxArm64 = { url: 'https://example.test/agy-linux-arm64.tar.gz', sha256: 'd'.repeat(64) };
+  const options = {
+    platform: 'linux',
+    verifyArchive: false,
+    env: { OPL_DL_MIRROR_DISABLED: '1' },
+    fetch: (async (input) => {
+      assert.equal(String(input), caskUrl);
+      return Response.json({
+        version: '1.5.27,6126849739325440',
+        url: 'https://example.test/agy-darwin-arm64.tar.gz',
+        sha256: 'a'.repeat(64),
+        variations: {
+          tahoe: { url: 'https://example.test/agy-darwin-x64.tar.gz', sha256: 'b'.repeat(64) },
+          x86_64_linux: linuxX64,
+          arm64_linux: linuxArm64,
+        },
+      });
+    }) as typeof fetch,
+  };
+  for (const [architecture, expected] of [['x64', linuxX64], ['arm64', linuxArm64]] as const) {
+    const result = await resolveDependencyRelease('agy-cli', { ...options, architecture });
+    assert.equal(result.version, '1.5.27');
+    assert.equal(result.archive_url, expected.url);
+    assert.equal(result.archive_sha256, expected.sha256);
+    assert.equal(result.source_ref, caskUrl);
+  }
+  await assert.rejects(resolveDependencyRelease('agy-cli', {
+    ...options,
+    architecture: 'x64',
+    fetch: (async () => Response.json({
+      version: '1.5.27,6126849739325440',
+      url: 'https://example.test/agy-darwin-arm64.tar.gz',
+      sha256: 'a'.repeat(64),
+      variations: { x86_64_linux: { depends_on: {} } },
+    })) as typeof fetch,
+  }), { message: 'No authenticated mirror or cask archive for linux/x64.' });
+});

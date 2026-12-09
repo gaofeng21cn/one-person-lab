@@ -425,18 +425,25 @@ async function resolveMirrorOrCask(
     } catch { /* Incomplete mirror metadata can use the official Cask. */ }
   }
 
-  if (!archive && platform === 'darwin' && source.cask && ['arm64', 'x64'].includes(architecture)) {
+  if (!archive && (platform === 'darwin' || platform === 'linux') && source.cask && ['arm64', 'x64'].includes(architecture)) {
     const sourceRef = `https://formulae.brew.sh/api/cask/${encodeURIComponent(source.cask)}.json`;
     try {
       const cask = await json(sourceRef, options);
       const variations = Object.entries<Json>(cask.variations ?? {});
-      // Homebrew uses unprefixed macOS names for Intel and arm64_ names for Apple Silicon.
-      const variation = variations.find(([tag]) => architecture === 'arm64'
-        ? tag === 'arm64' || (tag.startsWith('arm64_') && !tag.endsWith('_linux'))
-        : tag === 'x64' || tag === 'x86_64' || (!tag.startsWith('arm64') && !tag.endsWith('_linux')))?.[1];
-      const release = { ...cask, ...variation };
-      const digest = sha256(release.sha256);
-      if (digest) {
+      // Homebrew uses unprefixed macOS names for Intel, arm64_ names for Apple Silicon,
+      // and explicit x86_64_linux / arm64_linux variations for Linux.
+      const variation = variations.find(([tag]) => platform === 'linux'
+        ? (architecture === 'arm64'
+          ? tag === 'arm64_linux' || tag === 'aarch64_linux'
+          : tag === 'x86_64_linux' || tag === 'x64_linux')
+        : (architecture === 'arm64'
+          ? tag === 'arm64' || (tag.startsWith('arm64_') && !tag.endsWith('_linux'))
+          : tag === 'x64' || tag === 'x86_64' || (!tag.startsWith('arm64') && !tag.endsWith('_linux'))))?.[1];
+      const release = platform === 'linux'
+        ? (variation?.url && variation?.sha256 ? { version: cask.version, ...variation } : null)
+        : { ...cask, ...variation };
+      const digest = sha256(release?.sha256);
+      if (release && digest) {
         const version = stableVersion(String(release.version ?? '').split(',')[0], '');
         archive = { version, url: httpsUrl(release.url), sha: digest, sourceRef };
       }
