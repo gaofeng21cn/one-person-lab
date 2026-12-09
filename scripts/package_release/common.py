@@ -15,9 +15,11 @@ def _child_env():
     env.pop('PACKAGE_RELEASE_APP_PRIVATE_KEY', None)
     return env
 
-def run(argv, *, cwd=None, check=True, timeout=900):
+def run(argv, *, cwd=None, check=True, timeout=900, extra_env=None):
     ensure_fresh_token()
     env = _child_env()
+    if extra_env:
+        env.update({str(k): str(v) for k, v in extra_env.items()})
     if env.get('GH_TOKEN'):
         env.update(GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='credential.helper',
                    GIT_CONFIG_VALUE_0='!gh auth git-credential')

@@ -13,13 +13,52 @@ from .projection import package_source_roots
 from .v2_projection import build_v2_candidate
 
 
-def owner_settings(root):
-    path = root / 'release-automation.json'
-    settings = read(path) if path.is_file() else {}
-    if not path.is_file():
-        raise ReleaseError('Owner must declare release-automation.json before automatic version changes')
-    if set(settings) - {'strategy', 'prepare', 'verify', 'version_files', 'release_paths', 'release_workflows'}:
+def normalize_owner_settings(raw, root=None):
+    if not isinstance(raw, dict):
         raise ReleaseError('Unknown owner release setting')
+    if raw.get('schema_version') == 'opl.release.v1':
+        schedule = raw.get('schedule')
+        if schedule == 'daily_patch':
+            strategy = 'daily_patch'
+        elif schedule in ('manual', 'owner_schedule'):
+            strategy = 'manual'
+        else:
+            raise ReleaseError('Unsupported owner release strategy')
+        raw_paths = raw.get('delivery_paths', [])
+        if not isinstance(raw_paths, list) or not all(isinstance(name, str) and name for name in raw_paths):
+            raise ReleaseError('Release paths must be a unique array')
+        release_paths = list(dict.fromkeys(raw_paths))
+        if len(release_paths) != len(raw_paths):
+            raise ReleaseError('Release paths must be a unique array')
+        lanes = raw.get('lanes')
+        if not isinstance(lanes, list) or not lanes:
+            raise ReleaseError('Release workflows must name owner workflow files')
+        release_workflows = []
+        for lane in lanes:
+            if not isinstance(lane, dict):
+                raise ReleaseError('Release workflows must name owner workflow files')
+            wf = lane.get('workflow', '')
+            if not isinstance(wf, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+\.ya?ml', wf):
+                raise ReleaseError('Release workflows must name owner workflow files')
+            if wf != 'publish-package.yml' and (
+                lane.get('match') == 'tag'
+                or (lane.get('primary') and raw.get('trigger') == 'tag')
+            ):
+                if wf not in release_workflows:
+                    release_workflows.append(wf)
+        settings = {
+            'strategy': strategy,
+            'prepare': list(raw.get('prepare', [])),
+            'verify': list(raw.get('verify', [])),
+            'version_files': list(raw.get('version_files', [])),
+            'release_paths': release_paths,
+            'release_workflows': release_workflows,
+        }
+    else:
+        if set(raw) - {'strategy', 'prepare', 'verify', 'version_files', 'release_paths', 'release_workflows'}:
+            raise ReleaseError('Unknown owner release setting')
+        settings = dict(raw)
+
     strategy = settings.get('strategy', 'daily_patch')
     if strategy not in ['daily_patch', 'manual']:
         raise ReleaseError('Unsupported owner release strategy')
@@ -33,11 +72,21 @@ def owner_settings(root):
     for name in release_paths:
         if not isinstance(name, str) or not name:
             raise ReleaseError('Release paths must be nonempty owner-relative paths')
-        safe_path(root, name)
+        if root is not None:
+            safe_path(root, name)
     for name in settings.get('release_workflows', []):
-        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]+\.ya?ml', name):
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+\.ya?ml', name):
             raise ReleaseError('Release workflows must name owner workflow files')
     return settings
+
+
+def owner_settings(root):
+    v1_path = root / '.opl-release.json'
+    legacy_path = root / 'release-automation.json'
+    path = v1_path if v1_path.is_file() else legacy_path
+    if not path.is_file():
+        raise ReleaseError('Owner must declare release-automation.json or .opl-release.json before automatic version changes')
+    return normalize_owner_settings(read(path), root=root)
 
 
 def update_version_files(root, refs, version):
@@ -147,9 +196,9 @@ def _ordered_content_digest(paths, read_bytes):
     return f'sha256:{h.hexdigest()}'
 
 
-def execute_commands(root, settings, field):
+def execute_commands(root, settings, field, *, extra_env=None):
     for command in settings.get(field, []):
-        run(command, cwd=root)
+        run(command, cwd=root, extra_env=extra_env)
 
 
 def source_workflow_checks(repo, commit, workflows, ignored_check_suite_id):
@@ -360,15 +409,20 @@ def prepare_v2_owner(root, projection, repo, settings, current, controller, *, a
     git(root, 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com')
     if version != current:
         descriptor = safe_path(root, (Path(source_root) / 'opl-package.json').as_posix())
-        refs = list(settings.get('version_files', []))
+        has_v1_cfg = (root / '.opl-release.json').is_file()
+        refs = [
+            item for item in settings.get('version_files', [])
+            if not (has_v1_cfg and safe_path(root, item['path']).resolve() == descriptor.resolve())
+        ]
         if any(safe_path(root, item['path']).resolve() == descriptor.resolve() for item in refs):
             raise ReleaseError('The v2 descriptor version is managed through identity.version')
         manifest = read(descriptor)
         manifest['identity']['version'] = version
         write(descriptor, manifest)
         update_version_files(root, refs, version)
-    execute_commands(root, settings, 'prepare')
-    execute_commands(root, settings, 'verify')
+    cmd_env = {'OPL_RELEASE_VERSION': version}
+    execute_commands(root, settings, 'prepare', extra_env=cmd_env)
+    execute_commands(root, settings, 'verify', extra_env=cmd_env)
     source = base
     if git(root, 'status', '--porcelain'):
         git(root, 'add', '--all')

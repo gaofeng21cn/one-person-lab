@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 from package_release.common import ReleaseError, gh, git, read, run, slug, write
 from package_release.github_app_token import configure_token_refresh_from_env
-from package_release.owner import prepare_owner, merge_release_changes
+from package_release.owner import normalize_owner_settings, prepare_owner, merge_release_changes
 from package_release.projection import CATALOG_REPOSITORY, PackageProjection, catalog_root_from
 from package_release.v2_projection import prepare_v2_projection
 
@@ -114,15 +114,27 @@ def prepare(args):
                     result.update(status='unchanged', owner_source_commit=main)
                 else:
                     files = changed_owner_files(repo, payload['source_commit'], main)
-                    if files and len(files) < 300 and all(name == 'release-automation.json' or name.startswith('.github/') for name in files):
-                        remote_settings = gh(f'repos/{repo}/contents/release-automation.json?ref={main}')
-                        settings = json.loads(base64.b64decode(remote_settings['content']))
-                        product_paths = settings.get('release_paths', [])
-                        product_paths += [f'.github/workflows/{name}' for name in settings.get('release_workflows', [])]
-                        if not any(name == p or name.startswith(p.rstrip('/') + '/') for name in files for p in product_paths):
-                            result.update(status='unchanged_payload', owner_source_commit=main)
-                            results.append(result)
-                            continue
+                    if files and len(files) < 300 and all(
+                        name in ('release-automation.json', '.opl-release.json') or name.startswith('.github/')
+                        for name in files
+                    ):
+                        remote_settings = None
+                        for cfg_name in ('.opl-release.json', 'release-automation.json'):
+                            try:
+                                candidate_cfg = gh(f'repos/{repo}/contents/{cfg_name}?ref={main}')
+                                if isinstance(candidate_cfg, dict) and candidate_cfg.get('content'):
+                                    remote_settings = candidate_cfg
+                                    break
+                            except ReleaseError:
+                                continue
+                        if isinstance(remote_settings, dict) and remote_settings.get('content'):
+                            settings = normalize_owner_settings(json.loads(base64.b64decode(remote_settings['content'])))
+                            product_paths = list(settings.get('release_paths', []))
+                            product_paths += [f'.github/workflows/{name}' for name in settings.get('release_workflows', [])]
+                            if not any(name == p or name.startswith(p.rstrip('/') + '/') for name in files for p in product_paths):
+                                result.update(status='unchanged_payload', owner_source_commit=main)
+                                results.append(result)
+                                continue
                     root = Path(temporary) / pid
                     run(['git', 'clone', '--filter=blob:none', '--branch', 'main', '--single-branch',
                          '--quiet', projection['source_repo'], root])
