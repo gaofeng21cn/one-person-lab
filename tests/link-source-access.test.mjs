@@ -69,5 +69,5 @@ test('source token envelope supports 520 to 4096 characters and rejects control,
 
 test('source bridge remains limited to the fixed read capabilities', () => {
   assert.deepEqual(C.permissions, { contents: 'read', actions: 'read' });
-  assert.deepEqual(C.repositories, ['gaofeng21cn/one-person-lab', 'gaofeng21cn/opl-studio', 'gaofeng21cn/opl-link-ios']);
+  assert.deepEqual(C.repositories, ['gaofeng21cn/one-person-lab', 'gaofeng21cn/opl-studio', 'gaofeng21cn/opl-link']);
 });

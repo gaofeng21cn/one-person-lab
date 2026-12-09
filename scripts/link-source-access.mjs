@@ -6,7 +6,7 @@ import { oplFamilyOwner } from './opl-family-owner.mjs';
 
 const familyOwner = oplFamilyOwner();
 const frameworkRepository = `${familyOwner}/one-person-lab`;
-const linkRepository = `${familyOwner}/opl-link-ios`;
+const linkRepository = `${familyOwner}/opl-link`;
 
 export const LINK_ACCESS = Object.freeze({
   schema: 'opl_link_source_access_encrypted.v1', payloadSchema: 'opl_link_source_access.v1', resultSchema: 'opl_link_source_access_result.v1',

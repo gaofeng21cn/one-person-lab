@@ -35,7 +35,7 @@ Application Host；产品与发布 truth 归 App，Framework runtime 与 Package
 - [`opl-catalog`](https://github.com/gaofeng21cn/opl-catalog)：官方 Package 投影、不可变 payload 与允许清单；
 - [`opl-release`](https://github.com/gaofeng21cn/opl-release)：跨产品每日调度、状态观测与复用发布控制面；
 - [`opl-fleet-bridge`](https://github.com/gaofeng21cn/opl-fleet-bridge)：多机 Fleet Bridge 与节点协作；
-- [`opl-link-ios`](https://github.com/gaofeng21cn/opl-link-ios)：手机远控客户端、Web 工作台与连接中继服务；
+- [`opl-link`](https://github.com/gaofeng21cn/opl-link)：手机远控客户端、Web 工作台与连接中继服务；
 - [`kvm-bridge`](https://github.com/gaofeng21cn/kvm-bridge)：远程 KVM 主机访问；
 - [`homebrew-one-person-lab`](https://github.com/gaofeng21cn/homebrew-one-person-lab)：Homebrew分发；
 - 其他专业Package、provider和integration：以各自owner descriptor为准。
