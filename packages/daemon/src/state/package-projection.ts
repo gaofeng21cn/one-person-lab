@@ -235,10 +235,21 @@ export function projectPackageDirectory(
       ...(catalogEntry?.display_name_i18n ?? {}),
       ...identity.name,
     };
-    const mergedDescriptionI18n = {
+    const mergedDescriptionI18n: Record<string, string> = {
       ...(catalogEntry?.description_i18n ?? {}),
+      ...(identity.summary ?? {}),
       ...rawDescription,
     };
+    const descZh = identity.description?.['zh-CN']?.trim();
+    const descEn = identity.description?.['en-US']?.trim();
+    if (descZh && descEn && descZh === descEn && /^[\x00-\x7F]+$/.test(descZh)) {
+      const zhFallback = [
+        identity.summary?.['zh-CN'],
+        catalogEntry?.description_i18n?.['zh-CN'],
+        identity.routing_summary?.['zh-CN'],
+      ].find(text => typeof text === 'string' && text.trim().length > 0 && !/^[\x00-\x7F]+$/.test(text.trim()));
+      if (zhFallback) mergedDescriptionI18n['zh-CN'] = zhFallback.trim();
+    }
     const managed = pkg.origin === 'opl' && pkg.install_mode === 'release';
     const updateSource = managed ? store.getInstallSource(pkg.package_id) : null;
     const hasOfficialSource = updateSource?.kind === 'official' && updateSource.package_id === pkg.package_id;
