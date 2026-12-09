@@ -280,3 +280,11 @@ jobs:
             --method POST \
             -f event_type=sync-framework \
             -f "client_payload[artifact_digest]=${ARTIFACT_DIGEST}"
+      - name: Notify Edge Download Mirror Prewarm
+        if: success()
+        continue-on-error: true
+        uses: gaofeng21cn/opl-release/.github/actions/notify-dl-prewarm@v1
+        with:
+          prewarm_token: ${{ secrets.OPL_DL_PREWARM_TOKEN }}
+          source: one-person-lab-framework
+          release_tag: ${{ github.ref_name }}

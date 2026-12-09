@@ -767,3 +767,12 @@ jobs:
           path: dist/package/release-receipt.json
           if-no-files-found: error
           retention-days: 30
+
+      - name: Notify Edge Download Mirror Prewarm
+        if: ${{ success() && env.PACKAGE_VISIBILITY == 'public' }}
+        continue-on-error: true
+        uses: gaofeng21cn/opl-release/.github/actions/notify-dl-prewarm@v1
+        with:
+          prewarm_token: ${{ secrets.OPL_DL_PREWARM_TOKEN }}
+          source: ${{ format('opl-package-{0}', inputs.package_id) }}
+          release_tag: v${{ inputs.expected_package_version }}
