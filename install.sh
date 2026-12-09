@@ -187,7 +187,7 @@ install_managed_node() {
     expected=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
     downloaded_from_mirror=0
     if [ -z "${OPL_MANAGED_NODE_URL:-}" ] && mirror_enabled; then
-      if curl --http1.1 --connect-timeout 10 --max-time 300 --retry 2 --retry-delay 1 -fsSL \
+      if curl --http1.1 --connect-timeout 10 --max-time 300 --speed-limit 16384 --speed-time 15 --retry 2 --retry-delay 1 -fsSL \
         "$(mirror_base_url)/nodejs-dist/$MANAGED_NODE_VERSION/$archive_name" -o "$staging/$archive_name" 2>/dev/null; then
         downloaded_from_mirror=1
       else
@@ -195,7 +195,7 @@ install_managed_node() {
       fi
     fi
     if [ "$downloaded_from_mirror" != "1" ]; then
-      curl --http1.1 --connect-timeout 20 --max-time 300 --retry 3 --retry-delay 2 --retry-all-errors -fsSL "$archive_url" -o "$staging/$archive_name" || exit 1
+      curl --http1.1 --connect-timeout 20 --max-time 300 --speed-limit 8192 --speed-time 20 --retry 3 --retry-delay 2 --retry-all-errors -fsSL "$archive_url" -o "$staging/$archive_name" || exit 1
     fi
     if command -v shasum >/dev/null 2>&1; then
       actual=$(shasum -a 256 "$staging/$archive_name" | awk '{ print $1 }') || exit 1
@@ -483,7 +483,7 @@ install_from_archive() {
   archive_url=${OPL_SOURCE_ARCHIVE_URL:-$(source_archive_url "$source_commit")}
   archive_downloaded=0
   if mirror_enabled && [ "$archive_url" = "$(source_archive_url "$source_commit")" ]; then
-    if curl --http1.1 --connect-timeout 10 --max-time 300 --retry 2 --retry-delay 1 -fsSL \
+    if curl --http1.1 --connect-timeout 10 --max-time 300 --speed-limit 16384 --speed-time 15 --retry 2 --retry-delay 1 -fsSL \
       "$(mirror_base_url)/framework-archive/${source_commit}.tar.gz" \
       -o "$archive_tmp" 2>/dev/null && tar -tzf "$archive_tmp" >/dev/null 2>&1; then
       archive_downloaded=1
@@ -492,7 +492,7 @@ install_from_archive() {
     fi
   fi
   if [ "$archive_downloaded" != "1" ]; then
-    curl --http1.1 --connect-timeout 20 --max-time 300 --retry 3 --retry-delay 2 --retry-all-errors -fsSL \
+    curl --http1.1 --connect-timeout 20 --max-time 300 --speed-limit 8192 --speed-time 20 --retry 3 --retry-delay 2 --retry-all-errors -fsSL \
       "$archive_url" \
       -o "$archive_tmp"
   fi

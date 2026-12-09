@@ -178,13 +178,18 @@ export {
   type StageAgyPayloadOptions,
 } from './executors/antigravity/runtime-install.ts';
 export {
+  DEFAULT_LOW_SPEED_LIMIT_BYTES_PER_SEC,
+  DEFAULT_LOW_SPEED_TIME_MS,
+  DEFAULT_MAX_RESUME_ATTEMPTS,
   DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
+  DEFAULT_TRANSFER_IDLE_TIMEOUT_MS,
   fetchRuntimeMirrorManifest,
   resolveMirrorToolArtifact,
   resolveRuntimeMirrorBaseUrl,
   streamVerifiedDownload,
-  type RuntimeDepsMirrorManifest,
   type MirrorToolManifest,
+  type RuntimeDepsMirrorManifest,
+  type StreamVerifiedDownloadOptions,
 } from './executors/runtime-mirror.ts';
 export {
   acquireEngineLease,
