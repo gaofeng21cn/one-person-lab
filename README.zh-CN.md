@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-app-icon-dark.webp" />
     <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-app-icon.webp" />
-    <img src="assets/branding/opl-app-icon.webp" alt="One Person Lab 标志" width="128" decoding="async" loading="lazy" />
+    <img src="assets/branding/opl-app-icon.webp" alt="One Person Lab 标志" width="132" decoding="async" loading="lazy" />
   </picture>
 </p>
 
