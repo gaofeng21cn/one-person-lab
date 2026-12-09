@@ -6,7 +6,7 @@ import { oplFamilyOwner } from './opl-family-owner.mjs';
 
 const familyOwner = oplFamilyOwner();
 const frameworkRepository = `${familyOwner}/one-person-lab`;
-const linkRepository = `${familyOwner}/opl-link`;
+const linkRepository = `${familyOwner}/opl-link-ios`;
 
 export const LINK_ACCESS = Object.freeze({
   schema: 'opl_link_source_access_encrypted.v1', payloadSchema: 'opl_link_source_access.v1', resultSchema: 'opl_link_source_access_result.v1',
@@ -90,7 +90,7 @@ export async function verifyLinkSourceReads(token, { fetchImpl = fetch } = {}) {
   const repos = await api('/installation/repositories?per_page=100', LINK_ACCESS_ERROR.SCOPE);
   if (repos.total_count !== 3 || !Array.isArray(repos.repositories) || !same(repos.repositories.map((r) => r.full_name).sort(), [...LINK_ACCESS.repositories].sort())) fail(LINK_ACCESS_ERROR.SCOPE);
   for (const repo of LINK_ACCESS.repositories) {
-    const entry = await api(`/repos/${repo}/contents/package.json?ref=${repo.endsWith('/opl-link') ? LINK_ACCESS.sourceSha : 'main'}`, LINK_ACCESS_ERROR.SOURCE);
+    const entry = await api(`/repos/${repo}/contents/package.json?ref=${repo === linkRepository ? LINK_ACCESS.sourceSha : 'main'}`, LINK_ACCESS_ERROR.SOURCE);
     if (entry.type !== 'file' || entry.path !== 'package.json' || !sha.test(entry.sha)) fail(LINK_ACCESS_ERROR.SOURCE);
   }
   const run = await api(`/repos/${linkRepository}/actions/runs/${LINK_ACCESS.sourceRunId}`, LINK_ACCESS_ERROR.ACTIONS);
