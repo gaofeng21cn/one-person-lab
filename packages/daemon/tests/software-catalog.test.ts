@@ -508,3 +508,48 @@ test('projectRuntimeDependencies projects all 17 contract dependencies plus loca
   }
   assert.equal(projectRuntimeDependencies({ codex, agy }), deps);
 });
+
+test('projectPackageDirectory falls back to Chinese summary when description zh-CN is an ASCII duplicate of en-US', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'opl-pkg-zh-fallback-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const pkgDir = writeMinimalV2Package(path.join(root, 'mas'), {
+    id: 'mas',
+    version: '0.3.13',
+    intent: 'agent',
+    extraManifest: {
+      identity: {
+        id: 'mas',
+        version: '0.3.13',
+        intent: 'agent',
+        name: { 'zh-CN': 'mas', 'en-US': 'mas' },
+        publisher: 'One Person Lab',
+        summary: { 'zh-CN': '医学研究选题、文献分析与论文写作。', 'en-US': 'Medical research planning and writing.' },
+        description: { 'zh-CN': 'Installs the MedAutoScience domain pack.', 'en-US': 'Installs the MedAutoScience domain pack.' },
+      },
+    },
+  });
+  const manifest = readPackageManifestFromDir(pkgDir).manifest;
+  const projected = projectPackageDirectory(
+    [{
+      package_id: 'mas',
+      version: '0.3.13',
+      intent: 'agent',
+      origin: 'opl',
+      install_mode: 'release',
+      install_path: pkgDir,
+      content_digest: 'sha256:' + '3'.repeat(64),
+      manifest,
+      manifest_json: JSON.stringify(manifest),
+      enabled: true,
+      carrier_synced: true,
+      codex_synced: true,
+    }],
+    { enabled: new Map(), shortcuts: new Map() },
+    { status: 'ready', entries: new Map(), repositories: new Map(), privateAccess: new Map() },
+    { getInstallSource: () => null },
+  );
+  const entry = projected.directory.entries.find((item) => item.package_id === 'mas');
+  assert.equal(entry?.description_i18n?.['zh-CN'], '医学研究选题、文献分析与论文写作。');
+  assert.equal(entry?.description_i18n?.['en-US'], 'Installs the MedAutoScience domain pack.');
+});
