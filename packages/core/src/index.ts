@@ -29,12 +29,24 @@ export {
 } from './security.ts';
 
 export {
+  DEFAULT_OPL_LOG_RETENTION_DAYS,
+  DEFAULT_OPL_MAX_LOG_BYTES,
+  FAMILY_LEGACY_ALIASES,
+  OPL_MIGRATION_RECEIPT_FILENAME,
+  adoptOplLegacyDirectory,
+  ensureOplAppDir,
   ensureStateDir,
   isExecutableFile,
   legacyDefaultStateEntry,
   mergePosixGuiFallbackPath,
   posixGuiFallbackPathDirs,
+  pruneOplAppLogs,
+  resolveOplAppPaths,
   resolveStatePaths,
+  sanitizeOplAppSlug,
+  type OplAppPaths,
+  type OplDirectoryKind,
+  type OplMigrationReceipt,
   type StatePaths,
 } from './paths.ts';
 
