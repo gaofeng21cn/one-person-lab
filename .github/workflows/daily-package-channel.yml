@@ -81,6 +81,8 @@ jobs:
         with:
           node-version: '26'
           cache: npm
+      - name: Setup uv for Python Package owners
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: Install Framework v2 publisher dependencies
         run: npm ci --ignore-scripts
       - name: Create scoped publication identity
