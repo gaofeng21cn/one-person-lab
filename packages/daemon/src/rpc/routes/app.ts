@@ -25,6 +25,7 @@ import { requireClientContext, requireTrustedHost } from '../context.ts';
 import { executeGatewayAction, gatewayAccountActions } from '../gateway-actions.ts';
 import { readCloudSoftwareSourceSnapshot, refreshCloudSoftwareEntitlements } from '../cloud-software-source.ts';
 import { clearCachedCloudSoftwareEntitlements } from '@opl/pack';
+import { codexStartupReady, waitForCodexStartupProbe } from '@opl/runway';
 import { executeKnowledgeSourceAction, knowledgeSourceActions } from '../knowledge-source-actions.ts';
 import { executeSoftwareSourceAction, softwareSourceActions } from '../software-source-actions.ts';
 
@@ -38,8 +39,13 @@ export function registerAppRoutes(handlers: Map<string, RpcHandler>, runtime: Da
     await runtime.waitForInitialPackageDiscovery();
     const rawProfile = pickString(params, 'profile') ?? 'fast';
     const profile = rawProfile === 'full' ? 'full' : 'fast';
+    const includeSetup = Boolean(conn.clientContext?.trusted_host && pickBoolean(params, 'include_setup', 'includeSetup'));
+    if (includeSetup && !codexStartupReady()) {
+      await waitForCodexStartupProbe(process.env);
+      if (codexStartupReady()) runtime.appStateCache.invalidate();
+    }
     const state = appState(profile, conn);
-    if (!conn.clientContext?.trusted_host || !pickBoolean(params, 'include_setup', 'includeSetup')) return state;
+    if (!includeSetup) return state;
     const model = state.app_state.settings_control_center?.app_settings_read_model.codex_model_policy;
     if (!model) return state;
     return {

@@ -9,7 +9,7 @@ import {
   type ConnectService,
 } from '@opl/connect';
 import type { SqliteDb } from '@opl/core';
-import type { InstalledPackageRecord, PackService } from '@opl/pack';
+import { shouldSyncToAgy, shouldSyncToCodex, type InstalledPackageRecord, type PackService } from '@opl/pack';
 import type { ScheduleRunner } from '@opl/runway';
 import type { WorkspaceService } from '@opl/workspace';
 import { knowledgeSourceActions, projectKnowledgeSources } from '../rpc/knowledge-source-actions.ts';
@@ -47,6 +47,7 @@ export interface ProjectedPackageSummary {
   readonly content_digest: string;
   readonly enabled: boolean;
   readonly carrier_synced: boolean;
+  readonly carrier_sync_state: 'synced' | 'not_synced' | 'not_applicable';
   readonly codex_synced: boolean;
   readonly identity: InstalledPackageRecord['manifest']['identity'];
   readonly ui: InstalledPackageRecord['manifest']['ui'];
@@ -60,6 +61,9 @@ export function toProjectedPackageSummary(pkg: InstalledPackageRecord): Projecte
   const displayName = pluginName || pkg.manifest.identity.name['en-US'] || pkg.package_id;
   const carrier: 'codex' | null =
     pkg.origin === 'external' || pkg.carrier_synced ? 'codex' : null;
+  const carrierSyncRequired = pkg.origin === 'external' || shouldSyncToCodex(pkg.manifest) || shouldSyncToAgy(pkg.manifest);
+  const carrierSyncState: 'synced' | 'not_synced' | 'not_applicable' =
+    !carrierSyncRequired ? 'not_applicable' : pkg.carrier_synced ? 'synced' : 'not_synced';
   return {
     package_id: pkg.package_id,
     id: pkg.package_id,
@@ -73,6 +77,7 @@ export function toProjectedPackageSummary(pkg: InstalledPackageRecord): Projecte
     content_digest: pkg.content_digest,
     enabled: pkg.enabled,
     carrier_synced: pkg.carrier_synced,
+    carrier_sync_state: carrierSyncState,
     codex_synced: pkg.carrier_synced,
     identity: pkg.manifest.identity,
     ui: pkg.manifest.ui,
@@ -182,6 +187,15 @@ export interface AppStateSnapshot {
         readonly resource_sources: ReturnType<typeof projectKnowledgeSources>;
         readonly storage_lifecycle: ReturnType<typeof readStorageLifecycle>;
         readonly local_environment: Record<string, unknown>;
+        readonly external_bridges?: {
+          readonly surface_kind: 'opl_external_bridges_projection.v1';
+          readonly gateway_account_status: string;
+          readonly gateway_stale: boolean;
+          readonly cloud_software_source_status: string;
+          readonly configured_connection_count: number;
+          readonly active_connection_count: number;
+          readonly channel_runtime_owner: 'opl_studio_host';
+        };
       };
     };
   };
@@ -482,6 +496,15 @@ export class AppStateCache {
               engine_source: codex.engine_source_preference,
               auto_update_engines: codex.auto_update_engines,
             },
+            external_bridges: {
+              surface_kind: 'opl_external_bridges_projection.v1',
+              gateway_account_status: account?.status ?? 'not_connected',
+              gateway_stale: account?.freshness.stale ?? false,
+              cloud_software_source_status: cloudSource.status,
+              configured_connection_count: snapshot.connections.length,
+              active_connection_count: snapshot.connections.filter(c => c.status === 'active').length,
+              channel_runtime_owner: 'opl_studio_host',
+            },
             ...(account && { opl_gateway_account: account }),
           },
         },
@@ -566,7 +589,7 @@ export class AppStateCache {
       schedules,
       app_state: {
         meta: { generated_at: generatedAt, profile },
-        operator: { workbench: buildRunwayWorkbench(this.#db, packages, generatedAt, inventory) },
+        operator: { workbench: buildRunwayWorkbench(this.#db, packages, generatedAt, inventory, workspaces) },
         agent_packages: projectPackageDirectory(installed, preferences, catalog, this.#packService.store, this.#packService.stateDir),
         ui_contributions: projectUiContributions(appPackages),
         actions: [...packageActions, {

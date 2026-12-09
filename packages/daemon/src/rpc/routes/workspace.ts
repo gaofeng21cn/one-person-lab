@@ -1,7 +1,7 @@
 import { DaemonRpcError } from '../../errors.ts';
 import type { RpcHandler } from '../../server/socket-server.ts';
 import type { DaemonRuntime } from '../../state/runtime.ts';
-import { pickOptionalString, pickRecord, pickString } from '../../utils/normalize.ts';
+import { pickBoolean, pickOptionalString, pickRecord, pickString } from '../../utils/normalize.ts';
 import { requireTrustedHost } from '../context.ts';
 
 export function registerWorkspaceRoutes(handlers: Map<string, RpcHandler>, runtime: DaemonRuntime): void {
@@ -34,8 +34,28 @@ export function registerWorkspaceRoutes(handlers: Map<string, RpcHandler>, runti
     return runtime.workspaceService.inspectWorkspace(workspaceId);
   });
 
+  handlers.set('workspace.remove', (params, conn) => {
+    requireTrustedHost(conn, 'workspace.remove');
+    const workspaceId = pickString(params, 'workspace_id', 'workspaceId', 'id') ?? '';
+    if (!workspaceId) {
+      throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'workspace.remove requires workspace_id.');
+    }
+    return runtime.workspaceService.removeWorkspace({
+      workspace_id: workspaceId,
+      force: pickBoolean(params, 'force') ?? false,
+    });
+  });
+
+  handlers.set('workspace.prune', (params, conn) => {
+    requireTrustedHost(conn, 'workspace.prune');
+    return runtime.workspaceService.pruneWorkspaces({
+      dry_run: pickBoolean(params, 'dry_run', 'dryRun') ?? false,
+    });
+  });
+
   const handleSourcesBind: RpcHandler = (params, conn) => {
     requireTrustedHost(conn, 'workspace.sources.bind');
+    const sourceId = pickString(params, 'source_id', 'sourceId');
     const workspaceId = pickString(params, 'workspace_id', 'workspaceId');
     const scope = (pickString(params, 'scope') ?? 'project_local') as
       | 'personal_profile'
@@ -45,6 +65,7 @@ export function registerWorkspaceRoutes(handlers: Map<string, RpcHandler>, runti
     const rootPath = pickString(params, 'root_path', 'rootPath', 'path') ?? '';
     const acceptedRevision = pickString(params, 'accepted_revision', 'acceptedRevision');
     const src = runtime.workspaceService.bindSource({
+      ...(sourceId ? { source_id: sourceId } : {}),
       workspace_id: workspaceId,
       scope,
       adapter_kind: adapterKind,
@@ -64,6 +85,17 @@ export function registerWorkspaceRoutes(handlers: Map<string, RpcHandler>, runti
   };
   handlers.set('workspace.knowledge.list', handleSourcesList);
   handlers.set('workspace.sources.list', handleSourcesList);
+
+  const handleSourcesCheck: RpcHandler = (params) => {
+    const sourceId = pickString(params, 'source_id', 'sourceId') ?? '';
+    if (!sourceId) {
+      throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'workspace.sources.check requires source_id.');
+    }
+    const source = runtime.workspaceService.getSource(sourceId);
+    return { ...source, source };
+  };
+  handlers.set('workspace.sources.check', handleSourcesCheck);
+  handlers.set('workspace.knowledge.check', handleSourcesCheck);
 
   const handleSourcesRemove: RpcHandler = (params, conn) => {
     requireTrustedHost(conn, 'workspace.sources.remove');

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { canonicalJsonText, sha256Hex, stableId, type SqliteDb } from '@opl/core';
 import type { StageRunRow, TaskRow } from '@opl/runway';
@@ -55,6 +56,7 @@ export function buildRunwayWorkbench(
   packages: readonly Pick<ProjectedPackageSummary, 'package_id' | 'name' | 'intent' | 'enabled'>[],
   generatedAt: string,
   inventory: DomainTaskInventory,
+  workspaces: readonly Record<string, unknown>[] = [],
 ) {
   const tasks = db.prepare(`
     SELECT t.task_id, t.workspace_id, t.agent_id, t.title, t.status, t.updated_at, w.root_path
@@ -72,6 +74,7 @@ export function buildRunwayWorkbench(
 
   const agents = new Map(packages.filter((pkg) => pkg.intent === 'agent' && pkg.enabled)
     .map((pkg) => [pkg.package_id, pkg.name]));
+  const packageById = new Map(packages.filter((pkg) => pkg.enabled).map((pkg) => [pkg.package_id, pkg]));
   const projects = new Map<string, { project_id: string; agent_id: string | null; workspace_path: string; display_name: string }>();
   function projectItem(agentId: string | null, root: string, workId: string, title: string, task?: Task, domain?: DomainInventoryTask) {
     const projectId = stableId('project', [agentId, root]);
@@ -149,6 +152,33 @@ export function buildRunwayWorkbench(
   for (const task of tasks) {
     if (!domainIds.has(taskVisibilityKey(task.agent_id ?? '', task.root_path, task.task_id))) {
       items.push(projectItem(task.agent_id, task.root_path, task.task_id, task.title, task));
+    }
+  }
+  for (const ws of workspaces) {
+    const rawDomain = typeof ws.domain_id === 'string' ? ws.domain_id.trim() : '';
+    const rootPath = typeof ws.root_path === 'string' ? ws.root_path.trim() : '';
+    if (!rawDomain || !rootPath || !fs.existsSync(rootPath)) continue;
+    const resolvedAgentId = agents.has(rawDomain)
+      ? rawDomain
+      : agents.has(`opl-${rawDomain}`)
+        ? `opl-${rawDomain}`
+        : packageById.has(rawDomain)
+          ? rawDomain
+          : packageById.has(`opl-${rawDomain}`)
+            ? `opl-${rawDomain}`
+            : rawDomain;
+    const projectId = stableId('project', [resolvedAgentId, rootPath]);
+    if (!projects.has(projectId)) {
+      const displayName =
+        typeof ws.name === 'string' && ws.name.trim()
+          ? ws.name.trim()
+          : (path.basename(rootPath) || rootPath);
+      projects.set(projectId, {
+        project_id: projectId,
+        agent_id: resolvedAgentId,
+        workspace_path: rootPath,
+        display_name: displayName,
+      });
     }
   }
 

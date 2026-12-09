@@ -23,6 +23,10 @@ import {
   walkSourceFiles,
 } from './path-safety.ts';
 import {
+  syncExternalKnowledgeRegistries,
+  type SyncExternalRegistriesResult,
+} from './profile-registries.ts';
+import {
   KNOWLEDGE_SOURCE_SCOPES,
   type BindKnowledgeSourceInput,
   type CommitWritebackInput,
@@ -36,6 +40,8 @@ import {
   type KnowledgeSourceScope,
   type ProposeWritebackInput,
   type ProposeWritebackResult,
+  type PruneWorkspacesInput,
+  type PruneWorkspacesResult,
   type ReadSnapshotFileOptions,
   type ReadSnapshotFileResult,
   type ReadWorkspaceFileInput,
@@ -44,6 +50,8 @@ import {
   type RefreshSourceRevisionResult,
   type RemoveKnowledgeSourceInput,
   type RemoveKnowledgeSourceResult,
+  type RemoveWorkspaceInput,
+  type RemoveWorkspaceResult,
   type SnapshotManifest,
   type SnapshotVerificationResult,
   type UpdateWorkspaceRevisionInput,
@@ -99,13 +107,24 @@ function computeNextRevision(currentRevision: string): string {
 
 export class WorkspaceService {
   readonly #db: SqliteDb;
+  readonly #stateDir?: string;
+  readonly #discoverUserProfiles?: boolean;
   readonly #onMutate?: () => void;
   readonly #onLedgerAppended?: (entries: readonly unknown[]) => void;
 
   constructor(options: WorkspaceServiceOptions) {
     this.#db = options.db;
+    this.#stateDir = options.stateDir;
+    this.#discoverUserProfiles = options.discoverUserProfiles;
     this.#onMutate = options.onMutate;
     this.#onLedgerAppended = options.onLedgerAppended;
+  }
+
+  syncExternalRegistries(): SyncExternalRegistriesResult {
+    return syncExternalKnowledgeRegistries(this.#db, {
+      stateDir: this.#stateDir,
+      discoverUserProfiles: this.#discoverUserProfiles,
+    });
   }
 
   initWorkspace(input: InitWorkspaceInput): WorkspaceRow {
@@ -201,6 +220,106 @@ export class WorkspaceService {
         'SELECT workspace_id, name, root_path, domain_id, revision, metadata_json, created_at, updated_at FROM workspaces ORDER BY created_at ASC, rowid ASC',
       )
       .all() as unknown as WorkspaceRow[];
+  }
+
+  removeWorkspace(input: RemoveWorkspaceInput): RemoveWorkspaceResult {
+    const ws = this.getWorkspace(input.workspace_id);
+    txImmediate(this.#db, () => {
+      if (this.#hasTable('tasks')) {
+        const taskRow = this.#db
+          .prepare('SELECT COUNT(*) AS cnt FROM tasks WHERE workspace_id = ?')
+          .get(ws.workspace_id) as { cnt: number } | undefined;
+        if ((taskRow?.cnt ?? 0) > 0 && !input.force) {
+          throw new WorkspaceError(
+            'INVALID_INPUT',
+            `Workspace '${ws.workspace_id}' is referenced by existing Runway tasks; pass force to detach or keep the workspace.`,
+            { workspace_id: ws.workspace_id, task_count: taskRow?.cnt ?? 0 },
+          );
+        }
+      }
+      if (this.#hasTable('schedules')) {
+        const schedRow = this.#db
+          .prepare('SELECT COUNT(*) AS cnt FROM schedules WHERE workspace_id = ?')
+          .get(ws.workspace_id) as { cnt: number } | undefined;
+        if ((schedRow?.cnt ?? 0) > 0 && !input.force) {
+          throw new WorkspaceError(
+            'INVALID_INPUT',
+            `Workspace '${ws.workspace_id}' is referenced by existing schedules.`,
+            { workspace_id: ws.workspace_id, schedule_count: schedRow?.cnt ?? 0 },
+          );
+        }
+        if ((schedRow?.cnt ?? 0) > 0 && input.force) {
+          this.#db.prepare('DELETE FROM schedules WHERE workspace_id = ?').run(ws.workspace_id);
+        }
+      }
+      this.#db
+        .prepare('DELETE FROM workspace_knowledge_sources WHERE workspace_id = ?')
+        .run(ws.workspace_id);
+      this.#db
+        .prepare('UPDATE workspace_writeback_proposals SET workspace_id = NULL WHERE workspace_id = ?')
+        .run(ws.workspace_id);
+      this.#db
+        .prepare('DELETE FROM workspaces WHERE workspace_id = ?')
+        .run(ws.workspace_id);
+    });
+    this.#onMutate?.();
+    return {
+      removed: true,
+      workspace_id: ws.workspace_id,
+      root_path: ws.root_path,
+    };
+  }
+
+  pruneWorkspaces(input: PruneWorkspacesInput = {}): PruneWorkspacesResult {
+    const dryRun = Boolean(input.dry_run);
+    const all = this.listWorkspaces();
+    const hasTasks = this.#hasTable('tasks');
+    const hasSchedules = this.#hasTable('schedules');
+    const candidates: Array<{
+      readonly workspace_id: string;
+      readonly name: string;
+      readonly root_path: string;
+      readonly domain_id: string | null;
+    }> = [];
+    for (const ws of all) {
+      if (isDirectoryOnDisk(ws.root_path)) continue;
+      if (hasTasks) {
+        const taskRow = this.#db
+          .prepare('SELECT COUNT(*) AS cnt FROM tasks WHERE workspace_id = ?')
+          .get(ws.workspace_id) as { cnt: number } | undefined;
+        if ((taskRow?.cnt ?? 0) > 0) continue;
+      }
+      if (hasSchedules) {
+        const schedRow = this.#db
+          .prepare('SELECT COUNT(*) AS cnt FROM schedules WHERE workspace_id = ?')
+          .get(ws.workspace_id) as { cnt: number } | undefined;
+        if ((schedRow?.cnt ?? 0) > 0) continue;
+      }
+      candidates.push({
+        workspace_id: ws.workspace_id,
+        name: ws.name,
+        root_path: ws.root_path,
+        domain_id: ws.domain_id,
+      });
+    }
+    if (!dryRun && candidates.length > 0) {
+      txImmediate(this.#db, () => {
+        const delWks = this.#db.prepare('DELETE FROM workspace_knowledge_sources WHERE workspace_id = ?');
+        const nullProp = this.#db.prepare('UPDATE workspace_writeback_proposals SET workspace_id = NULL WHERE workspace_id = ?');
+        const delWs = this.#db.prepare('DELETE FROM workspaces WHERE workspace_id = ?');
+        for (const item of candidates) {
+          delWks.run(item.workspace_id);
+          nullProp.run(item.workspace_id);
+          delWs.run(item.workspace_id);
+        }
+      });
+      this.#onMutate?.();
+    }
+    return {
+      dry_run: dryRun,
+      pruned: candidates,
+      kept_count: all.length - candidates.length,
+    };
   }
 
   updateWorkspaceRevision(input: UpdateWorkspaceRevisionInput): WorkspaceRow {
@@ -424,7 +543,11 @@ export class WorkspaceService {
   }
 
   getSource(sourceId: string): KnowledgeSourceRow {
-    const row = this.#readRawSource(sourceId);
+    let row = this.#readRawSource(sourceId);
+    if (!row) {
+      this.syncExternalRegistries();
+      row = this.#readRawSource(sourceId);
+    }
     if (!row) {
       throw new WorkspaceError('SOURCE_NOT_FOUND', `Knowledge source '${sourceId}' not found.`, {
         source_id: sourceId,
@@ -434,6 +557,7 @@ export class WorkspaceService {
   }
 
   listSources(workspaceId?: string): KnowledgeSourceRow[] {
+    this.syncExternalRegistries();
     let rows: KnowledgeSourceRow[];
     if (workspaceId) {
       const ws = this.getWorkspace(workspaceId);
@@ -876,7 +1000,11 @@ export class WorkspaceService {
       );
     }
 
-    const rawSource = this.#readRawSource(input.source_id);
+    let rawSource = this.#readRawSource(input.source_id);
+    if (!rawSource) {
+      this.syncExternalRegistries();
+      rawSource = this.#readRawSource(input.source_id);
+    }
     if (!rawSource) {
       throw new WorkspaceError(
         'SOURCE_NOT_FOUND',
@@ -1303,6 +1431,13 @@ export class WorkspaceService {
     return reconciled;
   }
 
+  #hasTable(tableName: string): boolean {
+    const row = this.#db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(tableName) as { ok: number } | undefined;
+    return Boolean(row);
+  }
+
   #syncLegacyWorkspaceSourceLinks(ws: WorkspaceRow): void {
     const legacyIds = parseWorkspaceSourceIds(ws.metadata_json);
     if (legacyIds.length === 0) return;
@@ -1327,5 +1462,7 @@ export function createWorkspaceService(
 ): WorkspaceService {
   ensureWorkspaceSchema(options.db);
   if (options.stateDir) importLegacyWorkspaceBindings(options.db, options.stateDir);
-  return new WorkspaceService(options);
+  const service = new WorkspaceService(options);
+  service.syncExternalRegistries();
+  return service;
 }

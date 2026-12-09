@@ -260,9 +260,36 @@ export interface CommitWritebackResult {
   readonly ledger_entry_id?: string;
 }
 
+export interface RemoveWorkspaceInput {
+  readonly workspace_id: string;
+  readonly force?: boolean;
+}
+
+export interface RemoveWorkspaceResult {
+  readonly removed: true;
+  readonly workspace_id: string;
+  readonly root_path: string;
+}
+
+export interface PruneWorkspacesInput {
+  readonly dry_run?: boolean;
+}
+
+export interface PruneWorkspacesResult {
+  readonly dry_run: boolean;
+  readonly pruned: ReadonlyArray<{
+    readonly workspace_id: string;
+    readonly name: string;
+    readonly root_path: string;
+    readonly domain_id: string | null;
+  }>;
+  readonly kept_count: number;
+}
+
 export interface WorkspaceServiceOptions {
   readonly stateDir?: string;
   readonly db: WorkspaceDb;
+  readonly discoverUserProfiles?: boolean;
   readonly onMutate?: () => void;
   readonly onLedgerAppended?: (entries: readonly unknown[]) => void;
 }

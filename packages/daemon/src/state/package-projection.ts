@@ -438,7 +438,16 @@ export function projectPackageDirectory(
           optional_skill_refs: skills.filter(skill => skill.exposure === 'opt_in').map(skill => skill.id),
         },
       }),
-      codex_surface_state: pkg.carrier_synced ? 'synced' : 'not_synced',
+      codex_surface_state: pkg.origin !== 'external' && !shouldSyncToCodex(pkg.manifest)
+        ? 'not_applicable'
+        : pkg.carrier_synced
+          ? 'synced'
+          : 'not_synced',
+      carrier_sync_state: pkg.origin !== 'external' && !carrierSyncRequired
+        ? 'not_applicable'
+        : pkg.carrier_synced
+          ? 'synced'
+          : 'not_synced',
       home_shortcuts: home,
       home_shortcut_preferences: homeShortcutPreferences,
       ...(miniApp ? { miniapp_entry: miniApp } : {}),

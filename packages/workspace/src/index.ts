@@ -26,6 +26,12 @@ export {
 } from './service.ts';
 
 export {
+  syncExternalKnowledgeRegistries,
+  type SyncExternalRegistriesOptions,
+  type SyncExternalRegistriesResult,
+} from './profile-registries.ts';
+
+export {
   KNOWLEDGE_SOURCE_SCOPES,
   KNOWLEDGE_SOURCE_STATUSES,
   WRITEBACK_PROPOSAL_STATUSES,
@@ -42,6 +48,8 @@ export {
   type KnowledgeSourceStatus,
   type ProposeWritebackInput,
   type ProposeWritebackResult,
+  type PruneWorkspacesInput,
+  type PruneWorkspacesResult,
   type ReadSnapshotFileOptions,
   type ReadSnapshotFileResult,
   type ReadWorkspaceFileInput,
@@ -50,6 +58,8 @@ export {
   type RefreshSourceRevisionResult,
   type RemoveKnowledgeSourceInput,
   type RemoveKnowledgeSourceResult,
+  type RemoveWorkspaceInput,
+  type RemoveWorkspaceResult,
   type SnapshotFileEntry,
   type SnapshotManifest,
   type SnapshotVerificationResult,

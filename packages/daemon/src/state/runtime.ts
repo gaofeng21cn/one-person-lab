@@ -67,7 +67,7 @@ import {
 } from '@opl/workspace';
 import { ContributionDispatcher } from '../contributions/dispatcher.ts';
 import { DaemonRpcError } from '../errors.ts';
-import { createDaemonOfficialPackageResolver, readCachedCloudPackageOverlay } from '../rpc/cloud-software-source.ts';
+import { createDaemonOfficialPackageResolver, readCachedCloudPackageOverlay, readCloudSoftwareSourceSnapshot } from '../rpc/cloud-software-source.ts';
 import { runCliEntrypoint, runEsmEntrypoint, runModuleOrCommandEntrypoint } from '../utils/subprocess-esm.ts';
 import { AppStateCache } from './app-state-cache.ts';
 import { initializeAppPackagePreferences, isAppPackageEnabled } from './app-package-preferences.ts';
@@ -367,7 +367,7 @@ export class DaemonRuntime {
     if (carrierHomes.some((home) => fs.existsSync(path.join(home, 'config.toml')))) {
       // Socket startup and unrelated RPCs may proceed while the native carrier answers.
       this.#initialPackageDiscovery = this.packService
-        .refreshExternalCodexPackages(createProcessCodexRunner({ timeoutMs: 3000, readbackSignal: this.#discoveryAbort.signal }))
+        .refreshExternalCodexPackages(createProcessCodexRunner({ timeoutMs: 12_000, readbackSignal: this.#discoveryAbort.signal }))
         .then(() => { this.appStateCache.invalidate(); })
         .catch(() => {
           // Keep the last inventory. An explicit pack sync can retry and report the carrier error.
@@ -384,23 +384,26 @@ export class DaemonRuntime {
     this.#startEngineAutoUpdateLoop();
   }
 
-  async #reconcileGatewayAccountOnBootIfNeeded(): Promise<void> {
+  async #reconcileGatewayAccountIfNeeded(isBoot: boolean): Promise<void> {
     if (this.#closed || process.env.NODE_TEST_CONTEXT) return;
     try {
       const account = withGatewayStateDirectory(this.paths.state_dir, readOplGatewayAccount);
       if (account.connection_mode !== 'account' || account.status !== 'connected') return;
       const gwPaths = withGatewayStateDirectory(this.paths.state_dir, gatewayStorePaths);
       const hasGeminiCreds = fs.existsSync(gwPaths.gateway_gemini_credentials_file);
-      // Reconcile on startup when cached snapshot is stale OR when an upgrading user
-      // has not yet materialized gemini-credentials.json (or had Gemini group newly granted upstream).
-      if (!account.freshness.stale && hasGeminiCreds) return;
+      const staleAfterMs = account.freshness.stale_after ? Date.parse(account.freshness.stale_after) : NaN;
+      const expiringBeforeNextTick = Number.isFinite(staleAfterMs)
+        && staleAfterMs <= Date.now() + 6.5 * 60 * 60_000;
+      if (!account.freshness.stale && !expiringBeforeNextTick && (!isBoot || hasGeminiCreds)) return;
       await withGatewayStateDirectory(this.paths.state_dir, refreshOplGatewayAccount);
       if (!this.#closed) {
         this.appStateCache.invalidate();
-        this.#onEvent?.('event.connect.changed', { reason: 'gateway_boot_reconciled' });
+        this.#onEvent?.('event.connect.changed', {
+          reason: isBoot ? 'gateway_boot_reconciled' : 'gateway_periodic_reconciled',
+        });
       }
     } catch {
-      // Strictly fail-open: offline or transient Gateway errors must never disrupt local boot.
+      // Strictly fail-open: offline or transient Gateway errors must never disrupt local daemon maintenance.
     }
   }
 
@@ -408,9 +411,7 @@ export class DaemonRuntime {
     if (this.#closed || process.env.NODE_TEST_CONTEXT) return;
     const runCheck = async (isBoot = false) => {
       if (this.#closed) return;
-      if (isBoot) {
-        await this.#reconcileGatewayAccountOnBootIfNeeded();
-      }
+      await this.#reconcileGatewayAccountIfNeeded(isBoot);
       if (this.#closed) return;
       const prefs = readEnginePreferences(process.env, this.paths.state_dir);
       if (prefs.engine_source !== 'managed' || !prefs.auto_update_engines) return;
@@ -630,6 +631,59 @@ export class DaemonRuntime {
   }
 
   syncDeclaredProviders(): void {
+    const cloudCaps = [
+      {
+        capability_id: 'cloud.status',
+        title: { 'zh-CN': '读取 OPL Cloud 状态', 'en-US': 'Read OPL Cloud status' },
+        risk: 'read' as const,
+      },
+      {
+        capability_id: 'catalog.entitlements.read',
+        title: { 'zh-CN': '读取云端软件目录授权', 'en-US': 'Read cloud catalog entitlements' },
+        risk: 'read' as const,
+      },
+    ];
+    this.connectService.registerProvider({
+      provider_type: 'opl.cloud',
+      listCapabilities: () =>
+        cloudCaps.map((cap) => ({
+          capability_id: cap.capability_id,
+          title: resolveCapabilityTitle(cap.title, cap.capability_id),
+          risk: cap.risk,
+        })),
+      healthCheck: () => {
+        const snap = readCloudSoftwareSourceSnapshot(this.db, this.paths.state_dir);
+        return snap.status !== 'expired';
+      },
+      invoke: async (invokeInput) => {
+        const snap = readCloudSoftwareSourceSnapshot(this.db, this.paths.state_dir);
+        const gw = withGatewayStateDirectory(this.paths.state_dir, readOplGatewayAccount);
+        if (invokeInput.capability_id === 'cloud.status' || invokeInput.capability_id === 'catalog.entitlements.read') {
+          return {
+            ok: true,
+            provider_type: 'opl.cloud',
+            capability_id: invokeInput.capability_id,
+            cloud_source: {
+              source_id: 'opl-cloud:default',
+              connected: snap.connected,
+              status: snap.status,
+              checked_at: snap.checkedAt,
+              verification_reason: snap.verificationReason,
+              entitled_count: snap.entitledCount,
+            },
+            gateway_connection_mode: gw.connection_mode,
+            gateway_status: gw.status,
+          };
+        }
+        throw new DaemonRpcError(
+          -32601,
+          'CAPABILITY_NOT_SUPPORTED',
+          `Capability '${invokeInput.capability_id}' is not supported by 'opl.cloud'.`,
+        );
+      },
+    });
+    this.#registeredProviderTypes.add('opl.cloud');
+
     const enabledPackages = this.packService.list({ enabledOnly: true });
     for (const pkg of enabledPackages) {
       const providers = pkg.manifest.provides?.connection_providers ?? [];
@@ -690,6 +744,20 @@ export class DaemonRuntime {
     readonly title: unknown;
     readonly risk: 'read' | 'local_write' | 'external_write';
   }> {
+    if (providerType === 'opl.cloud') {
+      return [
+        {
+          capability_id: 'cloud.status',
+          title: { 'zh-CN': '读取 OPL Cloud 状态', 'en-US': 'Read OPL Cloud status' },
+          risk: 'read',
+        },
+        {
+          capability_id: 'catalog.entitlements.read',
+          title: { 'zh-CN': '读取云端软件目录授权', 'en-US': 'Read cloud catalog entitlements' },
+          risk: 'read',
+        },
+      ];
+    }
     const enabledPackages = this.packService.list({ enabledOnly: true });
     for (const pkg of enabledPackages) {
       const decl = pkg.manifest.provides?.connection_providers?.find((p) => p.provider_type === providerType);
@@ -720,7 +788,7 @@ export class DaemonRuntime {
   }
 
   async probeCliExtensions(packageRoot: string, manifest: OplPackageManifestV2): Promise<void> {
-    const reservedNamespaces = new Set(['daemon', 'workspace', 'sources', 'pack', 'connect', 'runway', 'ledger']);
+    const reservedNamespaces = new Set(['daemon', 'workspace', 'knowledge', 'sources', 'pack', 'connect', 'runway', 'ledger']);
     const extensions = manifest.provides?.cli_extensions ?? [];
     if (extensions.length === 0) return;
 

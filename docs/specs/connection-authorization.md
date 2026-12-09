@@ -45,17 +45,14 @@ Connect 的统一能力采用三层模型，而不是建立一个把所有密钥
 
 各模块沿用现有 owner：Pack 在 manifest 中声明 provider 与 capability/risk，App/Console 在“资料与连接”展示连接、请求、授权和撤销，Studio Host 与 `opld` 注入绑定的 `connect` context，Relay 等 provider 继续执行凭据访问和业务确认。Gateway 的模型账号仍由 Account & Access 管理；OPL Link 的 companion hosting 由 Studio `opl-host-core` 独占管理。Ledger 与 Runway 只传 grant/invocation 元数据，不传 token。
 
-## Relay 参考消费路径
+## MailX MCP、Obsidian Vault 与 OPL Cloud 参考消费路径
 
-Relay 已配置邮箱通过既有 `opl connect list --json` 本地只读操作进入连接选择器。Framework 仅保留 `mailbox_ref`、显示名、账户标签及 provider；不读取 token、密码或 Keychain，不发起邮箱联网探测。读取最多等待 1.5 秒、最多接受 100 条记录。`available_connections_status=available` 且列表为空表示 Relay 本地尚无配置；`unavailable` 表示本次无法读取，UI 应引导恢复 Relay 后刷新。选择已有邮箱再执行导入才创建 Connect 引用，读取列表不会导入或批准任何授权。
+现行邮件与个人上下文连接以 **`mailx.mcp`**（MailX Cloud / 本机 `opl-mailx-cloud-mcp` 桥接）、**`obsidian.vault`**（Profile Workspace 资源绑定笔记库）以及内置 **`opl.cloud`**（云端目录与授权状态提供方）为标准参考路径；早期 `opl-relay` 本地邮箱消费合同仅作历史兼容保留。
 
-Relay 专用 MCP App 的 `connection_*` 操作与“已连接邮箱”界面共用同一个领域服务。该服务从自身 installed carrier 激活固定的 `opl-relay` consumer；列出连接只返回脱敏字段，请求授权只创建 pending request，查找、读取和本地回复分别映射到 `mailbox.search`、`mailbox.read`、`draft.create`。已有 grant 可直接调用，无需再次配置邮箱。
-
-Framework 通过已安装 Package 及 `opl pack` 维护连接上下文。缺少所需能力或版本不兼容时，Relay 返回明确修复结果，不能转向未授权的 provider 调用。关闭再打开界面不会创建新的授权或更改 consumer；撤权、连接 revision 和 installed descriptor 变化由每次调用的原 owner 复核。未知调用返回 invocation ID 和 disposition，不自动重发。
-
-Relay 原有本地邮箱工具仍是直接由用户使用的领域入口，其草稿保存与发送确认合同不由 Connect grant 替代。共享 `opl-apps` 中的 `package_id` 继续只用于导航与贡献路由，不暴露任意 Package 的 consumer 工厂。
-
-源码检查与合成场景可验证身份、授权、同对象/版本以及恢复语义；真实邮箱和发行安装的运行结果由对应 carrier/领域验收分别记录。
+- **MailX MCP (`mailx.mcp`)**：由 `opl-persona` 等领域扩展在 `provides.connection_providers` 中声明（能力集：`mailbox.status`、`mailbox.search`、`mailbox.read`、`draft.create`）。连接注册表仅保存非敏感引用句柄（如 `provider:mailx:cloud`）、显示名与账户标签，绝不在 `opl.db` 中持久化邮箱密码、OAuth token 或邮件正文。每次调用经 `opl-connect-provider-invoke.v1` 路由至 provider 入口，由本机已授权的 MailX MCP 运行时执行只读查询或草稿创建；发送动作仍须经由 MailX 原有确认边界。
+- **Obsidian Vault (`obsidian.vault`)**：围绕 Profile Workspace 的 `resource-bindings` 与 `knowledge-sources.json` 提供受控能力（`vault.status`、`note.read`、`note.propose`），使用 `provider:obsidian:<profile>` 引用句柄验证原地 Markdown 库连通性，笔记写回统一走审阅提案与 `workspace.writeback.propose/commit` 留痕。
+- **OPL Cloud (`opl.cloud`)**：由 `opld` 内置注册只读连接提供方（`cloud.status`、`catalog.entitlements.read`），将 OPL Cloud 软件源与 Gateway 会话新鲜度纳入统一的 `connect.check` 与 `external_bridges` 健康投影，同时严格遵守模型密钥不进入通用连接表的隔离原则。
+- **历史 Relay 兼容**：若存量环境仍挂载旧版 `opl-relay` Package，Framework 继续按相同的 opaque 引用句柄、已安装 consumer 身份校验与 `security_revision` 撤权机制路由 `mailbox.search` / `mailbox.read` / `draft.create`，未知派发结果返回 invocation ID 与 disposition 且绝不自动重发。
 
 ## 已安装的通道 provider 与原生接管
 

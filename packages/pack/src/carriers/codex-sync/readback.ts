@@ -295,7 +295,7 @@ export function createProcessCodexRunner(
   options: { readonly binary?: string; readonly timeoutMs?: number; readonly readbackSignal?: AbortSignal } = {},
 ): CodexCarrierRunner {
   const resolveBinary = (env: NodeJS.ProcessEnv) => options.binary ?? resolveDefaultCodexCarrierBinary(env);
-  const timeoutMs = options.timeoutMs ?? 8_000;
+  const timeoutMs = options.timeoutMs ?? 20_000;
 
   async function readList<T extends object>(
     method: 'skills/list' | 'plugin/list',

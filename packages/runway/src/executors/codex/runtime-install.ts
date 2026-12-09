@@ -190,7 +190,10 @@ export async function ensureCodexRuntime(
 
 export async function readActiveCodexPath(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
   const configured = env.OPL_CODEX_BIN?.trim();
-  if (configured && path.resolve(configured) === managedCodexBinary(env)) {
+  const autoPinnedByDesktop =
+    env.OPL_CODEX_RUNTIME_SOURCE === 'opl_managed_current'
+    || env.OPL_CODEX_RUNTIME_SOURCE === 'opl_desktop_discovered';
+  if (configured && !autoPinnedByDesktop && path.resolve(configured) === managedCodexBinary(env)) {
     const entry = statSync(configured, { throwIfNoEntry: false });
     if (!entry || entry.isFile()) {
       const runtimeBin = resolveCodexFromRuntime(env);

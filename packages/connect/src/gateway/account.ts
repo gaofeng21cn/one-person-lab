@@ -262,14 +262,13 @@ async function rotateSession() {
   } catch (error) {
     const code = reasonCode(error);
     const state = readGatewayAccountState();
-    const sessionOutcomeUnknown = code === 'network_timeout';
     const authenticationRejected = code === 'auth_expired' || code === 'reauth_required';
     if (state) {
-      writeGatewayAccountState(authenticationRejected || sessionOutcomeUnknown
+      writeGatewayAccountState(authenticationRejected
         ? { ...state, status: 'reauth_required', last_error_code: 'reauth_required' }
         : { ...state, last_error_code: code, stale_after: new Date().toISOString() });
     }
-    if (authenticationRejected || sessionOutcomeUnknown) {
+    if (authenticationRejected) {
       throw gatewayError('reauth_required', 'OPL Gateway account must be signed in again.');
     }
     throw error;

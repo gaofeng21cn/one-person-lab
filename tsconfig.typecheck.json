@@ -1,0 +1,25 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false,
+    "noEmit": true,
+    "paths": {
+      "@opl/core": ["./packages/core/src/index.ts"],
+      "@opl/ledger": ["./packages/ledger/src/index.ts"],
+      "@opl/workspace": ["./packages/workspace/src/index.ts"],
+      "@opl/mcp-app-shared": ["./packages/mcp-app-shared/src/index.ts"],
+      "@opl/mcp-app-shared/bridge": ["./packages/mcp-app-shared/src/bridge.ts"],
+      "@opl/connect": ["./packages/connect/src/index.ts"],
+      "@opl/pack": ["./packages/pack/src/index.ts"],
+      "@opl/pack/migrate": ["./packages/pack/src/migrate/index.ts"],
+      "@opl/runway": ["./packages/runway/src/index.ts"],
+      "@opl/daemon": ["./packages/daemon/src/index.ts"]
+    }
+  },
+  "include": [
+    "packages/*/src/**/*.ts"
+  ]
+}

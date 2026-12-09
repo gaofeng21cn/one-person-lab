@@ -93,6 +93,7 @@ const VALUE_FLAGS = new Set([
   '--lines',
   '--capabilities',
   '--id',
+  '--proposal-id',
   '--publisher',
   '--summary',
   '--pkg-version',
@@ -148,7 +149,7 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
       version = true;
       continue;
     }
-    const workspaceCommand = positionals[0] === 'workspace';
+    const workspaceCommand = positionals[0] === 'workspace' || positionals[0] === 'knowledge';
     if (workspaceCommand && arg.startsWith('-') && !arg.startsWith('--')) {
       flags.set(arg, true);
       continue;
@@ -187,9 +188,22 @@ function validateWorkspaceArgs(
   args: readonly string[],
   maxArgs: number,
   allowedFlags: readonly string[] = [],
+  allowedBooleanFlags: readonly string[] = [],
 ): void {
   for (const [name, value] of flags) {
-    if (name !== '--state-dir' && !allowedFlags.includes(name)) {
+    if (name === '--state-dir') {
+      if (typeof value !== 'string' || !value.trim() || /^--[A-Za-z0-9]/.test(value)) {
+        throw new DaemonRpcError(-32602, 'INVALID_INPUT', `Flag '${name}' requires a value.`);
+      }
+      continue;
+    }
+    if (allowedBooleanFlags.includes(name)) {
+      if (value !== true && value !== 'true' && value !== 'false') {
+        throw new DaemonRpcError(-32602, 'INVALID_INPUT', `Flag '${name}' is a boolean switch.`);
+      }
+      continue;
+    }
+    if (!allowedFlags.includes(name)) {
       throw new DaemonRpcError(-32602, 'INVALID_INPUT', `Unknown workspace option '${name}'.`);
     }
     if (typeof value !== 'string' || !value.trim() || /^--[A-Za-z0-9]/.test(value)) {
@@ -339,9 +353,19 @@ const NAMESPACE_SUBCOMMANDS: Readonly<Record<string, readonly { name: string; us
     { name: 'init', usage: 'init <path> [--name <name>] [--domain <id>]' },
     { name: 'list', usage: 'list' },
     { name: 'inspect', usage: 'inspect <workspaceId>' },
-    { name: 'sources', usage: 'sources <add|list|remove> ...' },
+    { name: 'remove', usage: 'remove <workspaceId> [--force]' },
+    { name: 'prune', usage: 'prune [--dry-run]' },
+    { name: 'sources', usage: 'sources <add|list|check|remove> ...' },
     { name: 'snapshot', usage: 'snapshot --workspace <wsId> --stage-run <srId> [--source <srcId>]' },
     { name: 'writeback', usage: 'writeback <propose|commit> ...' },
+  ],
+  knowledge: [
+    { name: 'list', usage: 'list [--workspace <wsId>]' },
+    { name: 'add', usage: 'add <path> [--workspace <wsId>] [--id <sourceId>] [--scope <scope>] [--adapter <kind>]' },
+    { name: 'check', usage: 'check <sourceId>' },
+    { name: 'remove', usage: 'remove <sourceId> [--workspace <wsId>]' },
+    { name: 'snapshot', usage: 'snapshot --stage-run <srId> [--workspace <wsId>] [--source <srcId>]' },
+    { name: 'writeback', usage: 'writeback <propose|commit> --source <srcId> --target <relPath> --content <text> [--workspace <wsId>] [--proposal-id <id>] [--revision <rev>]' },
   ],
   sources: [
     { name: 'list', usage: 'list' },
@@ -435,6 +459,14 @@ function renderNamespaceHelp(ns: string): string {
   for (const sub of subs) {
     lines.push(`  ${sub.usage}`);
   }
+  if (ns === 'sources') {
+    lines.push('');
+    lines.push("Note: 'opl sources' manages software package sources (catalogs/registries). For memory & knowledge sources, use 'opl knowledge'.");
+  }
+  if (ns === 'knowledge') {
+    lines.push('');
+    lines.push("Note: 'opl knowledge' manages workspace & profile memory/knowledge sources (alias of 'opl workspace sources/snapshot/writeback').");
+  }
   return `${lines.join('\n')}\n`;
 }
 
@@ -444,6 +476,11 @@ function formatTextOutput(data: unknown, quiet: boolean): string {
   if (typeof data !== 'object') return `${String(data)}\n`;
 
   const rec = data as Record<string, unknown>;
+  if (Array.isArray(rec.sources) && (rec.sources.length === 0 || (isRecord(rec.sources[0]) && 'adapter_kind' in rec.sources[0]))) {
+    const rows = rec.sources as Array<Record<string, unknown>>;
+    if (rows.length === 0) return quiet ? '' : 'No knowledge sources registered.\n';
+    return `${rows.map((s) => `${String(s.source_id)} ${String(s.scope ?? '')} ${String(s.adapter_kind ?? '')} ${String(s.status ?? '')} ${String(s.root_path ?? '')}`).join('\n')}\n`;
+  }
   if (Array.isArray(rec.packages)) {
     const rows = rec.packages as Array<Record<string, unknown>>;
     if (rows.length === 0) return quiet ? '' : 'No packages installed.\n';
@@ -657,12 +694,38 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           emitOutput(await rpc('workspace.inspect', { workspace_id: wsId }), parsed);
           return 0;
         }
+        if (sub === 'remove') {
+          validateWorkspaceArgs(parsed.flags, rest, 1, [], ['--force']);
+          const wsId = rest[0];
+          if (!wsId) {
+            throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'opl workspace remove requires <workspaceId>.');
+          }
+          emitOutput(
+            await rpc('workspace.remove', {
+              workspace_id: wsId,
+              force: getBoolFlag(parsed, '--force') || getStringFlag(parsed, '--force') === 'true',
+            }),
+            parsed,
+          );
+          return 0;
+        }
+        if (sub === 'prune') {
+          validateWorkspaceArgs(parsed.flags, rest, 0, [], ['--dry-run']);
+          emitOutput(
+            await rpc('workspace.prune', {
+              dry_run: getBoolFlag(parsed, '--dry-run') || getStringFlag(parsed, '--dry-run') === 'true',
+            }),
+            parsed,
+          );
+          return 0;
+        }
         if (sub === 'sources') {
           const action = rest[0];
           if (action === 'add') {
-            validateWorkspaceArgs(parsed.flags, rest, 2, ['--workspace', '--scope', '--adapter']);
+            validateWorkspaceArgs(parsed.flags, rest, 2, ['--workspace', '--id', '--scope', '--adapter']);
             const srcPath = rest[1];
             const wsId = getStringFlag(parsed, '--workspace');
+            const sourceId = getStringFlag(parsed, '--id');
             const scope = getStringFlag(parsed, '--scope') ?? 'project_local';
             const adapter = getStringFlag(parsed, '--adapter') ?? 'local_dir';
             if (!srcPath) {
@@ -670,6 +733,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
             }
             emitOutput(
               await rpc('workspace.sources.bind', {
+                ...(sourceId ? { source_id: sourceId } : {}),
                 workspace_id: wsId,
                 scope,
                 adapter_kind: adapter,
@@ -687,6 +751,15 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
               }),
               parsed,
             );
+            return 0;
+          }
+          if (action === 'check') {
+            validateWorkspaceArgs(parsed.flags, rest, 2);
+            const sourceId = rest[1];
+            if (!sourceId) {
+              throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'opl workspace sources check requires <sourceId>.');
+            }
+            emitOutput(await rpc('workspace.sources.check', { source_id: sourceId }), parsed);
             return 0;
           }
           if (action === 'remove') {
@@ -725,13 +798,14 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           return 0;
         }
         if (sub === 'writeback') {
-          validateWorkspaceArgs(parsed.flags, rest, 1, ['--workspace', '--source', '--target', '--content', '--revision']);
+          validateWorkspaceArgs(parsed.flags, rest, 1, ['--workspace', '--source', '--target', '--content', '--revision', '--proposal-id']);
           const action = rest[0];
           const wsId = getStringFlag(parsed, '--workspace');
           const sourceId = getStringFlag(parsed, '--source');
           const targetPath = getStringFlag(parsed, '--target');
           const content = getStringFlag(parsed, '--content');
           const revision = getStringFlag(parsed, '--revision');
+          const proposalId = getStringFlag(parsed, '--proposal-id');
           if (action === 'propose') {
             emitOutput(
               await rpc('workspace.writeback.propose', {
@@ -748,6 +822,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           if (action === 'commit') {
             emitOutput(
               await rpc('workspace.writeback.commit', {
+                ...(proposalId ? { proposal_id: proposalId } : {}),
                 workspace_id: wsId,
                 source_id: sourceId,
                 target_path: targetPath,
@@ -759,6 +834,125 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
             return 0;
           }
           throw new DaemonRpcError(-32602, 'INVALID_INPUT', `Unknown writeback action '${action ?? ''}'.`);
+        }
+        break;
+      }
+
+      case 'knowledge': {
+        if (!sub || !(NAMESPACE_SUBCOMMANDS.knowledge?.some((c) => c.name === sub))) {
+          throw new DaemonRpcError(-32602, 'INVALID_INPUT', `Unknown knowledge subcommand '${sub ?? ''}'.`);
+        }
+        if (sub === 'list') {
+          validateWorkspaceArgs(parsed.flags, rest, 0, ['--workspace']);
+          emitOutput(
+            await rpc('workspace.knowledge.list', {
+              workspace_id: getStringFlag(parsed, '--workspace'),
+            }),
+            parsed,
+          );
+          return 0;
+        }
+        if (sub === 'add') {
+          validateWorkspaceArgs(parsed.flags, rest, 1, ['--workspace', '--id', '--scope', '--adapter']);
+          const srcPath = rest[0];
+          const wsId = getStringFlag(parsed, '--workspace');
+          const sourceId = getStringFlag(parsed, '--id');
+          const scope = getStringFlag(parsed, '--scope') ?? 'project_local';
+          const adapter = getStringFlag(parsed, '--adapter') ?? 'local_dir';
+          if (!srcPath) {
+            throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'opl knowledge add requires <path>.');
+          }
+          emitOutput(
+            await rpc('workspace.sources.bind', {
+              ...(sourceId ? { source_id: sourceId } : {}),
+              workspace_id: wsId,
+              scope,
+              adapter_kind: adapter,
+              root_path: srcPath,
+            }),
+            parsed,
+          );
+          return 0;
+        }
+        if (sub === 'check') {
+          validateWorkspaceArgs(parsed.flags, rest, 1);
+          const sourceId = rest[0];
+          if (!sourceId) {
+            throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'opl knowledge check requires <sourceId>.');
+          }
+          emitOutput(await rpc('workspace.sources.check', { source_id: sourceId }), parsed);
+          return 0;
+        }
+        if (sub === 'remove') {
+          validateWorkspaceArgs(parsed.flags, rest, 1, ['--workspace']);
+          const sourceId = rest[0];
+          if (!sourceId) {
+            throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'opl knowledge remove requires <sourceId>.');
+          }
+          emitOutput(
+            await rpc('workspace.sources.remove', {
+              source_id: sourceId,
+              workspace_id: getStringFlag(parsed, '--workspace'),
+            }),
+            parsed,
+          );
+          return 0;
+        }
+        if (sub === 'snapshot') {
+          validateWorkspaceArgs(parsed.flags, rest, 0, ['--workspace', '--stage-run', '--source']);
+          const wsId = getStringFlag(parsed, '--workspace');
+          const stageRunId = getStringFlag(parsed, '--stage-run');
+          const sourceId = getStringFlag(parsed, '--source');
+          if (!stageRunId) {
+            throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'opl knowledge snapshot requires --stage-run.');
+          }
+          emitOutput(
+            await rpc('workspace.snapshots.create', {
+              workspace_id: wsId,
+              stage_run_id: stageRunId,
+              source_id: sourceId,
+            }),
+            parsed,
+          );
+          return 0;
+        }
+        if (sub === 'writeback') {
+          validateWorkspaceArgs(parsed.flags, rest, 1, ['--workspace', '--source', '--target', '--content', '--revision', '--proposal-id']);
+          const action = rest[0];
+          const wsId = getStringFlag(parsed, '--workspace');
+          const sourceId = getStringFlag(parsed, '--source');
+          const targetPath = getStringFlag(parsed, '--target');
+          const content = getStringFlag(parsed, '--content');
+          const revision = getStringFlag(parsed, '--revision');
+          const proposalId = getStringFlag(parsed, '--proposal-id');
+          if (action === 'propose') {
+            emitOutput(
+              await rpc('workspace.writeback.propose', {
+                workspace_id: wsId,
+                source_id: sourceId,
+                target_path: targetPath,
+                content,
+                accepted_revision: revision,
+              }),
+              parsed,
+            );
+            return 0;
+          }
+          if (action === 'commit') {
+            emitOutput(
+              await rpc('workspace.writeback.commit', {
+                ...(proposalId ? { proposal_id: proposalId } : {}),
+                workspace_id: wsId,
+                source_id: sourceId,
+                target_path: targetPath,
+                content,
+                accepted_revision: revision,
+              }),
+              parsed,
+            );
+            return 0;
+          }
+          throw new DaemonRpcError(-32602, 'INVALID_INPUT', `Unknown knowledge writeback action '${action ?? ''}'.`);
         }
         break;
       }
