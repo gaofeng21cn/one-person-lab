@@ -41,7 +41,7 @@ OPL Cloud 是 OPL 正在建设并持续交付的云端产品层。它把同一�
 
 ## OPL Flow
 
-从个人使用 AI，到跨载体组织 AI 持续工作。基于统一任务账本与多端协同路由，将人的目标、Codex / AntiGravity / OPL DSH 等执行载体连接为可交接、可恢复的持续工作流。
+从个人使用 AI，到跨载体组织 AI 持续工作。基于统一任务账本与多端协同路由，将人的目标、Codex / Antigravity / OPL Fleet 等执行载体连接为可交接、可恢复的持续工作流。
 
 - [在线阅读](https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-flow-whitepaper.html)
 - [PDF](https://gaofeng21cn.github.io/one-person-lab/latest/whitepapers/opl-flow-whitepaper.pdf)
