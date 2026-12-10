@@ -221,6 +221,64 @@ test('xberg freezes the official SHA-256 and uses matching mirror bytes before f
   }
 });
 
+test('xberg linux-arm64 selects musl over gnu and ignores gnu mirror entries', async () => {
+  const url = 'https://github.com/xberg-io/xberg/releases/download/v1.5.5/xberg-cli-aarch64-unknown-linux-musl.tar.gz';
+  const gnuUrl = 'https://github.com/xberg-io/xberg/releases/download/v1.5.5/xberg-cli-aarch64-unknown-linux-gnu.tar.gz';
+  const gnuMirror = 'https://mirror.example/runtime-deps/tools/xberg/linux-arm64/gnu/xberg-cli-aarch64-unknown-linux-gnu.tar.gz';
+  const bytes = 'official xberg arm64 musl archive';
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const gnuSha256 = createHash('sha256').update('gnu glibc 2.38 archive').digest('hex');
+  const downloads: string[] = [];
+
+  const result = await resolveDependencyRelease('xberg', {
+    env: { OPL_DL_MIRROR_BASE_URL: 'https://mirror.example' },
+    platform: 'linux',
+    architecture: 'arm64',
+    githubApi: async (endpoint: string) => {
+      assert.equal(endpoint, 'repos/xberg-io/xberg/releases/latest');
+      return {
+        tag_name: 'v1.5.5',
+        assets: [
+          {
+            name: 'xberg-cli-aarch64-unknown-linux-gnu.tar.gz',
+            browser_download_url: gnuUrl,
+            digest: `sha256:${gnuSha256}`,
+          },
+          {
+            name: 'xberg-cli-aarch64-unknown-linux-musl.tar.gz',
+            browser_download_url: url,
+            digest: `sha256:${sha256}`,
+          },
+        ],
+      };
+    },
+    fetch: async (input) => {
+      const request = String(input);
+      if (request.endsWith('/manifest.json')) {
+        return Response.json({
+          schema: 'opl_runtime_deps_mirror_manifest.v1',
+          tools: {
+            xberg: {
+              version: '1.5.5',
+              platforms: {
+                'linux-arm64': { url: gnuMirror, upstream_url: gnuUrl, sha256: gnuSha256 },
+              },
+            },
+          },
+        });
+      }
+      downloads.push(request);
+      assert.equal(request, url);
+      return new Response(bytes);
+    },
+  });
+
+  assert.equal(result.archive_url, url);
+  assert.equal(result.archive_sha256, sha256);
+  assert.equal(result.install_metadata.asset_name, 'xberg-cli-aarch64-unknown-linux-musl.tar.gz');
+  assert.deepEqual(downloads, [url]);
+});
+
 test('xberg Darwin uses the matching first-party tag and verifies both mirror archives', async () => {
   const bytes = 'signed Darwin archive fixture';
   const digest = createHash('sha256').update(bytes).digest('hex');
