@@ -14,6 +14,7 @@ import {
   fetchMirrorJson,
   fetchRuntimeMirrorManifest,
   streamVerifiedDownload,
+  streamVerifiedDownloadFromSources,
 } from '../runtime-mirror.ts';
 import {
   agyRuntimeRoot,
@@ -338,7 +339,12 @@ export async function resolveAgyArchiveNewestWins(
     if (compareLooseSemver(upstreamCandidate.version, mirrorCandidate.version) > 0) {
       return upstreamCandidate;
     }
-    return mirrorCandidate;
+    return {
+      ...mirrorCandidate,
+      fallbackUpstreamUrl:
+        mirrorCandidate.fallbackUpstreamUrl
+        ?? (upstreamCandidate.sha256 === mirrorCandidate.sha256 ? upstreamCandidate.url : null),
+    };
   }
   if (mirrorCandidate) return mirrorCandidate;
   if (upstreamCandidate) return upstreamCandidate;
@@ -418,6 +424,30 @@ export async function stageAgyPayload(
   const selected = await resolveAgyArchiveNewestWins(platform, env, fetchImpl);
   const primaryExtName = path.posix.basename(new URL(selected.url).pathname) || 'agy.tar.gz';
   const primaryDest = path.join(stage, primaryExtName);
+
+  if (selected.source === 'mirror' && selected.fallbackUpstreamUrl) {
+    const res = await streamVerifiedDownloadFromSources({
+      sources: [
+        {
+          url: selected.url,
+          label: 'mirror',
+          connectTimeoutMs: DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
+        },
+        {
+          url: selected.fallbackUpstreamUrl,
+          label: 'upstream',
+          connectTimeoutMs: 15_000,
+        },
+      ],
+      destination: primaryDest,
+      expectedSha256: selected.sha256,
+      fetchImpl,
+    });
+    const completedExtName = path.posix.basename(new URL(res.sourceUrl).pathname) || primaryExtName;
+    const binary = await extractAgyArchiveOrBinary(primaryDest, extractDir, completedExtName);
+    const version = observedAgyVersion(binary) ?? selected.version;
+    return { extractDir, binary, version, source: res.sourceLabel };
+  }
 
   try {
     await streamVerifiedDownload({

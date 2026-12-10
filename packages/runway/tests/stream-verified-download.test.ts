@@ -4,7 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { streamVerifiedDownload } from '../src/index.ts';
+import {
+  rankDownloadSources,
+  streamVerifiedDownload,
+  streamVerifiedDownloadFromSources,
+} from '../src/index.ts';
 
 const TEST_URL = ['https:', '', 'mirror.example.test', 'runtime-deps', 'codex', 'codex-1.0.0.tgz'].join('/');
 
@@ -311,4 +315,191 @@ test('streamVerifiedDownload fails closed without wasted retries on HTTP 404 or 
   assert.equal(callsBadRange, 2);
   assert.equal(fs.existsSync(destBadRange), false);
   assert.equal(fs.existsSync(`${destBadRange}.part`), false);
+});
+
+test('rankDownloadSources prefers faster upstream over throttled mirror and stops early on HTTP 200', async () => {
+  const slowUrl = 'https://mirror.example.test/archive.tgz';
+  const fastUrl = 'https://upstream.example.test/archive.tgz';
+
+  const single = await rankDownloadSources([{ url: slowUrl, label: 'mirror' }], {
+    fetchImpl: async () => {
+      throw new Error('single source should not issue probe request');
+    },
+  });
+  assert.equal(single.length, 1);
+  assert.equal(single[0]!.source.url, slowUrl);
+
+  let slowChunksEnqueued = 0;
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url === slowUrl) {
+      let timer: NodeJS.Timeout | null = null;
+      const body = new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          timer = setInterval(() => {
+            if (init?.signal?.aborted) {
+              if (timer) clearInterval(timer);
+              return;
+            }
+            slowChunksEnqueued += 1;
+            try {
+              ctrl.enqueue(Buffer.alloc(2048, 0x41));
+            } catch {
+              if (timer) clearInterval(timer);
+            }
+          }, 30);
+          timer.unref?.();
+        },
+        cancel() {
+          if (timer) clearInterval(timer);
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'Content-Length': String(10 * 1024 * 1024) } });
+    }
+    return new Response(Buffer.alloc(64 * 1024, 0x42), {
+      status: 206,
+      headers: { 'Content-Range': 'bytes 0-65535/1048576' },
+    });
+  };
+
+  const ranked = await rankDownloadSources(
+    [
+      { url: slowUrl, label: 'mirror' },
+      { url: fastUrl, label: 'upstream' },
+    ],
+    {
+      expectedSizeBytes: 10 * 1024 * 1024,
+      probeBytes: 64 * 1024,
+      timeoutMs: 1_500,
+      earlyFinishGraceMs: 80,
+      earlyFinishMinBps: 200_000,
+      fetchImpl: mockFetch,
+    },
+  );
+  assert.equal(ranked[0]!.source.url, fastUrl);
+  assert.equal(ranked[0]!.ok, true);
+  assert.ok(slowChunksEnqueued < 40, `Expected slow HTTP 200 probe to stop early, enqueued=${slowChunksEnqueued}`);
+});
+
+test('streamVerifiedDownloadFromSources switches mid-transfer across origins via Range without stale If-Range ETag', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-stream-switch-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const payload = crypto.randomBytes(512 * 1024);
+  const { sha256, sha512Integrity } = computeDigests(payload);
+  const dest = path.join(tmpDir, 'codex-1.0.0.tgz');
+  const mirrorUrl = 'https://mirror.example.test/codex-1.0.0.tgz';
+  const upstreamUrl = 'https://upstream.example.test/codex-1.0.0.tgz';
+
+  const upstreamRequests: Array<{ range: string | null; ifRange: string | null }> = [];
+  let mirrorFullHits = 0;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const range = getHeader(init, 'range');
+    const ifRange = getHeader(init, 'if-range');
+
+    if (url === mirrorUrl) {
+      // Fast initial 32 KiB probe so mirror wins initial ranking.
+      if (range === 'bytes=0-32767') {
+        return new Response(payload.subarray(0, 32 * 1024), {
+          status: 206,
+          headers: { 'Content-Range': `bytes 0-32767/${payload.byteLength}` },
+        });
+      }
+      mirrorFullHits += 1;
+      // Full transfer bursts 96 KiB, then throttles to ~64 KB/s.
+      let cursor = 96 * 1024;
+      let timer: NodeJS.Timeout | null = null;
+      const body = new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          ctrl.enqueue(payload.subarray(0, cursor));
+          timer = setInterval(() => {
+            if (cursor >= payload.byteLength || init?.signal?.aborted) {
+              if (timer) clearInterval(timer);
+              try {
+                if (cursor >= payload.byteLength) ctrl.close();
+              } catch {}
+              return;
+            }
+            const next = Math.min(cursor + 2048, payload.byteLength);
+            try {
+              ctrl.enqueue(payload.subarray(cursor, next));
+              cursor = next;
+            } catch {
+              if (timer) clearInterval(timer);
+            }
+          }, 35);
+          timer.unref?.();
+        },
+        cancel() {
+          if (timer) clearInterval(timer);
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: {
+          'Content-Length': String(payload.byteLength),
+          ETag: '"mirror-only-etag"',
+        },
+      });
+    }
+
+    if (url === upstreamUrl) {
+      upstreamRequests.push({ range, ifRange });
+      if (range === 'bytes=0-32767') {
+        // Slightly slower initial probe (40ms) so mirror wins initially, still plenty fast (> 500 KB/s) on mid-transfer reprobe.
+        await new Promise((r) => setTimeout(r, 40));
+        return new Response(payload.subarray(0, 32 * 1024), {
+          status: 206,
+          headers: { 'Content-Range': `bytes 0-32767/${payload.byteLength}` },
+        });
+      }
+      const match = range?.match(/^bytes=(\d+)-$/);
+      assert.ok(match, `Expected Range resume on upstream, got '${range}'`);
+      assert.equal(ifRange, null, 'Cross-origin handover must clear stale mirror ETag from If-Range');
+      const start = Number(match[1]);
+      assert.ok(start >= 96 * 1024 && start < payload.byteLength);
+      const rest = payload.subarray(start);
+      return new Response(rest, {
+        status: 206,
+        headers: {
+          'Content-Range': `bytes ${start}-${payload.byteLength - 1}/${payload.byteLength}`,
+          'Content-Length': String(rest.byteLength),
+        },
+      });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const result = await streamVerifiedDownloadFromSources({
+    sources: [
+      { url: mirrorUrl, label: 'mirror' },
+      { url: upstreamUrl, label: 'upstream' },
+    ],
+    destination: dest,
+    expectedSha256: sha256,
+    expectedSha512Integrity: sha512Integrity,
+    expectedSizeBytes: payload.byteLength,
+    probeSources: true,
+    probeBytes: 32 * 1024,
+    probeTimeoutMs: 1_500,
+    probeEarlyFinishGraceMs: 120,
+    probeEarlyFinishMinBps: 200_000,
+    slowRouteWindowMs: 180,
+    slowRouteThresholdBytesPerSec: 200_000,
+    minRemainingBytesForSwitch: 128 * 1024,
+    minSwitchGainRatio: 1.5,
+    minAlternateSpeedBytesPerSec: 300_000,
+    reprobeCooldownMs: 1_000,
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(mirrorFullHits, 1);
+  assert.equal(result.sourceUrl, upstreamUrl);
+  assert.equal(result.sourceLabel, 'upstream');
+  assert.equal(result.switched, true);
+  assert.ok(upstreamRequests.some((r) => r.range?.startsWith('bytes=') && !r.range.endsWith('-32767')));
+  assert.equal(Buffer.compare(fs.readFileSync(dest), payload), 0);
+  assert.equal(fs.existsSync(`${dest}.part`), false);
 });
