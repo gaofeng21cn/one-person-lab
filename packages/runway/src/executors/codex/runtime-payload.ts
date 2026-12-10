@@ -7,6 +7,7 @@ import {
   fetchMirrorJson,
   resolveRuntimeMirrorBaseUrl,
   streamVerifiedDownload,
+  streamVerifiedDownloadFromSources,
 } from '../runtime-mirror.ts';
 
 const codexPackage = '@openai/codex';
@@ -243,18 +244,25 @@ export async function downloadCodexNpmArchive(
 ): Promise<{ version: string; source: 'mirror' | 'upstream' }> {
   const resolved = await resolveCodexTarballNewestWins(version, env, fetchImpl);
   if (resolved.mirrorTarballUrl) {
-    try {
-      await streamVerifiedDownload({
-        url: resolved.mirrorTarballUrl,
-        destination,
-        expectedSha512Integrity: resolved.integrity,
-        connectTimeoutMs: DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
-        fetchImpl,
-      });
-      return { version: resolved.version, source: 'mirror' };
-    } catch {
-      // Mirror download failed; fall back cleanly to upstream npm tarball.
-    }
+    const result = await streamVerifiedDownloadFromSources({
+      sources: [
+        {
+          url: resolved.mirrorTarballUrl,
+          label: 'mirror',
+          connectTimeoutMs: DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
+        },
+        {
+          url: resolved.tarballUrl,
+          label: 'upstream',
+          connectTimeoutMs: 20_000,
+          redirect: 'error',
+        },
+      ],
+      destination,
+      expectedSha512Integrity: resolved.integrity,
+      fetchImpl,
+    });
+    return { version: resolved.version, source: result.sourceLabel };
   }
 
   await streamVerifiedDownload({

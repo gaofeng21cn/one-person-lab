@@ -8,6 +8,17 @@ export const DEFAULT_TRANSFER_IDLE_TIMEOUT_MS = 60_000;
 export const DEFAULT_LOW_SPEED_LIMIT_BYTES_PER_SEC = 16 * 1024;
 export const DEFAULT_LOW_SPEED_TIME_MS = 15_000;
 export const DEFAULT_MAX_RESUME_ATTEMPTS = 2;
+export const DEFAULT_PROBE_BYTES = 512 * 1024;
+export const DEFAULT_PROBE_TIMEOUT_MS = 4_000;
+export const DEFAULT_PROBE_EARLY_GRACE_MS = 800;
+export const DEFAULT_PROBE_EARLY_MIN_BPS = 2_000_000;
+export const DEFAULT_SLOW_ROUTE_THRESHOLD_BPS = 1_500_000;
+export const DEFAULT_SLOW_ROUTE_WINDOW_MS = 15_000;
+export const DEFAULT_MIN_REMAINING_BYTES_FOR_SWITCH = 15 * 1024 * 1024;
+export const DEFAULT_SWITCH_GAIN_RATIO = 1.8;
+export const DEFAULT_MIN_ALTERNATE_BPS = 2_000_000;
+export const DEFAULT_REPROBE_COOLDOWN_MS = 60_000;
+export const DEFAULT_MAX_MID_TRANSFER_SWITCHES = 3;
 
 export interface MirrorCodexEntry {
   readonly version: string;
@@ -168,6 +179,59 @@ export interface StreamVerifiedDownloadOptions {
   readonly fetchImpl?: typeof fetch;
 }
 
+export interface DownloadSourceSpec {
+  readonly url: string;
+  readonly label?: 'mirror' | 'upstream';
+  readonly connectTimeoutMs?: number;
+  readonly redirect?: RequestRedirect;
+}
+
+export interface SourceSpeedProbeResult {
+  readonly source: DownloadSourceSpec;
+  readonly bytesRead: number;
+  readonly ttfbMs: number;
+  readonly bodyElapsedMs: number;
+  readonly effectiveBps: number;
+  readonly ok: boolean;
+}
+
+export interface RankDownloadSourcesOptions {
+  readonly expectedSizeBytes?: number;
+  readonly probeBytes?: number;
+  readonly connectTimeoutMs?: number;
+  readonly timeoutMs?: number;
+  readonly earlyFinishGraceMs?: number;
+  readonly earlyFinishMinBps?: number;
+  readonly minValidProbeBytes?: number;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface StreamVerifiedDownloadFromSourcesOptions {
+  readonly sources: readonly DownloadSourceSpec[];
+  readonly destination: string;
+  readonly expectedSha256?: string;
+  readonly expectedSha512Integrity?: string;
+  readonly expectedSizeBytes?: number;
+  readonly probeSources?: boolean;
+  readonly probeBytes?: number;
+  readonly probeTimeoutMs?: number;
+  readonly probeEarlyFinishGraceMs?: number;
+  readonly probeEarlyFinishMinBps?: number;
+  readonly slowRouteThresholdBytesPerSec?: number;
+  readonly slowRouteWindowMs?: number;
+  readonly minRemainingBytesForSwitch?: number;
+  readonly minSwitchGainRatio?: number;
+  readonly minAlternateSpeedBytesPerSec?: number;
+  readonly reprobeCooldownMs?: number;
+  readonly maxMidTransferSwitches?: number;
+  readonly idleTimeoutMs?: number;
+  readonly minSpeedBytesPerSec?: number;
+  readonly lowSpeedDurationMs?: number;
+  readonly maxResumeAttempts?: number;
+  readonly retryDelayMs?: number;
+  readonly fetchImpl?: typeof fetch;
+}
+
 class TransferRetryableError extends Error {
   constructor(message: string) {
     super(message);
@@ -179,6 +243,20 @@ class TransferFatalError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'TransferFatalError';
+  }
+}
+
+class TransferSwitchSourceError extends Error {
+  readonly targetSource: DownloadSourceSpec;
+  readonly targetBps: number;
+  readonly previousBps: number;
+
+  constructor(targetSource: DownloadSourceSpec, targetBps: number, previousBps: number) {
+    super(`Switching download source to ${targetSource.url} (${Math.round(targetBps)} B/s vs ${Math.round(previousBps)} B/s)`);
+    this.name = 'TransferSwitchSourceError';
+    this.targetSource = targetSource;
+    this.targetBps = targetBps;
+    this.previousBps = previousBps;
   }
 }
 
@@ -263,15 +341,202 @@ async function readNextChunkWithAbort(
   }
 }
 
-export async function streamVerifiedDownload(input: StreamVerifiedDownloadOptions): Promise<void> {
+function computeEffectiveProbeScoreBps(
+  bytesRead: number,
+  ttfbMs: number,
+  bodyElapsedMs: number,
+  expectedSizeBytes?: number,
+): number {
+  if (bytesRead <= 0) return 0;
+  const refBytes = expectedSizeBytes && expectedSizeBytes > 0 ? expectedSizeBytes : 50 * 1024 * 1024;
+  const safeBodySec = Math.max(bodyElapsedMs, 1) / 1000;
+  const bodyBps = bytesRead / safeBodySec;
+  const ttfbSec = Math.max(ttfbMs, 0) / 1000;
+  const estTotalSec = ttfbSec + (refBytes / Math.max(bodyBps, 1));
+  return Math.max(1, Math.round(refBytes / Math.max(estTotalSec, 0.001)));
+}
+
+function deduplicateSources(sources: readonly DownloadSourceSpec[]): DownloadSourceSpec[] {
+  const seen = new Set<string>();
+  const unique: DownloadSourceSpec[] = [];
+  for (const source of sources) {
+    if (!source?.url || seen.has(source.url)) continue;
+    seen.add(source.url);
+    unique.push(source);
+  }
+  return unique;
+}
+
+async function probeSourcesInternal(
+  sources: readonly DownloadSourceSpec[],
+  options: RankDownloadSourcesOptions = {},
+): Promise<SourceSpeedProbeResult[]> {
+  const unique = deduplicateSources(sources).slice(0, 3);
+  if (unique.length === 0) return [];
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const targetProbeBytes = Math.max(
+    1,
+    options.expectedSizeBytes && options.expectedSizeBytes > 0
+      ? Math.min(options.probeBytes ?? DEFAULT_PROBE_BYTES, options.expectedSizeBytes)
+      : (options.probeBytes ?? DEFAULT_PROBE_BYTES),
+  );
+  const minValidBytes = Math.max(1, Math.min(options.minValidProbeBytes ?? 16 * 1024, targetProbeBytes));
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const earlyGraceMs = options.earlyFinishGraceMs ?? DEFAULT_PROBE_EARLY_GRACE_MS;
+  const earlyMinBps = options.earlyFinishMinBps ?? DEFAULT_PROBE_EARLY_MIN_BPS;
+
+  const raceController = new AbortController();
+  const perProbeControllers = unique.map(() => new AbortController());
+  const overallTimer = setTimeout(() => raceController.abort(), timeoutMs);
+  overallTimer.unref?.();
+
+  let fastTimer: NodeJS.Timeout | null = null;
+  const results: Array<SourceSpeedProbeResult | null> = new Array(unique.length).fill(null);
+
+  const probeTasks = unique.map(async (source, idx) => {
+    const controller = perProbeControllers[idx]!;
+    const onGlobalAbort = () => controller.abort();
+    raceController.signal.addEventListener('abort', onGlobalAbort, { once: true });
+
+    const startedAt = performance.now();
+    let firstByteAt = 0;
+    let bytesRead = 0;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    try {
+      const response = await fetchImpl(source.url, {
+        headers: {
+          'Accept-Encoding': 'identity',
+          Range: `bytes=0-${targetProbeBytes - 1}`,
+        },
+        signal: controller.signal,
+        ...(source.redirect ? { redirect: source.redirect } : {}),
+      });
+      if (response.status !== 200 && response.status !== 206) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`Probe HTTP ${response.status}`);
+      }
+      if (!response.body) {
+        throw new Error('Probe response has empty body');
+      }
+      reader = response.body.getReader();
+      while (bytesRead < targetProbeBytes && !controller.signal.aborted) {
+        const { done, value } = await readNextChunkWithAbort(reader, controller.signal);
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        if (firstByteAt === 0) {
+          firstByteAt = performance.now();
+        }
+        bytesRead += Math.min(value.byteLength, targetProbeBytes - bytesRead);
+        if (bytesRead >= targetProbeBytes) {
+          void reader.cancel().catch(() => {});
+          break;
+        }
+      }
+      const doneAt = performance.now();
+      const effectiveFirst = firstByteAt > 0 ? firstByteAt : doneAt;
+      const ttfbMs = Math.max(0, effectiveFirst - startedAt);
+      const bodyElapsedMs = Math.max(1, doneAt - effectiveFirst);
+      const contentLen = parsePositiveContentLength(response.headers.get('content-length'));
+      const fullShort = response.status === 200 && contentLen !== null && contentLen <= targetProbeBytes && bytesRead >= contentLen;
+      const ok = !controller.signal.aborted && (bytesRead >= targetProbeBytes || bytesRead >= minValidBytes || fullShort);
+      const effectiveBps = ok ? computeEffectiveProbeScoreBps(bytesRead, ttfbMs, bodyElapsedMs, options.expectedSizeBytes) : 0;
+      const result: SourceSpeedProbeResult = { source, bytesRead, ttfbMs, bodyElapsedMs, effectiveBps, ok };
+      results[idx] = result;
+      if (ok && (unique.length === 1 || effectiveBps >= earlyMinBps) && !fastTimer && !raceController.signal.aborted) {
+        fastTimer = setTimeout(() => raceController.abort(), earlyGraceMs);
+        fastTimer.unref?.();
+      }
+      return result;
+    } catch {
+      const doneAt = performance.now();
+      const effectiveFirst = firstByteAt > 0 ? firstByteAt : doneAt;
+      const failResult: SourceSpeedProbeResult = {
+        source,
+        bytesRead,
+        ttfbMs: Math.max(0, effectiveFirst - startedAt),
+        bodyElapsedMs: Math.max(1, doneAt - effectiveFirst),
+        effectiveBps: 0,
+        ok: false,
+      };
+      results[idx] = failResult;
+      return failResult;
+    } finally {
+      raceController.signal.removeEventListener('abort', onGlobalAbort);
+      await reader?.cancel().catch(() => {});
+    }
+  });
+
+  await Promise.allSettled(probeTasks);
+  clearTimeout(overallTimer);
+  if (fastTimer) clearTimeout(fastTimer);
+
+  const finalized = unique.map((source, idx) => ({
+    idx,
+    res: results[idx] ?? { source, bytesRead: 0, ttfbMs: 0, bodyElapsedMs: 0, effectiveBps: 0, ok: false },
+  }));
+  finalized.sort((a, b) => {
+    if (a.res.ok !== b.res.ok) return a.res.ok ? -1 : 1;
+    if (a.res.effectiveBps !== b.res.effectiveBps) return b.res.effectiveBps - a.res.effectiveBps;
+    return a.idx - b.idx;
+  });
+  return finalized.map((entry) => entry.res);
+}
+
+export async function rankDownloadSources(
+  sources: readonly DownloadSourceSpec[],
+  options: RankDownloadSourcesOptions = {},
+): Promise<SourceSpeedProbeResult[]> {
+  const unique = deduplicateSources(sources).slice(0, 3);
+  if (unique.length === 0) return [];
+  if (unique.length === 1) {
+    return [{
+      source: unique[0]!,
+      bytesRead: 0,
+      ttfbMs: 0,
+      bodyElapsedMs: 0,
+      effectiveBps: 0,
+      ok: true,
+    }];
+  }
+  return probeSourcesInternal(unique, options);
+}
+
+export async function streamVerifiedDownloadFromSources(
+  input: StreamVerifiedDownloadFromSourcesOptions,
+): Promise<{ readonly sourceUrl: string; readonly sourceLabel: 'mirror' | 'upstream'; readonly switched: boolean }> {
+  const uniqueSources = deduplicateSources(input.sources);
+  if (uniqueSources.length === 0) {
+    throw new TransferFatalError('At least one download source is required.');
+  }
+
   const fetchImpl = input.fetchImpl ?? fetch;
-  const connectTimeoutMs = input.connectTimeoutMs ?? 15_000;
+  const shouldProbe = input.probeSources ?? (fetchImpl === fetch);
   const idleTimeoutMs = input.idleTimeoutMs ?? DEFAULT_TRANSFER_IDLE_TIMEOUT_MS;
   const minSpeedBytesPerSec = input.minSpeedBytesPerSec ?? DEFAULT_LOW_SPEED_LIMIT_BYTES_PER_SEC;
   const lowSpeedDurationMs = input.lowSpeedDurationMs ?? DEFAULT_LOW_SPEED_TIME_MS;
   const maxResumeAttempts = Math.max(0, Math.min(8, input.maxResumeAttempts ?? DEFAULT_MAX_RESUME_ATTEMPTS));
-  const partPath = `${input.destination}.part`;
+  const slowRouteThresholdBps = input.slowRouteThresholdBytesPerSec ?? DEFAULT_SLOW_ROUTE_THRESHOLD_BPS;
+  const slowRouteWindowMs = input.slowRouteWindowMs ?? DEFAULT_SLOW_ROUTE_WINDOW_MS;
+  const minRemainingForSwitch = input.minRemainingBytesForSwitch ?? DEFAULT_MIN_REMAINING_BYTES_FOR_SWITCH;
+  const minSwitchGainRatio = input.minSwitchGainRatio ?? DEFAULT_SWITCH_GAIN_RATIO;
+  const minAlternateBps = input.minAlternateSpeedBytesPerSec ?? DEFAULT_MIN_ALTERNATE_BPS;
+  const reprobeCooldownMs = input.reprobeCooldownMs ?? DEFAULT_REPROBE_COOLDOWN_MS;
+  const maxMidSwitches = Math.max(0, input.maxMidTransferSwitches ?? DEFAULT_MAX_MID_TRANSFER_SWITCHES);
 
+  let orderedSources = uniqueSources;
+  if (shouldProbe && uniqueSources.length > 1) {
+    const ranked = await rankDownloadSources(uniqueSources, {
+      expectedSizeBytes: input.expectedSizeBytes,
+      probeBytes: input.probeBytes,
+      timeoutMs: input.probeTimeoutMs,
+      earlyFinishGraceMs: input.probeEarlyFinishGraceMs,
+      earlyFinishMinBps: input.probeEarlyFinishMinBps,
+      fetchImpl,
+    });
+    orderedSources = ranked.map((r) => r.source);
+  }
+
+  const partPath = `${input.destination}.part`;
   await fs.promises.mkdir(path.dirname(input.destination), { recursive: true });
   await fs.promises.rm(input.destination, { force: true });
   await fs.promises.rm(partPath, { force: true });
@@ -281,7 +546,7 @@ export async function streamVerifiedDownload(input: StreamVerifiedDownloadOption
     fileHandle = await fs.promises.open(partPath, 'wx', 0o600);
 
     let offset = 0;
-    let expectedTotalBytes: number | null = null;
+    let expectedTotalBytes: number | null = input.expectedSizeBytes && input.expectedSizeBytes > 0 ? input.expectedSizeBytes : null;
     let strongEtag: string | null = null;
     let sha256 = input.expectedSha256 ? crypto.createHash('sha256') : null;
     let sha512 = input.expectedSha512Integrity ? crypto.createHash('sha512') : null;
@@ -289,203 +554,297 @@ export async function streamVerifiedDownload(input: StreamVerifiedDownloadOption
     const resetFromZero = async () => {
       await fileHandle!.truncate(0);
       offset = 0;
-      expectedTotalBytes = null;
+      expectedTotalBytes = input.expectedSizeBytes && input.expectedSizeBytes > 0 ? input.expectedSizeBytes : null;
       strongEtag = null;
       sha256 = input.expectedSha256 ? crypto.createHash('sha256') : null;
       sha512 = input.expectedSha512Integrity ? crypto.createHash('sha512') : null;
     };
 
-    for (let attempt = 0; attempt <= maxResumeAttempts; attempt += 1) {
-      const controller = new AbortController();
-      const connectTimer = setTimeout(
-        () => controller.abort(new TransferRetryableError(`Connection timed out after ${connectTimeoutMs}ms.`)),
-        connectTimeoutMs,
-      );
-      connectTimer.unref?.();
-      let idleTimer: NodeJS.Timeout | null = null;
-      let lowSpeedTimer: NodeJS.Timeout | null = null;
-      let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    const queue: DownloadSourceSpec[] = [...orderedSources];
+    const failedUrls = new Set<string>();
+    let switchesUsed = 0;
+    let switched = false;
+    let lastError: unknown;
+    let completedSource: DownloadSourceSpec | null = null;
 
-      try {
-        const headers: Record<string, string> = {};
-        if (offset > 0) {
-          headers.Range = `bytes=${offset}-`;
-          if (strongEtag) {
-            headers['If-Range'] = strongEtag;
+    while (queue.length > 0 && !completedSource) {
+      const activeSource = queue.shift()!;
+      const alternates = shouldProbe && switchesUsed < maxMidSwitches
+        ? uniqueSources.filter((s) => s.url !== activeSource.url && !failedUrls.has(s.url))
+        : [];
+      let switchedFromCurrent = false;
+
+      for (let attempt = 0; attempt <= maxResumeAttempts; attempt += 1) {
+        const controller = new AbortController();
+        const connectTimeoutMs = activeSource.connectTimeoutMs ?? 15_000;
+        const connectTimer = setTimeout(
+          () => controller.abort(new TransferRetryableError(`Connection timed out after ${connectTimeoutMs}ms.`)),
+          connectTimeoutMs,
+        );
+        connectTimer.unref?.();
+        let idleTimer: NodeJS.Timeout | null = null;
+        let lowSpeedTimer: NodeJS.Timeout | null = null;
+        let slowRouteTimer: NodeJS.Timeout | null = null;
+        let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
+        try {
+          const headers: Record<string, string> = {};
+          if (offset > 0) {
+            headers.Range = `bytes=${offset}-`;
+            if (strongEtag) {
+              headers['If-Range'] = strongEtag;
+            }
           }
-        }
 
-        const response = await fetchImpl(input.url, {
-          ...(Object.keys(headers).length > 0 ? { headers } : {}),
-          signal: controller.signal,
-          ...(input.redirect ? { redirect: input.redirect } : {}),
-        });
-        clearTimeout(connectTimer);
+          const response = await fetchImpl(activeSource.url, {
+            ...(Object.keys(headers).length > 0 ? { headers } : {}),
+            signal: controller.signal,
+            ...(activeSource.redirect ? { redirect: activeSource.redirect } : {}),
+          });
+          clearTimeout(connectTimer);
 
-        if (offset > 0 && response.status === 206) {
-          const parsedRange = parseContentRangeHeader(response.headers.get('content-range'));
-          if (!parsedRange || parsedRange.start !== offset) {
-            await response.body?.cancel().catch(() => {});
-            throw new TransferFatalError(
-              `Invalid HTTP 206 Content-Range '${response.headers.get('content-range') ?? ''}' for resume offset ${offset}.`,
-            );
-          }
-          if (parsedRange.total !== null) {
-            if (expectedTotalBytes !== null && parsedRange.total !== expectedTotalBytes) {
+          if (offset > 0 && response.status === 206) {
+            const parsedRange = parseContentRangeHeader(response.headers.get('content-range'));
+            if (!parsedRange || parsedRange.start !== offset) {
               await response.body?.cancel().catch(() => {});
-              await resetFromZero();
-              throw new TransferRetryableError(
-                'Remote archive size changed during HTTP Range resume; restarting from byte 0.',
+              throw new TransferFatalError(
+                `Invalid HTTP 206 Content-Range '${response.headers.get('content-range') ?? ''}' for resume offset ${offset}.`,
               );
             }
-            expectedTotalBytes = parsedRange.total;
-          }
-        } else if (response.status === 200) {
-          if (offset > 0) {
-            await resetFromZero();
-          }
-          expectedTotalBytes = parsePositiveContentLength(response.headers.get('content-length'));
-          const rawEtag = response.headers.get('etag')?.trim() ?? '';
-          strongEtag = rawEtag && !/^W\//i.test(rawEtag) ? rawEtag : null;
-        } else if (
-          offset > 0
-          && response.status === 416
-          && expectedTotalBytes !== null
-          && offset === expectedTotalBytes
-        ) {
-          await response.body?.cancel().catch(() => {});
-          break;
-        } else {
-          await response.body?.cancel().catch(() => {});
-          if (isRetryableHttpStatus(response.status)) {
-            throw new TransferRetryableError(`Archive download failed with HTTP ${response.status}.`);
-          }
-          throw new TransferFatalError(`Archive download failed with HTTP ${response.status}.`);
-        }
-
-        if (!response.body) {
-          throw new TransferFatalError(`Archive download failed with empty HTTP ${response.status} body.`);
-        }
-
-        reader = response.body.getReader();
-        const activeReader = reader;
-        controller.signal.addEventListener(
-          'abort',
-          () => {
-            void activeReader.cancel(controller.signal.reason).catch(() => {});
-          },
-          { once: true },
-        );
-
-        idleTimer = setTimeout(
-          () => controller.abort(new TransferRetryableError('Archive transfer stopped making progress.')),
-          idleTimeoutMs,
-        );
-        idleTimer.unref?.();
-
-        const enableLowSpeedGuard = minSpeedBytesPerSec > 0 && lowSpeedDurationMs > 0;
-        const attemptStartedAt = performance.now();
-        let attemptBytes = 0;
-        const speedSamples: Array<{ ts: number; bytes: number }> = [{ ts: attemptStartedAt, bytes: 0 }];
-
-        const checkLowSpeed = (now: number) => {
-          if (!enableLowSpeedGuard || controller.signal.aborted) return;
-          while (speedSamples.length >= 2 && speedSamples[1]!.ts <= now - lowSpeedDurationMs) {
-            speedSamples.shift();
-          }
-          const tail = speedSamples[speedSamples.length - 1]!;
-          if (now - tail.ts >= 5) {
-            speedSamples.push({ ts: now, bytes: attemptBytes });
+            if (parsedRange.total !== null) {
+              if (expectedTotalBytes !== null && parsedRange.total !== expectedTotalBytes) {
+                await response.body?.cancel().catch(() => {});
+                await resetFromZero();
+                throw new TransferRetryableError(
+                  'Remote archive size changed during HTTP Range resume; restarting from byte 0.',
+                );
+              }
+              expectedTotalBytes = parsedRange.total;
+            }
+          } else if (response.status === 200) {
+            if (offset > 0) {
+              await resetFromZero();
+            }
+            expectedTotalBytes = parsePositiveContentLength(response.headers.get('content-length')) ?? expectedTotalBytes;
+            const rawEtag = response.headers.get('etag')?.trim() ?? '';
+            strongEtag = rawEtag && !/^W\//i.test(rawEtag) ? rawEtag : null;
+          } else if (
+            offset > 0
+            && response.status === 416
+            && expectedTotalBytes !== null
+            && offset === expectedTotalBytes
+          ) {
+            await response.body?.cancel().catch(() => {});
+            completedSource = activeSource;
+            break;
           } else {
-            tail.bytes = attemptBytes;
+            await response.body?.cancel().catch(() => {});
+            if (isRetryableHttpStatus(response.status)) {
+              throw new TransferRetryableError(`Archive download failed with HTTP ${response.status}.`);
+            }
+            throw new TransferFatalError(`Archive download failed with HTTP ${response.status}.`);
           }
-          if (now - attemptStartedAt < lowSpeedDurationMs) return;
-          const anchor = speedSamples[0]!;
-          const windowSec = (now - anchor.ts) / 1000;
-          if (windowSec <= 0) return;
-          const speedBps = (attemptBytes - anchor.bytes) / windowSec;
-          if (speedBps < minSpeedBytesPerSec) {
-            controller.abort(
-              new TransferRetryableError(
-                `Archive transfer stalled at ${Math.round(speedBps)} B/s (below ${minSpeedBytesPerSec} B/s for ${lowSpeedDurationMs}ms).`,
-              ),
+
+          if (!response.body) {
+            throw new TransferFatalError(`Archive download failed with empty HTTP ${response.status} body.`);
+          }
+
+          reader = response.body.getReader();
+          const activeReader = reader;
+          controller.signal.addEventListener(
+            'abort',
+            () => {
+              void activeReader.cancel(controller.signal.reason).catch(() => {});
+            },
+            { once: true },
+          );
+
+          idleTimer = setTimeout(
+            () => controller.abort(new TransferRetryableError('Archive transfer stopped making progress.')),
+            idleTimeoutMs,
+          );
+          idleTimer.unref?.();
+
+          const enableLowSpeedGuard = minSpeedBytesPerSec > 0 && lowSpeedDurationMs > 0;
+          const enableSlowRouteSwitch = alternates.length > 0 && slowRouteThresholdBps > 0 && slowRouteWindowMs > 0;
+          const attemptStartedAt = performance.now();
+          let attemptBytes = 0;
+          const speedSamples: Array<{ ts: number; bytes: number }> = [{ ts: attemptStartedAt, bytes: 0 }];
+          const slowSamples: Array<{ ts: number; bytes: number }> = [{ ts: attemptStartedAt, bytes: 0 }];
+          let probingAlternates = false;
+          let lastAlternateProbeAt = 0;
+
+          const checkLowSpeed = (now: number) => {
+            if (!enableLowSpeedGuard || controller.signal.aborted) return;
+            while (speedSamples.length >= 2 && speedSamples[1]!.ts <= now - lowSpeedDurationMs) {
+              speedSamples.shift();
+            }
+            const tail = speedSamples[speedSamples.length - 1]!;
+            if (now - tail.ts >= 5) {
+              speedSamples.push({ ts: now, bytes: attemptBytes });
+            } else {
+              tail.bytes = attemptBytes;
+            }
+            if (now - attemptStartedAt < lowSpeedDurationMs) return;
+            const anchor = speedSamples[0]!;
+            const windowSec = (now - anchor.ts) / 1000;
+            if (windowSec <= 0) return;
+            const speedBps = (attemptBytes - anchor.bytes) / windowSec;
+            if (speedBps < minSpeedBytesPerSec) {
+              controller.abort(
+                new TransferRetryableError(
+                  `Archive transfer stalled at ${Math.round(speedBps)} B/s (below ${minSpeedBytesPerSec} B/s for ${lowSpeedDurationMs}ms).`,
+                ),
+              );
+            }
+          };
+
+          const checkSlowRouteSwitch = (now: number) => {
+            if (!enableSlowRouteSwitch || controller.signal.aborted) return;
+            while (slowSamples.length >= 2 && slowSamples[1]!.ts <= now - slowRouteWindowMs) {
+              slowSamples.shift();
+            }
+            const tail = slowSamples[slowSamples.length - 1]!;
+            if (now - tail.ts >= 25) {
+              slowSamples.push({ ts: now, bytes: attemptBytes });
+            } else {
+              tail.bytes = attemptBytes;
+            }
+            if (now - attemptStartedAt < slowRouteWindowMs) return;
+            const remaining = expectedTotalBytes !== null ? expectedTotalBytes - offset : null;
+            if (remaining !== null && remaining < minRemainingForSwitch) return;
+            const anchor = slowSamples[0]!;
+            const windowSec = (now - anchor.ts) / 1000;
+            if (windowSec <= 0) return;
+            const sustainedBps = (attemptBytes - anchor.bytes) / windowSec;
+            if (sustainedBps >= slowRouteThresholdBps) return;
+            if (probingAlternates) return;
+            if (lastAlternateProbeAt > 0 && now - lastAlternateProbeAt < reprobeCooldownMs) return;
+
+            probingAlternates = true;
+            lastAlternateProbeAt = now;
+            void probeSourcesInternal(alternates, {
+              expectedSizeBytes: expectedTotalBytes ?? input.expectedSizeBytes,
+              probeBytes: input.probeBytes,
+              timeoutMs: input.probeTimeoutMs,
+              earlyFinishGraceMs: input.probeEarlyFinishGraceMs,
+              earlyFinishMinBps: input.probeEarlyFinishMinBps,
+              fetchImpl,
+            }).then((rankedAlternates) => {
+              if (controller.signal.aborted) return;
+              const best = rankedAlternates.find((item) => item.ok && item.effectiveBps > 0);
+              if (!best) return;
+              if (best.effectiveBps >= minAlternateBps && best.effectiveBps >= sustainedBps * minSwitchGainRatio) {
+                controller.abort(new TransferSwitchSourceError(best.source, best.effectiveBps, sustainedBps));
+              }
+            }).catch(() => {}).finally(() => {
+              probingAlternates = false;
+            });
+          };
+
+          if (enableLowSpeedGuard) {
+            const pollMs = Math.max(15, Math.min(250, Math.floor(lowSpeedDurationMs / 4)));
+            lowSpeedTimer = setInterval(() => checkLowSpeed(performance.now()), pollMs);
+            lowSpeedTimer.unref?.();
+          }
+          if (enableSlowRouteSwitch) {
+            const pollMs = Math.max(25, Math.min(500, Math.floor(slowRouteWindowMs / 4)));
+            slowRouteTimer = setInterval(() => checkSlowRouteSwitch(performance.now()), pollMs);
+            slowRouteTimer.unref?.();
+          }
+
+          for (;;) {
+            const { done, value } = await readNextChunkWithAbort(activeReader, controller.signal);
+            if (done) {
+              if (controller.signal.aborted) {
+                throw controller.signal.reason instanceof Error
+                  ? controller.signal.reason
+                  : new TransferRetryableError('Archive transfer aborted.');
+              }
+              break;
+            }
+            if (!value || value.byteLength === 0) continue;
+            idleTimer.refresh();
+
+            if (expectedTotalBytes !== null && offset + value.byteLength > expectedTotalBytes) {
+              throw new TransferFatalError(
+                `Archive stream exceeded declared Content-Length (${offset + value.byteLength} > ${expectedTotalBytes}).`,
+              );
+            }
+
+            let chunkPos = 0;
+            while (chunkPos < value.byteLength) {
+              const { bytesWritten } = await fileHandle.write(
+                value,
+                chunkPos,
+                value.byteLength - chunkPos,
+                offset + chunkPos,
+              );
+              if (bytesWritten <= 0) {
+                throw new TransferFatalError('Failed to write downloaded archive chunk to staging file.');
+              }
+              chunkPos += bytesWritten;
+            }
+
+            sha256?.update(value);
+            sha512?.update(value);
+            offset += value.byteLength;
+            attemptBytes += value.byteLength;
+            const now = performance.now();
+            checkLowSpeed(now);
+            checkSlowRouteSwitch(now);
+          }
+
+          if (expectedTotalBytes !== null && offset < expectedTotalBytes) {
+            throw new TransferRetryableError(
+              `Archive stream ended prematurely at ${offset}/${expectedTotalBytes} bytes.`,
             );
           }
-        };
 
-        if (enableLowSpeedGuard) {
-          const pollMs = Math.max(15, Math.min(250, Math.floor(lowSpeedDurationMs / 4)));
-          lowSpeedTimer = setInterval(() => checkLowSpeed(performance.now()), pollMs);
-          lowSpeedTimer.unref?.();
-        }
-
-        for (;;) {
-          const { done, value } = await readNextChunkWithAbort(activeReader, controller.signal);
-          if (done) {
-            if (controller.signal.aborted) {
-              throw controller.signal.reason instanceof Error
-                ? controller.signal.reason
-                : new TransferRetryableError('Archive transfer aborted.');
-            }
+          completedSource = activeSource;
+          break;
+        } catch (attemptErr) {
+          const normalizedErr =
+            controller.signal.aborted && controller.signal.reason instanceof Error
+              ? controller.signal.reason
+              : attemptErr;
+          if (normalizedErr instanceof TransferSwitchSourceError) {
+            switchesUsed += 1;
+            switched = true;
+            // Clear origin-specific ETag before cross-origin HTTP Range resume on the faster target source.
+            strongEtag = null;
+            const rest = queue.filter((s) => s.url !== normalizedErr.targetSource.url && s.url !== activeSource.url);
+            queue.splice(0, queue.length, normalizedErr.targetSource, ...rest, activeSource);
+            switchedFromCurrent = true;
             break;
           }
-          if (!value || value.byteLength === 0) continue;
-          idleTimer.refresh();
-
-          if (expectedTotalBytes !== null && offset + value.byteLength > expectedTotalBytes) {
-            throw new TransferFatalError(
-              `Archive stream exceeded declared Content-Length (${offset + value.byteLength} > ${expectedTotalBytes}).`,
-            );
-          }
-
-          let chunkPos = 0;
-          while (chunkPos < value.byteLength) {
-            const { bytesWritten } = await fileHandle.write(
-              value,
-              chunkPos,
-              value.byteLength - chunkPos,
-              offset + chunkPos,
-            );
-            if (bytesWritten <= 0) {
-              throw new TransferFatalError('Failed to write downloaded archive chunk to staging file.');
+          if (attempt < maxResumeAttempts && isRetryableTransferFailure(normalizedErr)) {
+            const waitMs = input.retryDelayMs ?? 200 * (attempt + 1);
+            if (waitMs > 0) {
+              await delay(waitMs);
             }
-            chunkPos += bytesWritten;
+            continue;
           }
-
-          sha256?.update(value);
-          sha512?.update(value);
-          offset += value.byteLength;
-          attemptBytes += value.byteLength;
-          checkLowSpeed(performance.now());
+          lastError = normalizedErr;
+          failedUrls.add(activeSource.url);
+          strongEtag = null;
+          break;
+        } finally {
+          clearTimeout(connectTimer);
+          if (idleTimer) clearTimeout(idleTimer);
+          if (lowSpeedTimer) clearInterval(lowSpeedTimer);
+          if (slowRouteTimer) clearInterval(slowRouteTimer);
+          controller.abort();
         }
-
-        if (expectedTotalBytes !== null && offset < expectedTotalBytes) {
-          throw new TransferRetryableError(
-            `Archive stream ended prematurely at ${offset}/${expectedTotalBytes} bytes.`,
-          );
-        }
-
-        // Transfer finished cleanly.
-        break;
-      } catch (attemptErr) {
-        const normalizedErr =
-          controller.signal.aborted && controller.signal.reason instanceof Error
-            ? controller.signal.reason
-            : attemptErr;
-        if (attempt < maxResumeAttempts && isRetryableTransferFailure(normalizedErr)) {
-          const waitMs = input.retryDelayMs ?? 200 * (attempt + 1);
-          if (waitMs > 0) {
-            await delay(waitMs);
-          }
-          continue;
-        }
-        throw normalizedErr;
-      } finally {
-        clearTimeout(connectTimer);
-        if (idleTimer) clearTimeout(idleTimer);
-        if (lowSpeedTimer) clearInterval(lowSpeedTimer);
-        controller.abort();
       }
+
+      if (switchedFromCurrent || completedSource) {
+        continue;
+      }
+    }
+
+    if (!completedSource) {
+      throw (lastError instanceof Error ? lastError : new TransferFatalError('Failed to download verified archive from all sources.'));
     }
 
     await fileHandle.close();
@@ -505,6 +864,11 @@ export async function streamVerifiedDownload(input: StreamVerifiedDownloadOption
     }
 
     await fs.promises.rename(partPath, input.destination);
+    return {
+      sourceUrl: completedSource.url,
+      sourceLabel: completedSource.label ?? 'upstream',
+      switched,
+    };
   } catch (error) {
     if (fileHandle) {
       await fileHandle.close().catch(() => {});
@@ -514,4 +878,20 @@ export async function streamVerifiedDownload(input: StreamVerifiedDownloadOption
     await fs.promises.rm(input.destination, { force: true }).catch(() => {});
     throw error;
   }
+}
+
+export async function streamVerifiedDownload(input: StreamVerifiedDownloadOptions): Promise<void> {
+  await streamVerifiedDownloadFromSources({
+    sources: [{ url: input.url, connectTimeoutMs: input.connectTimeoutMs, redirect: input.redirect }],
+    destination: input.destination,
+    expectedSha256: input.expectedSha256,
+    expectedSha512Integrity: input.expectedSha512Integrity,
+    probeSources: false,
+    idleTimeoutMs: input.idleTimeoutMs,
+    minSpeedBytesPerSec: input.minSpeedBytesPerSec,
+    lowSpeedDurationMs: input.lowSpeedDurationMs,
+    maxResumeAttempts: input.maxResumeAttempts,
+    retryDelayMs: input.retryDelayMs,
+    fetchImpl: input.fetchImpl,
+  });
 }
