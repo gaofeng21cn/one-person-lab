@@ -303,6 +303,10 @@ export class AppStateCache {
     return this.#catalog.refresh();
   }
 
+  get catalogRepositories(): ReadonlyMap<string, string> {
+    return this.#catalog.read().repositories;
+  }
+
   #readWorkspaceRootCached(): WorkspaceRootSnapshot {
     const envKey = `${process.env.OPL_WORKSPACE_ROOT?.trim() || ''}\0${process.env.HOME?.trim() || ''}`;
     const cached = this.#workspaceRootCache;

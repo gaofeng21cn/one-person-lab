@@ -363,6 +363,17 @@ export class DaemonRuntime {
   async initializeAsync(): Promise<void> {
     if (this.#initializedAsync || this.#closed) return;
     this.#initializedAsync = true;
+    try {
+      const reconciled = await this.packService.reconcileDevLinks({
+        catalogRepositories: this.appStateCache.catalogRepositories,
+      });
+      if (reconciled.relinked.length || reconciled.unlinked.length || reconciled.refreshed.length) {
+        this.appStateCache.invalidate();
+        this.#onEvent?.('event.pack.catalog.changed', { reason: 'dev_link_reconciled' });
+      }
+    } catch {
+      // Fail-open: dev_link reconciliation must never block daemon startup.
+    }
     const carrierHomes = [resolveConfiguredCodexHome(), path.join(this.paths.state_dir, 'internal-package-carrier')];
     if (carrierHomes.some((home) => fs.existsSync(path.join(home, 'config.toml')))) {
       // Socket startup and unrelated RPCs may proceed while the native carrier answers.

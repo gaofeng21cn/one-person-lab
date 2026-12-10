@@ -28,17 +28,19 @@ export async function reconcileGatewayManagedKey(input: {
     : accountState?.key_id;
   const idempotencyNamespace = input.idempotencyNamespace ?? 'opl-app-key-create';
 
+  let detachedFromKeyId: string | null = null;
   if (existingKeyId) {
     const byId = await getGatewayKey(accessToken, existingKeyId);
     if (byId) {
-      if (byId.name !== expectedName) {
-        throw keyError('managed_key_identity_drift', 'The OPL App managed key was renamed in OPL Gateway.');
+      if (byId.name === expectedName) {
+        if (byId.status === 'active' || byId.status === 'enabled') return { key: byId, mutation: 'none' as const };
+        const updated = await updateGatewayKeyStatus(accessToken, byId, 'active')
+          ?? await getGatewayKey(accessToken, byId.id)
+          ?? byId;
+        return { key: updated, mutation: 'reactivated' as const };
       }
-      if (byId.status === 'active' || byId.status === 'enabled') return { key: byId, mutation: 'none' as const };
-      const updated = await updateGatewayKeyStatus(accessToken, byId, 'active')
-        ?? await getGatewayKey(accessToken, byId.id)
-        ?? byId;
-      return { key: updated, mutation: 'reactivated' as const };
+      // Never mutate or disable a repurposed key whose remote name was changed.
+      detachedFromKeyId = byId.id;
     }
   }
 
@@ -56,10 +58,13 @@ export async function reconcileGatewayManagedKey(input: {
     return { key: updated, mutation: 'reactivated' as const };
   }
 
+  const idempotencyKey = detachedFromKeyId
+    ? `${idempotencyNamespace}:${accountUserId}:${installation.installation_id}:after-${detachedFromKeyId}`
+    : `${idempotencyNamespace}:${accountUserId}:${installation.installation_id}`;
   const key = await createGatewayKey(accessToken, {
     name: expectedName,
     group_id: input.groupId,
-    idempotency_key: `${idempotencyNamespace}:${accountUserId}:${installation.installation_id}`,
+    idempotency_key: idempotencyKey,
   });
   if (!key) throw keyError('managed_key_missing', 'OPL Gateway did not return the newly created managed key.');
   return { key, mutation: 'created' as const };
@@ -96,7 +101,8 @@ export async function disableGatewayManagedKey(input: {
   const key = await getGatewayKey(input.accessToken, input.keyId);
   if (!key) return { terminal: 'missing' as const };
   if (key.name !== input.expectedName) {
-    throw keyError('managed_key_identity_drift', 'The OPL App managed key identity no longer matches.');
+    // Do not disable a key the user repurposed in OPL Gateway; detach locally instead.
+    return { terminal: 'detached' as const };
   }
   await updateGatewayKeyStatus(input.accessToken, key, 'inactive');
   const readback = await getGatewayKey(input.accessToken, input.keyId);

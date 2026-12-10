@@ -576,3 +576,165 @@ test('Gemini-only Gateway account logs in, activates Gemini without touching Cod
     }
   }
 });
+
+test('login, repair, and disconnect detach safely when stored managed key was renamed in OPL Gateway', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-gateway-key-rename-'));
+  const stateDir = path.join(root, 'state');
+  const codexHome = path.join(root, 'codex');
+  let key117Status = 'active';
+  let key117Name = '';
+  let key201Status = 'active';
+  let key201Name = '';
+  let key202Status = 'active';
+  let key202Name = '';
+  let createdCount = 0;
+  const createRequests: Array<{ name: unknown; idempotencyKey: string | undefined }> = [];
+
+  const server = http.createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const bodyText = Buffer.concat(chunks).toString('utf8');
+    const body = bodyText ? JSON.parse(bodyText) as Record<string, unknown> : {};
+    const route = request.url ?? '';
+    if (route === '/api/v1/settings/public') return json(response, { code: 0, data: { server_timezone: 'Asia/Shanghai' } });
+    if (route === '/api/v1/auth/login') {
+      return json(response, { code: 0, data: { access_token: 'access-rename', refresh_token: 'refresh-rename' } });
+    }
+    if (route === '/api/v1/auth/refresh') {
+      return json(response, { code: 0, data: { access_token: 'access-rename-2', refresh_token: 'refresh-rename-2' } });
+    }
+    if (route === '/api/v1/user/profile') {
+      return json(response, { code: 0, data: { id: 9, username: 'Renamer', email: 'rename@example.test', status: 'active', balance: 12, currency: 'USD' } });
+    }
+    if (route === '/api/v1/usage/dashboard/stats') {
+      return json(response, { code: 0, data: { today_tokens: 1, total_tokens: 2, today_actual_cost: 0, total_actual_cost: 0, currency: 'USD' } });
+    }
+    if (route === '/api/v1/groups/available') {
+      return json(response, { code: 0, data: [{ id: 9, name: 'Codex' }] });
+    }
+    if (route.startsWith('/api/v1/keys?')) {
+      const q = new URL(`http://localhost${route}`).searchParams.get('search') ?? '';
+      const items = [
+        ...(key117Name ? [{ id: 117, name: key117Name, key: 'sk-repurposed-117', status: key117Status, group_id: 9 }] : []),
+        ...(key201Name ? [{ id: 201, name: key201Name, key: 'sk-canonical-201', status: key201Status, group_id: 9 }] : []),
+        ...(key202Name ? [{ id: 202, name: key202Name, key: 'sk-canonical-202', status: key202Status, group_id: 9 }] : []),
+      ].filter((item) => item.name === q);
+      return json(response, { code: 0, data: { items } });
+    }
+    if (route === '/api/v1/keys' && request.method === 'POST') {
+      const idempotencyKey = typeof request.headers['idempotency-key'] === 'string' ? request.headers['idempotency-key'] : undefined;
+      createRequests.push({ name: body.name, idempotencyKey });
+      createdCount += 1;
+      if (createdCount === 1) {
+        key117Name = String(body.name ?? '');
+        return json(response, {
+          code: 0,
+          data: { id: 117, name: key117Name, key: 'sk-repurposed-117', status: key117Status, group_id: 9 },
+        });
+      }
+      if (createdCount === 2) {
+        key201Name = String(body.name ?? '');
+        return json(response, {
+          code: 0,
+          data: { id: 201, name: key201Name, key: 'sk-canonical-201', status: key201Status, group_id: 9 },
+        });
+      }
+      key202Name = String(body.name ?? '');
+      return json(response, {
+        code: 0,
+        data: { id: 202, name: key202Name, key: 'sk-canonical-202', status: key202Status, group_id: 9 },
+      });
+    }
+    if (route === '/api/v1/keys/117' && request.method === 'GET') {
+      return json(response, { code: 0, data: { id: 117, name: key117Name, key: 'sk-repurposed-117', status: key117Status, group_id: 9 } });
+    }
+    if (route === '/api/v1/keys/117' && request.method === 'PUT') {
+      key117Status = String(body.status);
+      return json(response, { code: 0, data: { id: 117, name: key117Name, key: 'sk-repurposed-117', status: key117Status, group_id: 9 } });
+    }
+    if (route === '/api/v1/keys/201' && request.method === 'GET') {
+      return json(response, { code: 0, data: { id: 201, name: key201Name, key: 'sk-canonical-201', status: key201Status, group_id: 9 } });
+    }
+    if (route === '/api/v1/keys/201' && request.method === 'PUT') {
+      key201Status = String(body.status);
+      return json(response, { code: 0, data: { id: 201, name: key201Name, key: 'sk-canonical-201', status: key201Status, group_id: 9 } });
+    }
+    if (route === '/api/v1/keys/202' && request.method === 'GET') {
+      return json(response, { code: 0, data: { id: 202, name: key202Name, key: 'sk-canonical-202', status: key202Status, group_id: 9 } });
+    }
+    if (route === '/api/v1/keys/202' && request.method === 'PUT') {
+      key202Status = String(body.status);
+      return json(response, { code: 0, data: { id: 202, name: key202Name, key: 'sk-canonical-202', status: key202Status, group_id: 9 } });
+    }
+    if (route === '/api/v1/auth/logout') return json(response, { code: 0, data: {} });
+    return json(response, { code: 404, message: 'not found' }, 404);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert(address && typeof address === 'object');
+
+  const previous = {
+    state: process.env.OPL_STATE_DIR,
+    codex: process.env.CODEX_HOME,
+    home: process.env.HOME,
+    control: process.env.OPL_GATEWAY_CONTROL_BASE_URL,
+    nodeEnv: process.env.NODE_ENV,
+  };
+  process.env.OPL_STATE_DIR = stateDir;
+  process.env.CODEX_HOME = codexHome;
+  process.env.HOME = root;
+  process.env.NODE_ENV = 'test';
+  process.env.OPL_GATEWAY_CONTROL_BASE_URL = `http://127.0.0.1:${address.port}/api/v1`;
+
+  try {
+    // 1. Initial login + Codex activation provisions canonical key 117.
+    const initial = await loginOplGatewayAccount({ email: 'rename@example.test', password: 'secret' });
+    assert.equal(initial.gateway_account.status, 'connected');
+    await useOplGatewayForModelAccess();
+    const canonicalName = initial.gateway_account.managed_key?.name ?? '';
+    assert.ok(canonicalName);
+
+    // 2. Simulate user renaming key 117 in OPL Gateway; read-only refresh detects identity drift.
+    key117Name = 'AGI · Primary Codex (repurposed)';
+    await assert.rejects(() => refreshOplGatewayAccount(), /managed_key_identity_drift|renamed/i);
+    assert.equal(key117Status, 'active');
+
+    // 3. Repair recovers by creating canonical key 201 with a detached idempotency key without touching key 117.
+    const repaired = await repairOplGatewayAccount();
+    assert.equal(repaired.gateway_account.status, 'connected');
+    assert.equal(key117Status, 'active');
+    assert.equal(createRequests.length, 2);
+    assert.match(createRequests[1]!.idempotencyKey ?? '', /:after-117$/);
+    assert.equal(repaired.gateway_account.managed_key?.name, canonicalName);
+    assert.equal(readLocalCodexAccessState().model_access_source, 'opl_gateway');
+
+    // 4. Re-login when remote key 201 is also renamed detaches safely and provisions key 202.
+    key201Name = 'Custom · Key 201';
+    const relogin = await loginOplGatewayAccount({ email: 'rename@example.test', password: 'secret' });
+    assert.equal(relogin.gateway_account.status, 'connected');
+    assert.equal(createRequests.length, 3);
+    assert.match(createRequests[2]!.idempotencyKey ?? '', /:after-201$/);
+    assert.equal(key117Status, 'active');
+    assert.equal(key201Status, 'active');
+
+    // 5. Disconnect when active key 202 was renamed detaches locally without disabling any renamed key.
+    key202Name = 'Custom · Key 202';
+    const disconnected = await disconnectOplGatewayAccount();
+    assert.equal(disconnected.gateway_account.status, 'not_connected');
+    assert.equal(key117Status, 'active');
+    assert.equal(key201Status, 'active');
+    assert.equal(key202Status, 'active');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(root, { recursive: true, force: true });
+    for (const [key, value] of Object.entries(previous)) {
+      const envKey = key === 'state' ? 'OPL_STATE_DIR'
+        : key === 'codex' ? 'CODEX_HOME'
+          : key === 'home' ? 'HOME'
+            : key === 'control' ? 'OPL_GATEWAY_CONTROL_BASE_URL'
+              : 'NODE_ENV';
+      if (value === undefined) delete process.env[envKey];
+      else process.env[envKey] = value;
+    }
+  }
+});

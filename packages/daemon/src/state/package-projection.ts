@@ -231,10 +231,30 @@ export function projectPackageDirectory(
     if (pkg.origin !== 'external') availableActions.push(rowAction(uninstall, 'uninstall', { package_id: pkg.package_id }));
     const rawDescription = identity.description ?? identity.summary;
     const catalogEntry = catalog.entries.get(pkg.package_id);
-    const mergedDisplayNameI18n = {
-      ...(catalogEntry?.display_name_i18n ?? {}),
-      ...identity.name,
-    };
+    const presentOnDisk = filesPresent(pkg);
+    const managed = pkg.origin === 'opl' && pkg.install_mode === 'release';
+    const updateSource = managed ? store.getInstallSource(pkg.package_id) : null;
+    const hasOfficialSource = updateSource?.kind === 'official' && updateSource.package_id === pkg.package_id;
+    const officialRepository = isOfficialCatalogPackage(catalog, pkg.package_id, identity.repository);
+    const official = officialRepository || hasOfficialSource;
+    const catalogHasNewerVersion = Boolean(
+      catalogEntry?.selected_version
+      && semver.valid(catalogEntry.selected_version)
+      && semver.valid(pkg.version)
+      && semver.gt(catalogEntry.selected_version, pkg.version),
+    );
+    const preferCatalogName = Boolean(
+      catalogEntry && (official || !presentOnDisk) && (catalogHasNewerVersion || !presentOnDisk),
+    );
+    const catalogDisplayNameI18n: Record<string, string> = catalogEntry
+      ? {
+          ...(catalogEntry.display_name ? { 'en-US': catalogEntry.display_name } : {}),
+          ...(catalogEntry.display_name_i18n ?? {}),
+        }
+      : {};
+    const mergedDisplayNameI18n = preferCatalogName
+      ? { ...identity.name, ...catalogDisplayNameI18n }
+      : { ...catalogDisplayNameI18n, ...identity.name };
     const mergedDescriptionI18n: Record<string, string> = {
       ...(catalogEntry?.description_i18n ?? {}),
       ...(identity.summary ?? {}),
@@ -250,11 +270,6 @@ export function projectPackageDirectory(
       ].find(text => typeof text === 'string' && text.trim().length > 0 && !/^[\x00-\x7F]+$/.test(text.trim()));
       if (zhFallback) mergedDescriptionI18n['zh-CN'] = zhFallback.trim();
     }
-    const managed = pkg.origin === 'opl' && pkg.install_mode === 'release';
-    const updateSource = managed ? store.getInstallSource(pkg.package_id) : null;
-    const hasOfficialSource = updateSource?.kind === 'official' && updateSource.package_id === pkg.package_id;
-    const officialRepository = isOfficialCatalogPackage(catalog, pkg.package_id, identity.repository);
-    const official = officialRepository || hasOfficialSource;
     const selectedVersion = official && hasOfficialSource ? catalogEntry?.selected_version : undefined;
     const currentness = projectPackageCurrentness(pkg.package_id, pkg.version, selectedVersion ?? undefined);
     const hasUserFacingExtensionSurface = Boolean(
@@ -329,7 +344,7 @@ export function projectPackageDirectory(
       }
     });
     const requiredByPackageIds = requiredByMap.get(pkg.package_id) ?? [];
-    const files = enabled && filesPresent(pkg);
+    const files = enabled && presentOnDisk;
     const carrierSyncRequired = shouldSyncToCodex(pkg.manifest) || shouldSyncToAgy(pkg.manifest);
     const callable = files && missingDependencies.length === 0 && Boolean(
       pkg.manifest.provides?.contribution_handler || pkg.manifest.provides?.cli_extensions?.length

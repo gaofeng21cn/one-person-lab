@@ -1303,6 +1303,104 @@ export class PackService {
   reconcileOperations(): PackageOperationRecord[] {
     return this.store.reconcileOperations();
   }
+
+  /** Reconcile renamed, moved-to-sibling, removed, or in-place updated dev_link installs fail-open. */
+  async reconcileDevLinks(options: {
+    readonly syncCodex?: boolean;
+    readonly catalogRepositories?: ReadonlyMap<string, string>;
+  } = {}): Promise<{ relinked: string[]; unlinked: string[]; refreshed: string[] }> {
+    const relinked: string[] = [];
+    const unlinked: string[] = [];
+    const refreshed: string[] = [];
+    const linked = this.store.listInstalledPackages().filter((pkg) => pkg.install_mode === 'dev_link');
+
+    for (const pkg of linked) {
+      try {
+        let dirExists = false;
+        try {
+          dirExists = fs.existsSync(pkg.install_path) && fs.statSync(pkg.install_path).isDirectory();
+        } catch {
+          dirExists = false;
+        }
+
+        if (dirExists) {
+          try {
+            const { realRoot, manifest } = readPackageManifestFromDir(pkg.install_path);
+            if (manifest.identity.id !== pkg.package_id) continue;
+            const changed = manifest.identity.version !== pkg.version
+              || JSON.stringify(manifest.identity.name) !== JSON.stringify(pkg.manifest.identity.name)
+              || manifest.identity.repository !== pkg.manifest.identity.repository;
+            if (!changed) continue;
+            verifyManifestPathsExist(realRoot, manifest, { allowSymlinks: true });
+            await this.link({ dir: realRoot, syncCodex: options.syncCodex });
+            refreshed.push(pkg.package_id);
+          } catch {
+            // Keep incomplete or temporarily invalid checkouts visible rather than unlinking existing directories.
+          }
+          continue;
+        }
+
+        const parentDir = path.dirname(pkg.install_path);
+        if (!parentDir || parentDir === pkg.install_path) continue;
+        let parentExists = false;
+        try {
+          parentExists = fs.existsSync(parentDir) && fs.statSync(parentDir).isDirectory();
+        } catch {
+          parentExists = false;
+        }
+        // If parent directory itself is absent (e.g. unmounted volume or synthetic path), keep the record intact.
+        if (!parentExists) continue;
+
+        const matches: Array<{ realRoot: string }> = [];
+        for (const entry of fs.readdirSync(parentDir, { withFileTypes: true })) {
+          if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+          const candidatePath = path.join(parentDir, entry.name);
+          let candidateIsDir = entry.isDirectory();
+          if (!candidateIsDir && entry.isSymbolicLink()) {
+            try {
+              candidateIsDir = fs.statSync(candidatePath).isDirectory();
+            } catch {
+              candidateIsDir = false;
+            }
+          }
+          if (!candidateIsDir) continue;
+          if (!fs.existsSync(path.join(candidatePath, 'opl-package.json'))) continue;
+          try {
+            const { realRoot, manifest } = readPackageManifestFromDir(candidatePath);
+            if (manifest.identity.id !== pkg.package_id) continue;
+            verifyManifestPathsExist(realRoot, manifest, { allowSymlinks: true });
+            if (!matches.some((item) => item.realRoot === realRoot)) {
+              matches.push({ realRoot });
+            }
+          } catch {
+            // Skip sibling folders that are not valid matching packages.
+          }
+        }
+
+        let targetRoot: string | null = matches.length === 1 ? matches[0]!.realRoot : null;
+        if (!targetRoot && matches.length > 1) {
+          const catalogRepo = options.catalogRepositories?.get(pkg.package_id);
+          const repoBasename = catalogRepo?.split('/').filter(Boolean).pop()?.toLowerCase();
+          if (repoBasename) {
+            const repoMatches = matches.filter((m) => path.basename(m.realRoot).toLowerCase() === repoBasename);
+            if (repoMatches.length === 1) targetRoot = repoMatches[0]!.realRoot;
+          }
+        }
+
+        if (targetRoot) {
+          await this.link({ dir: targetRoot, syncCodex: options.syncCodex });
+          relinked.push(pkg.package_id);
+        } else if (matches.length === 0) {
+          await this.unlink({ packageId: pkg.package_id });
+          unlinked.push(pkg.package_id);
+        }
+      } catch {
+        // Reconciliation must remain fail-open per package.
+      }
+    }
+
+    return { relinked, unlinked, refreshed };
+  }
 }
 
 export function createPackService(options: CreatePackServiceOptions): PackService {
