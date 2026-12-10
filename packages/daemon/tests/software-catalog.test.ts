@@ -553,3 +553,102 @@ test('projectPackageDirectory falls back to Chinese summary when description zh-
   assert.equal(entry?.description_i18n?.['zh-CN'], '医学研究选题、文献分析与论文写作。');
   assert.equal(entry?.description_i18n?.['en-US'], 'Installs the MedAutoScience domain pack.');
 });
+
+test('projectPackageDirectory prefers newer catalog display name for renamed official releases and missing paths', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'opl-pkg-rename-display-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const renamedCatalogEntry = {
+    package_id: 'rca',
+    software_type: 'agent',
+    version: '0.3.19',
+    visibility: 'public' as const,
+    manifest: {
+      package_id: 'rca',
+      source_repo: 'https://github.com/gaofeng21cn/opl-slideforge.git',
+      display_name: 'OPL SlideForge',
+      presentation: {
+        display_name_i18n: { 'zh-CN': 'OPL SlideForge', 'en-US': 'OPL SlideForge' },
+        description_i18n: { 'en-US': 'SlideForge presentation agent' },
+      },
+      codex_surface: {
+        configured_codex_plugin_carrier: { publication_ref: 'ghcr.io/gaofeng21cn/one-person-lab-packages/rca:stable' },
+      },
+    },
+  };
+  const changed = Promise.withResolvers<void>();
+  const catalog = new OfficialSoftwareCatalog(changed.resolve, {
+    runtimeRoot: null,
+    fetchImpl: async () => Response.json({
+      schema_version: 'opl_software_catalog_index.v1',
+      catalog_id: 'public-registry:opl',
+      packages: [renamedCatalogEntry],
+    }),
+  });
+  catalog.read();
+  await changed.promise;
+
+  // Case A: official release installed before rename (v0.3.13 "RedCube AI", newer catalog 0.3.19 "OPL SlideForge")
+  const releaseDir = writeMinimalV2Package(path.join(root, 'release-rca'), {
+    id: 'rca',
+    version: '0.3.13',
+    intent: 'agent',
+    extraManifest: {
+      identity: {
+        id: 'rca',
+        version: '0.3.13',
+        intent: 'agent',
+        name: { 'zh-CN': 'RedCube AI', 'en-US': 'RedCube AI' },
+        repository: 'https://github.com/gaofeng21cn/redcube-ai',
+        publisher: 'One Person Lab',
+        summary: { 'zh-CN': '演示生成', 'en-US': 'Presentation' },
+      },
+    },
+  });
+  const releaseManifest = readPackageManifestFromDir(releaseDir).manifest;
+  const releaseProjected = projectPackageDirectory(
+    [{
+      package_id: 'rca',
+      version: '0.3.13',
+      intent: 'agent',
+      origin: 'opl',
+      install_mode: 'release',
+      install_path: releaseDir,
+      content_digest: 'sha256:' + '4'.repeat(64),
+      manifest: releaseManifest,
+      manifest_json: JSON.stringify(releaseManifest),
+      enabled: true,
+      carrier_synced: true,
+      codex_synced: true,
+    }],
+    { enabled: new Map(), shortcuts: new Map() },
+    catalog.read(),
+    { getInstallSource: () => ({ kind: 'official', package_id: 'rca' }) },
+  );
+  const releaseRow = releaseProjected.directory.entries.find((item) => item.package_id === 'rca');
+  assert.equal(releaseRow?.display_name, 'OPL SlideForge');
+  assert.equal(releaseRow?.display_name_i18n?.['zh-CN'], 'OPL SlideForge');
+
+  // Case B: local dev_link whose path is missing on disk falls back to catalog name when catalog exists
+  const devMissingProjected = projectPackageDirectory(
+    [{
+      package_id: 'rca',
+      version: '0.3.13',
+      intent: 'agent',
+      origin: 'local_dev',
+      install_mode: 'dev_link',
+      install_path: path.join(root, 'does-not-exist'),
+      content_digest: 'sha256:' + '5'.repeat(64),
+      manifest: releaseManifest,
+      manifest_json: JSON.stringify(releaseManifest),
+      enabled: true,
+      carrier_synced: true,
+      codex_synced: true,
+    }],
+    { enabled: new Map(), shortcuts: new Map() },
+    catalog.read(),
+    { getInstallSource: () => null },
+  );
+  const missingRow = devMissingProjected.directory.entries.find((item) => item.package_id === 'rca');
+  assert.equal(missingRow?.display_name, 'OPL SlideForge');
+});

@@ -35,6 +35,7 @@ function writeSamplePkg(
     id?: string;
     version?: string;
     intent?: 'agent' | 'app' | 'extension' | 'channel';
+    name?: { 'zh-CN': string; 'en-US': string };
     extraSkillText?: string;
     ui?: Record<string, unknown>;
     providesExtra?: Record<string, unknown>;
@@ -55,7 +56,7 @@ function writeSamplePkg(
       id,
       version,
       intent: overrides.intent ?? 'extension',
-      name: { 'zh-CN': id, 'en-US': id },
+      name: overrides.name ?? { 'zh-CN': id, 'en-US': id },
       summary: { 'zh-CN': `${id} 摘要`, 'en-US': `${id} summary` },
       publisher: 'one-person-lab',
       icon: 'assets/icon.png',
@@ -802,6 +803,69 @@ test('PackService SQLite lifecycle: install, update invalidating Connect grants,
     } finally {
       await new Promise<void>((resolve) => oversizedRangeServer.close(() => resolve()));
     }
+
+    db.close();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('PackService.reconcileDevLinks relinks renamed sibling dirs, refreshes in-place manifests, unlinks deleted ones, and skips unmounted parents', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-pack-reconcile-'));
+  const stateDir = path.join(tmpDir, 'state');
+  const marketplaceRoot = path.join(tmpDir, 'marketplace');
+  const workspaceDir = path.join(tmpDir, 'workspace');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(workspaceDir, { recursive: true });
+
+  const db = openSqliteStore(path.join(stateDir, 'opl.db'));
+  const pack = createPackService({ db, stateDir, marketplaceRoot });
+  const trustedApp = createClientContext({ client_kind: 'opl_app', session_id: 'sess-reconcile' });
+
+  try {
+    // 1. Renamed folder under the same parent workspace (redcube-ai -> opl-slideforge)
+    const oldDir = path.join(workspaceDir, 'redcube-ai');
+    writeSamplePkg(oldDir, { id: 'rca', version: '0.3.13', name: { 'zh-CN': 'RedCube AI', 'en-US': 'RedCube AI' } });
+    await pack.link({ dir: oldDir, syncCodex: false, clientContext: trustedApp });
+
+    const newDir = path.join(workspaceDir, 'opl-slideforge');
+    fs.renameSync(oldDir, newDir);
+    writeSamplePkg(newDir, { id: 'rca', version: '0.3.19', name: { 'zh-CN': 'OPL SlideForge', 'en-US': 'OPL SlideForge' } });
+
+    // 2. Deleted dev_link whose parent workspace still exists
+    const deletedDir = path.join(workspaceDir, 'gone-pack');
+    writeSamplePkg(deletedDir, { id: 'gone-pack', version: '0.1.0' });
+    await pack.link({ dir: deletedDir, syncCodex: false, clientContext: trustedApp });
+    fs.rmSync(deletedDir, { recursive: true, force: true });
+
+    // 3. Dead dev_link whose parent directory does not exist (unmounted volume) -> preserved
+    const offlineParent = path.join(tmpDir, 'offline-volume');
+    const offlineDir = path.join(offlineParent, 'offline-pack');
+    writeSamplePkg(offlineDir, { id: 'offline-pack', version: '0.1.0' });
+    await pack.link({ dir: offlineDir, syncCodex: false, clientContext: trustedApp });
+    fs.rmSync(offlineParent, { recursive: true, force: true });
+
+    // 4. In-place updated dev_link manifest
+    const inplaceDir = path.join(workspaceDir, 'inplace-pack');
+    writeSamplePkg(inplaceDir, { id: 'inplace-pack', version: '1.0.0', name: { 'zh-CN': '旧名', 'en-US': 'Old Name' } });
+    await pack.link({ dir: inplaceDir, syncCodex: false, clientContext: trustedApp });
+    writeSamplePkg(inplaceDir, { id: 'inplace-pack', version: '1.0.1', name: { 'zh-CN': '新名', 'en-US': 'New Name' } });
+
+    const result = await pack.reconcileDevLinks({ syncCodex: false });
+    assert.deepEqual(result.relinked, ['rca']);
+    assert.deepEqual(result.unlinked, ['gone-pack']);
+    assert.deepEqual(result.refreshed, ['inplace-pack']);
+
+    const rca = pack.inspect('rca');
+    assert.equal(rca?.version, '0.3.19');
+    assert.equal(rca?.manifest.identity.name['en-US'], 'OPL SlideForge');
+    assert.equal(fs.realpathSync(rca?.install_path ?? ''), fs.realpathSync(newDir));
+
+    assert.equal(pack.inspect('gone-pack'), null);
+    assert.ok(pack.inspect('offline-pack'));
+    const inplace = pack.inspect('inplace-pack');
+    assert.equal(inplace?.version, '1.0.1');
+    assert.equal(inplace?.manifest.identity.name['en-US'], 'New Name');
 
     db.close();
   } finally {
