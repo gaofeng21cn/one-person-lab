@@ -101,6 +101,8 @@ const HUMAN_GATE_DECISION_MAP: Readonly<
   approved: { stageStatus: 'queued', taskStatus: 'active' },
   proceed: { stageStatus: 'queued', taskStatus: 'active' },
   continue: { stageStatus: 'queued', taskStatus: 'active' },
+  retry_stage: { stageStatus: 'queued', taskStatus: 'active' },
+  resume_with_note: { stageStatus: 'queued', taskStatus: 'active' },
   reject: { stageStatus: 'cancelled', taskStatus: 'cancelled' },
   rejected: { stageStatus: 'cancelled', taskStatus: 'cancelled' },
   deny: { stageStatus: 'cancelled', taskStatus: 'cancelled' },
