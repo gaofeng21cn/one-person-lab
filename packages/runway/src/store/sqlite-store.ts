@@ -94,6 +94,21 @@ const ATTEMPT_COLUMNS =
 const SCHEDULE_COLUMNS =
   'schedule_id, workspace_id, agent_id, cron_expr, timezone, overlap_policy, payload_json, enabled, next_run_at, last_run_at, last_task_id, buffered_pending, last_status, updated_at';
 
+const HUMAN_GATE_DECISION_MAP: Readonly<
+  Record<string, { readonly stageStatus: StageRunStatus; readonly taskStatus: TaskStatus }>
+> = {
+  approve: { stageStatus: 'queued', taskStatus: 'active' },
+  approved: { stageStatus: 'queued', taskStatus: 'active' },
+  proceed: { stageStatus: 'queued', taskStatus: 'active' },
+  continue: { stageStatus: 'queued', taskStatus: 'active' },
+  reject: { stageStatus: 'cancelled', taskStatus: 'cancelled' },
+  rejected: { stageStatus: 'cancelled', taskStatus: 'cancelled' },
+  deny: { stageStatus: 'cancelled', taskStatus: 'cancelled' },
+  denied: { stageStatus: 'cancelled', taskStatus: 'cancelled' },
+  cancel: { stageStatus: 'cancelled', taskStatus: 'cancelled' },
+  pause: { stageStatus: 'paused_by_human', taskStatus: 'paused_by_human' },
+};
+
 const TERMINAL_STAGE_STATUSES = new Set<StageRunStatus>(['completed', 'failed', 'cancelled']);
 
 export class SqliteRunwayStore implements RunwayStore {
@@ -778,6 +793,20 @@ export class SqliteRunwayStore implements RunwayStore {
     return txOut;
   }
 
+  #derivePostControlTaskStatus(taskId: string, fallback: TaskStatus = 'active'): TaskStatus {
+    const stages = this.listStageRuns(taskId);
+    if (stages.some((s) => s.status === 'paused_by_human')) {
+      return 'paused_by_human';
+    }
+    const hasActiveNonGateWork = stages.some(
+      (s) => s.status === 'running' || s.status === 'awaiting_review' || s.status === 'repair_required',
+    );
+    if (!hasActiveNonGateWork && stages.some((s) => s.status === 'human_gate')) {
+      return 'awaiting_human';
+    }
+    return fallback;
+  }
+
   pauseTaskAtomic(input: PauseTaskInput): TaskControlResult {
     const wasInTx = this.#db.isTransaction;
     const ts = this.#nowIso();
@@ -801,6 +830,7 @@ export class SqliteRunwayStore implements RunwayStore {
           'UPDATE tasks SET status = \'paused_by_human\', revision = revision + 1, updated_at = ? WHERE task_id = ?',
         )
         .run(ts, input.task_id);
+      // Preserve stages already waiting at 'human_gate' (and their human_gate_json) so pause+resume never bypasses a gate.
       this.#db
         .prepare(
           `UPDATE stage_runs SET status = CASE WHEN EXISTS (
@@ -809,7 +839,7 @@ export class SqliteRunwayStore implements RunwayStore {
                AND reviewer.role = 'reviewer' AND producer.stage_run_id = stage_runs.stage_run_id
            ) THEN 'awaiting_review' ELSE 'paused_by_human' END,
              revision = revision + 1, updated_at = ?
-           WHERE task_id = ? AND status IN ('queued', 'running', 'repair_required', 'human_gate')`,
+           WHERE task_id = ? AND status IN ('queued', 'running', 'repair_required')`,
         )
         .run(ts, input.task_id);
 
@@ -860,21 +890,24 @@ export class SqliteRunwayStore implements RunwayStore {
         );
       }
 
+      // Converge lingering running attempts on paused or paused-reviewer stages without clearing human_gate stages.
       this.#db
         .prepare(
-          'UPDATE tasks SET status = \'active\', revision = revision + 1, updated_at = ? WHERE task_id = ?',
-        )
-        .run(ts, input.task_id);
-      this.#db
-        .prepare(
-          'UPDATE attempts SET status = \'interrupted\', finished_at = ?, error_json = ? WHERE status = \'running\' AND stage_run_id IN (SELECT stage_run_id FROM stage_runs WHERE task_id = ? AND status IN (\'paused_by_human\', \'human_gate\'))',
+          'UPDATE attempts SET status = \'interrupted\', finished_at = ?, error_json = ? WHERE status = \'running\' AND stage_run_id IN (SELECT stage_run_id FROM stage_runs WHERE task_id = ? AND status IN (\'paused_by_human\', \'awaiting_review\'))',
         )
         .run(ts, JSON.stringify({ code: 'paused_by_human_resumed' }), input.task_id);
       this.#db
         .prepare(
-          'UPDATE stage_runs SET status = \'queued\', human_gate_json = NULL, revision = revision + 1, updated_at = ? WHERE task_id = ? AND status IN (\'paused_by_human\', \'human_gate\')',
+          'UPDATE stage_runs SET status = \'queued\', revision = revision + 1, updated_at = ? WHERE task_id = ? AND status = \'paused_by_human\'',
         )
         .run(ts, input.task_id);
+
+      const nextTaskStatus = this.#derivePostControlTaskStatus(input.task_id, 'active');
+      this.#db
+        .prepare(
+          'UPDATE tasks SET status = ?, revision = revision + 1, updated_at = ? WHERE task_id = ?',
+        )
+        .run(nextTaskStatus, ts, input.task_id);
 
       const ledgerEntry = appendEntryWithDb(this.#db, {
         task_id: input.task_id,
@@ -890,19 +923,19 @@ export class SqliteRunwayStore implements RunwayStore {
       });
 
       const after = this.getTask(input.task_id);
-      return { after, ledgerEntry };
+      return { after, ledgerEntry, nextTaskStatus };
     });
 
     this.#emitAfterTx(wasInTx, {
       mutate: true,
-      runway: [{ kind: 'task_resumed', task_id: input.task_id, status: 'active' }],
+      runway: [{ kind: 'task_resumed', task_id: input.task_id, status: txOut.nextTaskStatus }],
       ledger: [txOut.ledgerEntry],
     });
 
     return {
       ok: true,
       task_id: input.task_id,
-      status: 'active',
+      status: txOut.nextTaskStatus,
       task: txOut.after.task,
       stage_runs: txOut.after.stage_runs,
       ledger_entry: txOut.ledgerEntry,
@@ -1000,18 +1033,15 @@ export class SqliteRunwayStore implements RunwayStore {
       }
 
       const normalizedDecision = input.decision.trim().toLowerCase();
-      const nextStageStatus: StageRunStatus =
-        normalizedDecision === 'reject' || normalizedDecision === 'cancel'
-          ? 'cancelled'
-          : normalizedDecision === 'pause'
-            ? 'paused_by_human'
-            : 'queued';
-      const nextTaskStatus: TaskStatus =
-        normalizedDecision === 'reject' || normalizedDecision === 'cancel'
-          ? 'cancelled'
-          : normalizedDecision === 'pause'
-            ? 'paused_by_human'
-            : 'active';
+      const mappedDecision = HUMAN_GATE_DECISION_MAP[normalizedDecision];
+      if (!mappedDecision) {
+        throw new RunwayError(
+          'INVALID_INPUT',
+          `Unsupported human gate decision '${input.decision}'. Expected approve, reject, cancel, or pause.`,
+          { stage_run_id: sr.stage_run_id, decision: input.decision },
+        );
+      }
+      const nextStageStatus: StageRunStatus = mappedDecision.stageStatus;
 
       const targetRev = input.expected_revision ?? sr.revision;
       const isTerminal = TERMINAL_STAGE_STATUSES.has(nextStageStatus);
@@ -1049,6 +1079,11 @@ export class SqliteRunwayStore implements RunwayStore {
           )
           .run(ts, sr.stage_run_id);
       }
+
+      const nextTaskStatus: TaskStatus =
+        mappedDecision.taskStatus === 'active'
+          ? this.#derivePostControlTaskStatus(sr.task_id, 'active')
+          : mappedDecision.taskStatus;
 
       this.#db
         .prepare('UPDATE tasks SET status = ?, revision = revision + 1, updated_at = ? WHERE task_id = ?')

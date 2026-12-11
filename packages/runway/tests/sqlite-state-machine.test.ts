@@ -437,3 +437,114 @@ test('Regression (E2E-M4/M6 2c): resolveHumanGateAtomic checks expected_revision
   const errInvalidTask = new RunwayError('INVALID_TASK_STATE', 'invalid task state');
   assert.equal(errInvalidTask.rpcCode, -32602);
 });
+
+test('Regression (SM-008 & SM-009): pause/resume never bypasses human_gate, converges reviewer attempts, and resolveHumanGateAtomic fails closed', (t) => {
+  const env = createRunwayTestEnv();
+  t.after(() => env.cleanup());
+
+  // 1. SM-008: pauseTaskAtomic + resumeTaskAtomic MUST preserve human_gate and human_gate_json
+  const gatedBundle = env.store.createTask({
+    workspace_id: env.workspaceId,
+    agent_id: 'mas',
+    title: 'Human Gate Sovereignty',
+    goal_prompt: 'Pause and resume must never bypass human_gate',
+    stages: [
+      { stage_id: 'gate_stage', executor_id: 'codex' },
+      { stage_id: 'followup_stage', executor_id: 'codex' },
+    ],
+  });
+  const gateSr = gatedBundle.stage_runs[0]!;
+  const followupSr = gatedBundle.stage_runs[1]!;
+  const gatePayload = JSON.stringify({ question: 'Confirm clinical parameter override?' });
+
+  const committedGate = env.store.commitStageTransitionAtomic({
+    stage_run_id: gateSr.stage_run_id,
+    expected_revision: gateSr.revision,
+    next_stage_status: 'human_gate',
+    human_gate_json: gatePayload,
+    task_status: 'awaiting_human',
+  });
+  assert.equal(committedGate.stage_run.status, 'human_gate');
+
+  const paused = env.store.pauseTaskAtomic({
+    task_id: gatedBundle.task_id,
+    reason: 'shift handoff',
+  });
+  assert.equal(paused.status, 'paused_by_human');
+  assert.equal(env.store.getStageRun(gateSr.stage_run_id).status, 'human_gate');
+  assert.equal(env.store.getStageRun(gateSr.stage_run_id).human_gate_json, gatePayload);
+  assert.equal(env.store.getStageRun(followupSr.stage_run_id).status, 'paused_by_human');
+
+  const resumed = env.store.resumeTaskAtomic({
+    task_id: gatedBundle.task_id,
+    reason: 'shift resumed',
+  });
+  assert.equal(resumed.status, 'awaiting_human');
+  assert.equal(env.store.getTask(gatedBundle.task_id).status, 'awaiting_human');
+  assert.equal(env.store.getStageRun(gateSr.stage_run_id).status, 'human_gate');
+  assert.equal(env.store.getStageRun(gateSr.stage_run_id).human_gate_json, gatePayload);
+  assert.equal(env.store.getStageRun(followupSr.stage_run_id).status, 'queued');
+  assert.equal(env.store.claimNextQueuedStage(gatedBundle.task_id), null);
+
+  // 2. SM-009: resolveHumanGateAtomic fails closed on unrecognized decisions without mutating revision or ledger
+  const gateRevBefore = env.store.getStageRun(gateSr.stage_run_id).revision;
+  const ledgerCountBefore = queryTimeline(env.db, { task_id: gatedBundle.task_id }).length;
+  for (const invalidDecision of ['maybe', 'approv', 'hold', 'skip']) {
+    assert.throws(
+      () =>
+        env.store.resolveHumanGateAtomic({
+          stage_run_id: gateSr.stage_run_id,
+          decision: invalidDecision,
+        }),
+      (err: unknown) => err instanceof RunwayError && err.code === 'INVALID_INPUT',
+    );
+  }
+  assert.equal(env.store.getStageRun(gateSr.stage_run_id).status, 'human_gate');
+  assert.equal(env.store.getStageRun(gateSr.stage_run_id).revision, gateRevBefore);
+  assert.equal(queryTimeline(env.db, { task_id: gatedBundle.task_id }).length, ledgerCountBefore);
+
+  // Explicit 'approved' resolves the gate and unlocks the task
+  const resolved = env.store.resolveHumanGateAtomic({
+    stage_run_id: gateSr.stage_run_id,
+    decision: 'approved',
+    actor_id: 'human_pi',
+  });
+  assert.equal(resolved.status, 'queued');
+  assert.equal(env.store.getTask(gatedBundle.task_id).status, 'active');
+  assert.equal(env.store.claimNextQueuedStage(gatedBundle.task_id)?.stage_run_id, gateSr.stage_run_id);
+
+  // 3. SM-008b: pause + resume while reviewer attempt is running interrupts the reviewer attempt while preserving awaiting_review
+  const revBundle = env.store.createTask({
+    workspace_id: env.workspaceId,
+    title: 'Reviewer Pause Convergence',
+    goal_prompt: 'Converge running reviewer attempt on resume',
+  });
+  const revSr = revBundle.stage_runs[0]!;
+  const prodAtt = env.store.createAttempt({
+    stage_run_id: revSr.stage_run_id,
+    expected_stage_revision: revSr.revision,
+    role: 'producer',
+    executor_id: 'codex',
+    lease_expires_at: new Date(Date.now() + 60_000).toISOString(),
+  });
+  const awaitingRev = env.store.commitStageTransitionAtomic({
+    stage_run_id: revSr.stage_run_id,
+    expected_revision: prodAtt.stage_run.revision,
+    next_stage_status: 'awaiting_review',
+    attempt_update: { attempt_id: prodAtt.attempt.attempt_id, status: 'succeeded' },
+  });
+  const reviewerAtt = env.store.createAttempt({
+    stage_run_id: revSr.stage_run_id,
+    expected_stage_revision: awaitingRev.stage_run.revision,
+    role: 'reviewer',
+    reviewed_attempt_id: prodAtt.attempt.attempt_id,
+    executor_id: 'codex',
+    lease_expires_at: new Date(Date.now() + 60_000).toISOString(),
+  });
+  env.store.pauseTaskAtomic({ task_id: revBundle.task_id, reason: 'pause reviewer' });
+  assert.equal(env.store.getStageRun(revSr.stage_run_id).status, 'awaiting_review');
+  env.store.resumeTaskAtomic({ task_id: revBundle.task_id, reason: 'resume reviewer' });
+  assert.equal(env.store.getAttempt(reviewerAtt.attempt.attempt_id).status, 'interrupted');
+  assert.equal(env.store.getStageRun(revSr.stage_run_id).status, 'awaiting_review');
+});
+

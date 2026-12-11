@@ -337,7 +337,7 @@ export interface ScheduleTickOutcome {
 export type RunwayChangedEvent =
   | { readonly kind: 'task_created'; readonly task_id: string; readonly status: TaskStatus }
   | { readonly kind: 'task_paused'; readonly task_id: string; readonly status: 'paused_by_human' }
-  | { readonly kind: 'task_resumed'; readonly task_id: string; readonly status: 'active' }
+  | { readonly kind: 'task_resumed'; readonly task_id: string; readonly status: TaskStatus }
   | { readonly kind: 'task_cancelled'; readonly task_id: string; readonly status: 'cancelled' }
   | {
       readonly kind: 'stage_transitioned';
