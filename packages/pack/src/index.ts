@@ -288,7 +288,13 @@ export {
   type CloudSoftwareEntitlementsResult,
   type CloudSoftwareEntitlementsStatus,
 } from './distribution/cloud-software-entitlements.ts';
-export { preparePrivatePackageSourceCredential, probePrivatePackageSourceIdentity, resolvePrivatePackageAuthHeader } from './distribution/private-package-source-provider.ts';
+export {
+  clearPrivatePackageCredentialCache,
+  preparePrivatePackageSourceCredential,
+  probePrivatePackageSourceIdentity,
+  resolvePrivatePackageAuthHeader,
+  resolvePrivatePackageAuthHeaderAsync,
+} from './distribution/private-package-source-provider.ts';
 export { ensurePackage, type ResolvedPackageForInstall } from './lifecycle/ensure-package.ts';
 
 export {

@@ -14,15 +14,15 @@ import {
   type OfficialPackageCatalogEntry,
   type OfficialPackageCatalogOptions,
 } from './official-package-catalog.ts';
-import { resolvePrivatePackageAuthHeader } from './private-package-source-provider.ts';
+import { resolvePrivatePackageAuthHeaderAsync } from './private-package-source-provider.ts';
 import { readConfiguredPrivatePackageHandle } from './private-package-source-store.ts';
 import { stageOfficialPackageArchive, stageOfficialPackageSource } from './stage-official-source.ts';
 
-function resolveAuthorizedHeader(
+async function resolveAuthorizedHeader(
   entry: OfficialPackageCatalogEntry,
   packageId: string,
   options: { readonly db?: SqliteDb; readonly resolveAuthHeader?: (sourceId: string) => string | null },
-): string | undefined {
+): Promise<string | undefined> {
   if (entry.visibility !== 'authorized_only') return undefined;
   const sourceId = officialPackagePrivateSourceId(entry);
   if (!sourceId) {
@@ -30,7 +30,7 @@ function resolveAuthorizedHeader(
   }
   const authHeader = options.resolveAuthHeader
     ? options.resolveAuthHeader(sourceId)
-    : options.db ? resolvePrivatePackageAuthHeader(readConfiguredPrivatePackageHandle(options.db, sourceId)) : null;
+    : options.db ? await resolvePrivatePackageAuthHeaderAsync(readConfiguredPrivatePackageHandle(options.db, sourceId)) : null;
   if (!authHeader) {
     throw new PackError(
       'PACK_DOWNLOAD_FAILED',
@@ -41,14 +41,14 @@ function resolveAuthorizedHeader(
   return authHeader;
 }
 
-function hasConfiguredFallbackAuth(
+async function hasConfiguredFallbackAuth(
   entry: OfficialPackageCatalogEntry,
   options: { readonly db?: SqliteDb; readonly resolveAuthHeader?: (sourceId: string) => string | null },
-): boolean {
+): Promise<boolean> {
   const sourceId = officialPackagePrivateSourceId(entry);
   if (!sourceId) return false;
   if (options.resolveAuthHeader) return Boolean(options.resolveAuthHeader(sourceId));
-  return Boolean(options.db && resolvePrivatePackageAuthHeader(readConfiguredPrivatePackageHandle(options.db, sourceId)));
+  return Boolean(options.db && await resolvePrivatePackageAuthHeaderAsync(readConfiguredPrivatePackageHandle(options.db, sourceId)));
 }
 
 export type CloudEntitledArchiveDownloader = (input: {
@@ -130,9 +130,9 @@ export function createOfficialPackageResolver(
     const cloudAvailable = allowAuthorizedOnly && Boolean(
       options.downloadEntitledArchive && (options.hasCloudSession ? options.hasCloudSession() : true),
     );
-    const hasFallback = allowAuthorizedOnly && hasConfiguredFallbackAuth(entry, options);
+    const hasFallback = allowAuthorizedOnly && await hasConfiguredFallbackAuth(entry, options);
     if (allowAuthorizedOnly && !cloudAvailable && !hasFallback) {
-      resolveAuthorizedHeader(entry, packageId, options);
+      await resolveAuthorizedHeader(entry, packageId, options);
     }
     const source = officialPackageInstallSource(entry, null, { allowAuthorizedOnly });
     const release = await readOfficialV2Source(entry, options.fetchImpl, operation?.signal, {
@@ -169,7 +169,7 @@ export function createOfficialPackageResolver(
         }
       }
     }
-    const authHeader = resolveAuthorizedHeader(entry, packageId, options);
+    const authHeader = await resolveAuthorizedHeader(entry, packageId, options);
     return stageOfficialPackageSource(
       { ...source, expected_digest: release?.archiveDigest },
       release, options.fetchImpl, authHeader, stageOptions,

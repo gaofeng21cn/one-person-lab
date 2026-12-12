@@ -24,9 +24,14 @@ const EXPECTED_TABLES = [
 
 const EXPECTED_INDEXES = [
   'idx_attempts_live',
+  'idx_attempts_stage_run',
   'idx_grants_lookup',
   'idx_ledger_task',
+  'idx_package_ops_package_created',
+  'idx_package_ops_status_updated',
   'idx_stage_runs_task',
+  'idx_tasks_created',
+  'idx_tasks_workspace_status_created',
 ];
 
 test('openSqliteStore configures WAL, DQS=0, foreign_keys, and busy_timeout', () => {
@@ -51,19 +56,19 @@ test('openSqliteStore configures WAL, DQS=0, foreign_keys, and busy_timeout', ()
   }
 });
 
-test('runMigrations creates all 13 tables, 4 indexes, trigger, and is idempotent', () => {
+test('runMigrations creates all 13 tables, 9 indexes, trigger, uses indexed plans, and is idempotent', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'core-mig-'));
   const dbPath = path.join(tmpDir, 'opl.db');
   const db = openSqliteStore(dbPath);
   try {
     const first = runMigrations(db);
-    assert.deepEqual(first.applied, [1, 1001]);
+    assert.deepEqual(first.applied, [1, 1001, 1005]);
     assert.deepEqual(first.skipped, []);
-    assert.equal(first.current_version, 1001);
+    assert.equal(first.current_version, 1005);
 
     const second = runMigrations(db);
     assert.deepEqual(second.applied, []);
-    assert.deepEqual(second.skipped, [1, 1001]);
+    assert.deepEqual(second.skipped, [1, 1001, 1005]);
 
     const tables = db
       .prepare(
@@ -85,6 +90,22 @@ test('runMigrations creates all 13 tables, 4 indexes, trigger, and is idempotent
       EXPECTED_INDEXES,
     );
 
+    // Verify EXPLAIN QUERY PLAN uses the hot polling & FK indexes
+    const attemptPlan = db
+      .prepare('EXPLAIN QUERY PLAN SELECT * FROM attempts WHERE stage_run_id = ? ORDER BY attempt_no ASC')
+      .all('sr-1') as Array<{ detail: string }>;
+    assert.ok(attemptPlan.some((r) => r.detail.includes('idx_attempts_stage_run')));
+
+    const taskPlan = db
+      .prepare('EXPLAIN QUERY PLAN SELECT * FROM tasks WHERE workspace_id = ? AND status = ? ORDER BY created_at DESC LIMIT 20')
+      .all('ws-1', 'active') as Array<{ detail: string }>;
+    assert.ok(taskPlan.some((r) => r.detail.includes('idx_tasks_workspace_status_created')));
+
+    const pkgOpPlan = db
+      .prepare('EXPLAIN QUERY PLAN SELECT * FROM package_operations WHERE status = ? ORDER BY updated_at DESC LIMIT 20')
+      .all('queued') as Array<{ detail: string }>;
+    assert.ok(pkgOpPlan.some((r) => r.detail.includes('idx_package_ops_status_updated')));
+
     const cols = db.prepare('PRAGMA table_info(installed_packages)').all() as Array<{ name: string }>;
     assert.ok(cols.some((c) => c.name === 'carrier_synced'));
 
@@ -97,8 +118,8 @@ test('runMigrations creates all 13 tables, 4 indexes, trigger, and is idempotent
       },
     ]);
     assert.deepEqual(third.applied, [1002]);
-    assert.deepEqual(third.skipped, [1, 1001]);
-    assert.equal(third.current_version, 1002);
+    assert.deepEqual(third.skipped, [1, 1001, 1005]);
+    assert.equal(third.current_version, 1005);
   } finally {
     db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -116,7 +137,7 @@ test('migrating a pre-update-source database preserves existing installs with an
       VALUES ('installed-before-migration', '1.2.0', 'app', 'opl', 'release', '/example/package',
         'test-digest', '{}', 0, 0, '2026-01-01', '2026-01-01');
     `);
-    assert.deepEqual(runMigrations(db).applied, [1001]);
+    assert.deepEqual(runMigrations(db).applied, [1001, 1005]);
     const row = db.prepare('SELECT version, enabled, update_source_json FROM installed_packages').get();
     assert.equal(row?.version, '1.2.0');
     assert.equal(row?.enabled, 0);

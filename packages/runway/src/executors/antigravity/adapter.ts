@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -31,10 +31,92 @@ export interface AntigravityExecutorAdapterOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly gracefulInterruptMs?: number;
   readonly spoolDir?: string;
+  readonly healthCacheTtlMs?: number;
+}
+
+interface ProbeOutcome {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly errorMessage?: string;
+}
+
+function runAsyncProbe(
+  binaryPath: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+): Promise<ProbeOutcome> {
+  return new Promise((resolve) => {
+    const maxBytes = 256 * 1024;
+    let stdout = '';
+    let stderr = '';
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    let timedOut = false;
+
+    const child = spawn(binaryPath, [...args], {
+      env,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const finish = (outcome: ProbeOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(outcome);
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      void terminateProcessGroup(child.pid, 500).finally(() => {
+        finish({
+          status: null,
+          stdout,
+          stderr,
+          errorMessage: `probe timed out after ${timeoutMs}ms`,
+        });
+      });
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (stdoutBytes >= maxBytes) return;
+      const slice = chunk.subarray(0, maxBytes - stdoutBytes);
+      stdoutBytes += slice.length;
+      stdout += slice.toString('utf8');
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderrBytes >= maxBytes) return;
+      const slice = chunk.subarray(0, maxBytes - stderrBytes);
+      stderrBytes += slice.length;
+      stderr += slice.toString('utf8');
+    });
+    child.once('error', (err) => {
+      finish({
+        status: null,
+        stdout,
+        stderr,
+        errorMessage: err.message,
+      });
+    });
+    child.once('close', (code) => {
+      if (timedOut) return;
+      finish({
+        status: code,
+        stdout,
+        stderr,
+      });
+    });
+  });
 }
 
 export class AntigravityExecutorAdapter implements ExecutorAdapter {
   readonly #options: AntigravityExecutorAdapterOptions;
+  #cachedHealth: { readonly expiresAt: number; readonly value: ExecutorHealthStatus } | null = null;
+  #inFlightHealth: Promise<ExecutorHealthStatus> | null = null;
 
   readonly capabilities: ExecutorCapabilities = {
     executor_id: 'antigravity',
@@ -49,6 +131,10 @@ export class AntigravityExecutorAdapter implements ExecutorAdapter {
 
   constructor(options: AntigravityExecutorAdapterOptions = {}) {
     this.#options = options;
+  }
+
+  invalidateHealthCache(): void {
+    this.#cachedHealth = null;
   }
 
   #getEnv(): NodeJS.ProcessEnv {
@@ -68,6 +154,32 @@ export class AntigravityExecutorAdapter implements ExecutorAdapter {
   }
 
   async healthCheck(): Promise<ExecutorHealthStatus> {
+    const ttlMs = this.#options.healthCacheTtlMs ?? 30_000;
+    if (ttlMs > 0 && this.#cachedHealth && Date.now() < this.#cachedHealth.expiresAt) {
+      return this.#cachedHealth.value;
+    }
+    if (this.#inFlightHealth) {
+      return this.#inFlightHealth;
+    }
+
+    const probePromise = this.#runHealthCheck().then((value) => {
+      if (ttlMs > 0) {
+        this.#cachedHealth = {
+          expiresAt: Date.now() + ttlMs,
+          value,
+        };
+      }
+      return value;
+    }).finally(() => {
+      if (this.#inFlightHealth === probePromise) {
+        this.#inFlightHealth = null;
+      }
+    });
+    this.#inFlightHealth = probePromise;
+    return probePromise;
+  }
+
+  async #runHealthCheck(): Promise<ExecutorHealthStatus> {
     let bin;
     try {
       bin = resolveAgyBinary(this.#options.binaryPath, this.#getEnv());
@@ -81,24 +193,19 @@ export class AntigravityExecutorAdapter implements ExecutorAdapter {
       return { available: false, reason: 'agy_binary_not_found' };
     }
 
-    const v = spawnSync(bin.path, ['--version'], {
-      encoding: 'utf8',
-      timeout: 5_000,
-      env: this.#getEnv(),
-    });
-    if (v.status !== 0 || v.error) {
+    const env = this.#getEnv();
+    const [v, m] = await Promise.all([
+      runAsyncProbe(bin.path, ['--version'], env, 5_000),
+      runAsyncProbe(bin.path, ['models'], env, 10_000),
+    ]);
+    if (v.status !== 0 || v.errorMessage) {
       return {
         available: false,
-        reason: v.stderr?.trim() || v.error?.message || 'agy_version_failed',
+        reason: v.stderr.trim() || v.errorMessage || 'agy_version_failed',
       };
     }
 
-    const m = spawnSync(bin.path, ['models'], {
-      encoding: 'utf8',
-      timeout: 10_000,
-      env: this.#getEnv(),
-    });
-    const parsedModels = m.status === 0 ? parseAgyModelsOutput(m.stdout ?? '') : [];
+    const parsedModels = m.status === 0 ? parseAgyModelsOutput(m.stdout) : [];
     return {
       available: true,
       version: v.stdout.trim(),

@@ -41,5 +41,12 @@ export function ensureRunwaySchema(db: SqliteDb): MigrationResult {
     sql: `
       ALTER TABLE tasks ADD COLUMN artifact_domain_json TEXT;
     `,
+  }, {
+    version: 4004,
+    name: 'runway_reviewed_attempt_index',
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_attempts_reviewed_attempt
+        ON attempts(reviewed_attempt_id);
+    `,
   }]);
 }

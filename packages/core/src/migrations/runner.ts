@@ -11,6 +11,58 @@ const PACKAGE_UPDATE_SOURCE: SqliteMigration = {
   sql: 'ALTER TABLE installed_packages ADD COLUMN update_source_json TEXT;',
 };
 
+function tableHasColumns(
+  db: DatabaseSync,
+  table: 'attempts' | 'tasks' | 'package_operations',
+  requiredCols: readonly string[],
+): boolean {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  const present = new Set(rows.map((r) => r.name));
+  return requiredCols.every((col) => present.has(col));
+}
+
+const HOT_POLLING_AND_FK_INDEXES: SqliteMigration = {
+  version: 1005,
+  name: '1005_hot_polling_and_fk_indexes',
+  sql: `
+CREATE INDEX IF NOT EXISTS idx_attempts_stage_run
+  ON attempts(stage_run_id, attempt_no);
+CREATE INDEX IF NOT EXISTS idx_tasks_workspace_status_created
+  ON tasks(workspace_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tasks_created
+  ON tasks(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_package_ops_status_updated
+  ON package_operations(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_package_ops_package_created
+  ON package_operations(package_id, created_at DESC);
+`,
+  apply(db: DatabaseSync) {
+    if (tableHasColumns(db, 'attempts', ['stage_run_id', 'attempt_no'])) {
+      db.exec('CREATE INDEX IF NOT EXISTS idx_attempts_stage_run ON attempts(stage_run_id, attempt_no);');
+    }
+    if (tableHasColumns(db, 'tasks', ['workspace_id', 'status', 'created_at'])) {
+      db.exec(
+        'CREATE INDEX IF NOT EXISTS idx_tasks_workspace_status_created ON tasks(workspace_id, status, created_at DESC);',
+      );
+    } else if (tableHasColumns(db, 'tasks', ['workspace_id', 'status'])) {
+      db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_workspace_status ON tasks(workspace_id, status);');
+    }
+    if (tableHasColumns(db, 'tasks', ['created_at'])) {
+      db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at DESC);');
+    }
+    if (tableHasColumns(db, 'package_operations', ['status', 'updated_at'])) {
+      db.exec(
+        'CREATE INDEX IF NOT EXISTS idx_package_ops_status_updated ON package_operations(status, updated_at DESC);',
+      );
+    }
+    if (tableHasColumns(db, 'package_operations', ['package_id', 'created_at'])) {
+      db.exec(
+        'CREATE INDEX IF NOT EXISTS idx_package_ops_package_created ON package_operations(package_id, created_at DESC);',
+      );
+    }
+  },
+};
+
 export interface MigrationResult {
   readonly applied: readonly number[];
   readonly skipped: readonly number[];
@@ -21,9 +73,12 @@ export function runMigrations(
   db: DatabaseSync,
   extraMigrations: readonly SqliteMigration[] = [],
 ): MigrationResult {
-  const all = [MIGRATION_0001_INITIAL_V2, PACKAGE_UPDATE_SOURCE, ...extraMigrations].sort(
-    (a, b) => a.version - b.version,
-  );
+  const all = [
+    MIGRATION_0001_INITIAL_V2,
+    PACKAGE_UPDATE_SOURCE,
+    HOT_POLLING_AND_FK_INDEXES,
+    ...extraMigrations,
+  ].sort((a, b) => a.version - b.version);
   const seenVersions = new Set<number>();
   for (const migration of all) {
     if (!Number.isInteger(migration.version) || migration.version <= 0) {
@@ -62,7 +117,11 @@ export function runMigrations(
         continue;
       }
       try {
-        db.exec(migration.sql);
+        if (migration.apply) {
+          migration.apply(db);
+        } else {
+          db.exec(migration.sql);
+        }
         insertStmt.run(migration.version, migration.name, nowIso());
         applied.push(migration.version);
       } catch (error) {
