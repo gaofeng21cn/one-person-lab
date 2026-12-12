@@ -36,7 +36,17 @@ export function resolveCodexMarketplaceRoot(options: {
   }
   // Enforce test-context guard via resolveStatePaths() so tests never mutate user's ~/.opl.
   resolveStatePaths();
+  const oplHome = env.OPL_HOME?.trim();
+  if (oplHome) {
+    return path.join(path.resolve(oplHome), 'carriers', 'codex-marketplace');
+  }
   const homeDir = env.HOME?.trim() || os.homedir();
+  if (process.platform === 'darwin') {
+    const macOplHome = path.join(homeDir, 'Library', 'Application Support', 'OPL', 'opl');
+    if (fs.existsSync(macOplHome)) {
+      return path.join(macOplHome, 'carriers', 'codex-marketplace');
+    }
+  }
   return path.join(homeDir, '.opl', 'carriers', 'codex-marketplace');
 }
 
