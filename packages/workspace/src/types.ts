@@ -18,7 +18,9 @@ export type KnowledgeSourceStatus = (typeof KNOWLEDGE_SOURCE_STATUSES)[number];
 
 export const WRITEBACK_PROPOSAL_STATUSES = [
   'proposed',
+  'committing',
   'committed',
+  'failed',
   'superseded',
   'cancelled',
 ] as const;

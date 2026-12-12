@@ -1138,7 +1138,10 @@ export class WorkspaceService {
 
     const wasInTransaction = this.#db.isTransaction;
     let appendedLedgerEntry: unknown;
-    const result = txImmediate(this.#db, () => {
+
+    // Phase 1: Validate proposal/source/workspace invariants, capture pre-image bytes,
+    // and claim proposal (`proposed -> committing`) before mutating the filesystem.
+    const preparedCommit = txImmediate(this.#db, () => {
       let proposal: WritebackProposalRow | undefined;
       if (input.proposal_id) {
         proposal = this.#db
@@ -1298,11 +1301,13 @@ export class WorkspaceService {
         targetPath,
       );
 
+      const currentStat = fs.statSync(resolvedPath, { throwIfNoEntry: false });
+      const previousBytes = currentStat && currentStat.isFile()
+        ? fs.readFileSync(resolvedPath)
+        : null;
+
       if (input.require_unchanged_before && proposal) {
-        const currentStat = fs.statSync(resolvedPath, { throwIfNoEntry: false });
-        const actualBeforeSha = currentStat && currentStat.isFile()
-          ? sha256Prefixed(fs.readFileSync(resolvedPath))
-          : null;
+        const actualBeforeSha = previousBytes ? sha256Prefixed(previousBytes) : null;
         if (actualBeforeSha !== proposal.before_sha256) {
           throw new WorkspaceError(
             'REVISION_CONFLICT',
@@ -1316,30 +1321,13 @@ export class WorkspaceService {
         }
       }
 
-      const nextRevision = computeNextRevision(currentRevision);
-      const ts = nowIso();
-
-      const updateRes = this.#db
-        .prepare(
-          "UPDATE knowledge_sources SET accepted_revision = ?, updated_at = ? WHERE source_id = ? AND COALESCE(accepted_revision, '1') = ?",
-        )
-        .run(nextRevision, ts, sourceId, currentRevision);
-
-      if (Number(updateRes.changes) !== 1) {
-        throw new WorkspaceError(
-          'REVISION_CONFLICT',
-          `Concurrent revision conflict on source '${sourceId}'.`,
-          { source_id: sourceId },
-        );
-      }
-
       if (proposal) {
-        const propRes = this.#db
+        const claimRes = this.#db
           .prepare(
-            "UPDATE workspace_writeback_proposals SET status = 'committed', committed_at = ? WHERE proposal_id = ? AND status = 'proposed'",
+            "UPDATE workspace_writeback_proposals SET status = 'committing', error_message = NULL WHERE proposal_id = ? AND status = 'proposed'",
           )
-          .run(ts, proposal.proposal_id);
-        if (Number(propRes.changes) !== 1) {
+          .run(proposal.proposal_id);
+        if (Number(claimRes.changes) !== 1) {
           throw new WorkspaceError(
             'REVISION_CONFLICT',
             `Concurrent writeback proposal commit conflict on '${proposal.proposal_id}'.`,
@@ -1348,44 +1336,165 @@ export class WorkspaceService {
         }
       }
 
-      let ledgerEntryId: string | undefined;
-      if (input.ledger) {
-        const entry = appendEntryWithDb(this.#db, {
-          task_id: input.ledger.task_id,
-          stage_run_id: input.ledger.stage_run_id ?? null,
-          attempt_id: input.ledger.attempt_id ?? null,
-          entry_kind: 'artifact_ref',
-          owner_id: input.ledger.owner_id,
-          payload: {
-            path: normalizedRelPath,
-            sha256: contentSha256,
-            bytes: contentBuffer.byteLength,
-            ...(input.ledger.role ? { role: input.ledger.role } : {}),
-          },
-        });
-        ledgerEntryId = entry.entry_id;
-        appendedLedgerEntry = entry;
-      }
-
-      atomicWriteFile(resolvedPath, contentBuffer);
-
       return {
-        committed: true as const,
-        ...(proposal ? { proposal_id: proposal.proposal_id } : {}),
-        source_id: sourceId,
-        target_path: normalizedRelPath,
-        previous_revision: currentRevision,
-        new_revision: nextRevision,
-        content_sha256: contentSha256,
-        ...(ledgerEntryId ? { ledger_entry_id: ledgerEntryId } : {}),
+        proposal,
+        sourceId,
+        workspaceId,
+        currentRevision,
+        normalizedRelPath,
+        resolvedPath,
+        previousBytes,
       };
     });
 
-    if (appendedLedgerEntry !== undefined && !wasInTransaction) {
-      this.#onLedgerAppended?.([appendedLedgerEntry]);
+    const {
+      proposal,
+      sourceId,
+      workspaceId,
+      currentRevision,
+      normalizedRelPath,
+      resolvedPath,
+      previousBytes,
+    } = preparedCommit;
+
+    let wroteDisk = false;
+    try {
+      atomicWriteFile(resolvedPath, contentBuffer);
+      wroteDisk = true;
+
+      const postLstat = fs.lstatSync(resolvedPath, { throwIfNoEntry: false });
+      if (!postLstat || postLstat.isSymbolicLink() || !postLstat.isFile()) {
+        throw new WorkspaceError(
+          'INVALID_PATH',
+          `Writeback target '${normalizedRelPath}' failed regular-file readback verification after write.`,
+          { target_path: normalizedRelPath },
+        );
+      }
+      const readbackSha = sha256Prefixed(fs.readFileSync(resolvedPath));
+      if (readbackSha !== contentSha256) {
+        throw new WorkspaceError(
+          'REVISION_CONFLICT',
+          `Writeback target '${normalizedRelPath}' SHA-256 readback mismatch after write.`,
+          {
+            target_path: normalizedRelPath,
+            expected_sha256: contentSha256,
+            actual_sha256: readbackSha,
+          },
+        );
+      }
+
+      const result = txImmediate(this.#db, () => {
+        if (workspaceId && input.expected_workspace_revision !== undefined) {
+          const ws = this.getWorkspace(workspaceId);
+          if (ws.revision !== input.expected_workspace_revision) {
+            throw new WorkspaceError(
+              'REVISION_CONFLICT',
+              `Workspace '${ws.workspace_id}' revision conflict: expected ${input.expected_workspace_revision}, actual ${ws.revision}.`,
+              {
+                workspace_id: ws.workspace_id,
+                expected_revision: input.expected_workspace_revision,
+                actual_revision: ws.revision,
+              },
+            );
+          }
+        }
+
+        const nextRevision = computeNextRevision(currentRevision);
+        const ts = nowIso();
+
+        const updateRes = this.#db
+          .prepare(
+            "UPDATE knowledge_sources SET accepted_revision = ?, updated_at = ? WHERE source_id = ? AND COALESCE(accepted_revision, '1') = ?",
+          )
+          .run(nextRevision, ts, sourceId, currentRevision);
+
+        if (Number(updateRes.changes) !== 1) {
+          throw new WorkspaceError(
+            'REVISION_CONFLICT',
+            `Concurrent revision conflict on source '${sourceId}'.`,
+            { source_id: sourceId },
+          );
+        }
+
+        if (proposal) {
+          const propRes = this.#db
+            .prepare(
+              "UPDATE workspace_writeback_proposals SET status = 'committed', committed_at = ?, error_message = NULL WHERE proposal_id = ? AND status = 'committing'",
+            )
+            .run(ts, proposal.proposal_id);
+          if (Number(propRes.changes) !== 1) {
+            throw new WorkspaceError(
+              'REVISION_CONFLICT',
+              `Concurrent writeback proposal commit conflict on '${proposal.proposal_id}'.`,
+              { proposal_id: proposal.proposal_id },
+            );
+          }
+        }
+
+        let ledgerEntryId: string | undefined;
+        if (input.ledger) {
+          const entry = appendEntryWithDb(this.#db, {
+            task_id: input.ledger.task_id,
+            stage_run_id: input.ledger.stage_run_id ?? null,
+            attempt_id: input.ledger.attempt_id ?? null,
+            entry_kind: 'artifact_ref',
+            owner_id: input.ledger.owner_id,
+            payload: {
+              path: normalizedRelPath,
+              sha256: contentSha256,
+              bytes: contentBuffer.byteLength,
+              ...(input.ledger.role ? { role: input.ledger.role } : {}),
+            },
+          });
+          ledgerEntryId = entry.entry_id;
+          appendedLedgerEntry = entry;
+        }
+
+        return {
+          committed: true as const,
+          ...(proposal ? { proposal_id: proposal.proposal_id } : {}),
+          source_id: sourceId,
+          target_path: normalizedRelPath,
+          previous_revision: currentRevision,
+          new_revision: nextRevision,
+          content_sha256: contentSha256,
+          ...(ledgerEntryId ? { ledger_entry_id: ledgerEntryId } : {}),
+        };
+      });
+
+      if (appendedLedgerEntry !== undefined && !wasInTransaction) {
+        this.#onLedgerAppended?.([appendedLedgerEntry]);
+      }
+      this.#onMutate?.();
+      return result;
+    } catch (commitErr) {
+      if (wroteDisk) {
+        try {
+          if (previousBytes !== null) {
+            atomicWriteFile(resolvedPath, previousBytes);
+          } else {
+            fs.rmSync(resolvedPath, { force: true });
+          }
+        } catch {
+          // Best-effort compensating restore of pre-image bytes on disk
+        }
+      }
+      if (proposal && !wasInTransaction) {
+        try {
+          const errMsg = commitErr instanceof Error ? commitErr.message : String(commitErr);
+          txImmediate(this.#db, () => {
+            this.#db
+              .prepare(
+                "UPDATE workspace_writeback_proposals SET status = 'failed', error_message = ? WHERE proposal_id = ? AND status = 'committing'",
+              )
+              .run(errMsg.slice(0, 1024), proposal.proposal_id);
+          });
+        } catch {
+          // Preserve primary failure reason
+        }
+      }
+      throw commitErr;
     }
-    this.#onMutate?.();
-    return result;
   }
 
   #readRawSource(sourceId: string): KnowledgeSourceRow | undefined {

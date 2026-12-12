@@ -22,9 +22,10 @@ CREATE TABLE IF NOT EXISTS workspace_writeback_proposals (
   content_sha256     TEXT NOT NULL,
   byte_size          INTEGER NOT NULL,
   before_sha256      TEXT,
-  status             TEXT NOT NULL CHECK (status IN ('proposed', 'committed', 'superseded', 'cancelled')),
+  status             TEXT NOT NULL CHECK (status IN ('proposed', 'committing', 'committed', 'failed', 'superseded', 'cancelled')),
   created_at         TEXT NOT NULL,
-  committed_at       TEXT
+  committed_at       TEXT,
+  error_message      TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_wb_proposals_source
   ON workspace_writeback_proposals(source_id, status);
@@ -42,6 +43,45 @@ END;
 `,
 };
 
+export const MIGRATION_0004_WORKSPACE_WRITEBACK_TWO_PHASE: SqliteMigration = {
+  version: 3002,
+  name: '0004_workspace_writeback_two_phase',
+  sql: `
+CREATE TABLE IF NOT EXISTS workspace_writeback_proposals_v2 (
+  proposal_id        TEXT PRIMARY KEY,
+  workspace_id       TEXT REFERENCES workspaces(workspace_id) ON DELETE SET NULL,
+  source_id          TEXT NOT NULL REFERENCES knowledge_sources(source_id) ON DELETE CASCADE,
+  target_path        TEXT NOT NULL,
+  accepted_revision  TEXT NOT NULL,
+  content_sha256     TEXT NOT NULL,
+  byte_size          INTEGER NOT NULL,
+  before_sha256      TEXT,
+  status             TEXT NOT NULL CHECK (status IN ('proposed', 'committing', 'committed', 'failed', 'superseded', 'cancelled')),
+  created_at         TEXT NOT NULL,
+  committed_at       TEXT,
+  error_message      TEXT
+);
+
+INSERT INTO workspace_writeback_proposals_v2 (
+  proposal_id, workspace_id, source_id, target_path, accepted_revision,
+  content_sha256, byte_size, before_sha256, status, created_at, committed_at, error_message
+)
+SELECT
+  proposal_id, workspace_id, source_id, target_path, accepted_revision,
+  content_sha256, byte_size, before_sha256, status, created_at, committed_at, NULL
+FROM workspace_writeback_proposals;
+
+DROP TABLE workspace_writeback_proposals;
+ALTER TABLE workspace_writeback_proposals_v2 RENAME TO workspace_writeback_proposals;
+
+CREATE INDEX IF NOT EXISTS idx_wb_proposals_source
+  ON workspace_writeback_proposals(source_id, status);
+`,
+};
+
 export function ensureWorkspaceSchema(db: SqliteDb): MigrationResult {
-  return runMigrations(db, [MIGRATION_0003_WORKSPACE]);
+  return runMigrations(db, [
+    MIGRATION_0003_WORKSPACE,
+    MIGRATION_0004_WORKSPACE_WRITEBACK_TWO_PHASE,
+  ]);
 }

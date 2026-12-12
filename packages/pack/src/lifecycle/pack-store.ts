@@ -26,6 +26,17 @@ import type {
   ReloadMode,
 } from '../types.ts';
 
+export const TERMINAL_PACKAGE_OPERATION_STATUSES = new Set<PackageOperationStatus>([
+  'succeeded',
+  'failed',
+  'cancelled',
+  'interrupted',
+]);
+
+export function isTerminalPackageOperationStatus(status: PackageOperationStatus): boolean {
+  return TERMINAL_PACKAGE_OPERATION_STATUSES.has(status);
+}
+
 interface RawInstalledPackageRow {
   package_id: string;
   version: string;
@@ -384,6 +395,7 @@ export class PackStore {
   ): PackageOperationRecord {
     const wasInTransaction = this.db.isTransaction;
     const ts = this.#nowIso();
+    let didMutate = false;
 
     const record = txImmediate(this.db, (db) => {
       const existing = db
@@ -394,6 +406,21 @@ export class PackStore {
       if (!existing) {
         throw new PackError('PACK_NOT_FOUND', `Package operation '${opId}' not found.`);
       }
+      if (TERMINAL_PACKAGE_OPERATION_STATUSES.has(existing.status)) {
+        if (existing.status === patch.status) {
+          return mapOperationRow(existing);
+        }
+        throw new PackError(
+          'PACK_OPERATION_TERMINAL',
+          `Package operation '${opId}' is already in terminal status '${existing.status}' and cannot transition to '${patch.status}'.`,
+          {
+            op_id: opId,
+            current_status: existing.status,
+            requested_status: patch.status,
+          },
+        );
+      }
+
       const nextTargetVersion =
         patch.target_version !== undefined ? patch.target_version : existing.target_version;
       const nextReloadMode =
@@ -407,8 +434,8 @@ export class PackStore {
             : JSON.stringify(patch.error)
           : existing.error_json;
 
-      db.prepare(
-        'UPDATE package_operations SET package_id = ?, target_version = ?, status = ?, reload_mode = ?, progress_json = ?, error_json = ?, updated_at = ? WHERE op_id = ?',
+      const upd = db.prepare(
+        "UPDATE package_operations SET package_id = ?, target_version = ?, status = ?, reload_mode = ?, progress_json = ?, error_json = ?, updated_at = ? WHERE op_id = ? AND status NOT IN ('succeeded', 'failed', 'cancelled', 'interrupted')",
       ).run(
         patch.package_id ?? existing.package_id,
         nextTargetVersion,
@@ -419,6 +446,23 @@ export class PackStore {
         ts,
         opId,
       );
+      if (Number(upd.changes) !== 1) {
+        const latest = db
+          .prepare(
+            'SELECT op_id, batch_id, package_id, action, target_version, status, reload_mode, progress_json, error_json, created_at, updated_at FROM package_operations WHERE op_id = ?',
+          )
+          .get(opId) as unknown as RawPackageOperationRow;
+        throw new PackError(
+          'PACK_OPERATION_TERMINAL',
+          `Package operation '${opId}' reached terminal status '${latest.status}' concurrently.`,
+          {
+            op_id: opId,
+            current_status: latest.status,
+            requested_status: patch.status,
+          },
+        );
+      }
+      didMutate = true;
 
       const updated = db
         .prepare(
@@ -428,7 +472,7 @@ export class PackStore {
       return mapOperationRow(updated);
     });
 
-    if (!wasInTransaction) {
+    if (!wasInTransaction && didMutate) {
       this.emitProgress(record);
     }
     return record;

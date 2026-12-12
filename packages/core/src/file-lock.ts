@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,6 +8,7 @@ import { nowIso } from './ids.ts';
 
 const WAIT_CELL = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 const DEFAULT_STALE_AFTER_MS = 1_800_000;
+let cachedSelfStartTicks: string | null | undefined;
 
 export interface ProcessIdentity {
   readonly pid: number;
@@ -53,17 +55,41 @@ export function isProcessAlive(pid: unknown): boolean {
   }
 }
 
-function readProcStartTimeTicks(pid: number): string | null {
-  if (process.platform !== 'linux') return null;
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const commandEnd = stat.lastIndexOf(')');
-    if (commandEnd < 0) return null;
-    const fieldsAfterCommand = stat.slice(commandEnd + 1).trim().split(/\s+/);
-    return fieldsAfterCommand[19] ?? null;
-  } catch {
-    return null;
+export function readProcStartTimeTicks(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (pid === process.pid && cachedSelfStartTicks !== undefined) {
+    return cachedSelfStartTicks;
   }
+  let resolved: string | null = null;
+  if (process.platform === 'linux') {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const commandEnd = stat.lastIndexOf(')');
+      if (commandEnd >= 0) {
+        const fieldsAfterCommand = stat.slice(commandEnd + 1).trim().split(/\s+/);
+        resolved = fieldsAfterCommand[19] ?? null;
+      }
+    } catch {
+      resolved = null;
+    }
+  } else if (process.platform === 'darwin' || process.platform === 'freebsd') {
+    try {
+      const ps = spawnSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
+        encoding: 'utf8',
+        timeout: 1500,
+      });
+      const trimmed = (ps.stdout ?? '').trim();
+      if (ps.status === 0 && trimmed.length > 0 && !Number.isNaN(Date.parse(trimmed))) {
+        resolved = trimmed;
+      }
+    } catch {
+      resolved = null;
+    }
+  }
+  if (pid === process.pid) {
+    cachedSelfStartTicks = resolved;
+  }
+  return resolved;
 }
 
 function readBootId(): string | null {
@@ -75,7 +101,7 @@ function readBootId(): string | null {
   }
 }
 
-function captureProcessIdentity(pid: number): ProcessIdentity {
+export function captureProcessIdentity(pid: number): ProcessIdentity {
   return {
     pid,
     proc_start_time_ticks: readProcStartTimeTicks(pid),

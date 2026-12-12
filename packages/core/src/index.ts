@@ -66,7 +66,9 @@ export {
 
 export {
   acquireAdvisoryLock,
+  captureProcessIdentity,
   isProcessAlive,
+  readProcStartTimeTicks,
   reclaimLockFileAtomically,
   withAdvisoryLockSync,
   writeExclusiveFileSync,

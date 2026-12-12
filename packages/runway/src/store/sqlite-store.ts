@@ -486,6 +486,35 @@ export class SqliteRunwayStore implements RunwayStore {
         .prepare('SELECT COALESCE(MAX(attempt_no), 0) AS max_no FROM attempts WHERE stage_run_id = ?')
         .get(sr.stage_run_id) as { max_no: number };
       const attemptNo = Number(countRow.max_no) + 1;
+      if (resuming) {
+        const runningDownstream = this.#db
+          .prepare(
+            "SELECT stage_run_id FROM stage_runs WHERE task_id = ? AND seq_no > ? AND status = 'running' LIMIT 1",
+          )
+          .get(sr.task_id, sr.seq_no) as { stage_run_id: string } | undefined;
+        if (runningDownstream) {
+          throw new RunwayError(
+            'INVALID_STAGE_STATE',
+            `Cannot resume upstream stage '${sr.stage_run_id}' while downstream stage '${runningDownstream.stage_run_id}' is running.`,
+            { stage_run_id: sr.stage_run_id, blocking_stage_run_id: runningDownstream.stage_run_id },
+          );
+        }
+        this.#db
+          .prepare(
+            "UPDATE attempts SET status = 'interrupted', finished_at = COALESCE(finished_at, ?), error_json = ? WHERE status IN ('running', 'succeeded') AND stage_run_id IN (SELECT stage_run_id FROM stage_runs WHERE task_id = ? AND seq_no > ?)",
+          )
+          .run(
+            ts,
+            JSON.stringify({ code: 'superseded_by_upstream_resume', upstream_stage_run_id: sr.stage_run_id }),
+            sr.task_id,
+            sr.seq_no,
+          );
+        this.#db
+          .prepare(
+            "UPDATE stage_runs SET status = 'queued', human_gate_json = NULL, started_at = NULL, finished_at = NULL, revision = revision + 1, updated_at = ? WHERE task_id = ? AND seq_no > ? AND status != 'queued'",
+          )
+          .run(ts, sr.task_id, sr.seq_no);
+      }
       if (task.status === 'completed' || task.status === 'failed') {
         this.#db.prepare("UPDATE tasks SET status = 'active', revision = revision + 1, updated_at = ? WHERE task_id = ?")
           .run(ts, task.task_id);

@@ -57,7 +57,7 @@ import type {
   ReloadMode,
 } from '../types.ts';
 import { assertRequiredPackageDependency } from './dependency.ts';
-import { PackStore } from './pack-store.ts';
+import { PackStore, isTerminalPackageOperationStatus } from './pack-store.ts';
 import { classifyReloadMode, combineReloadModes } from './reload-mode.ts';
 
 import { managedUpdateProjection, type PackageUpdateFailure, type PackageUpdateRow } from './managed-update-projection.ts';
@@ -361,7 +361,10 @@ export class PackService {
           signal: input.signal,
           transport: this.#downloadTransport,
           onProgress: (progress) => {
-            if (input.opId) this.store.transitionOperation(input.opId, {
+            if (!input.opId || input.signal.aborted) return;
+            const currentOp = this.store.getOperation(input.opId);
+            if (!currentOp || isTerminalPackageOperationStatus(currentOp.status)) return;
+            this.store.transitionOperation(input.opId, {
               status: progress.stage === 'verifying' ? 'verifying' : 'downloading',
               progress,
             });
@@ -440,18 +443,23 @@ export class PackService {
         const result = await execute({
           opId, signal: controller.signal,
           onProgress: progress => {
-            if (!controller.signal.aborted) this.store.transitionOperation(opId, {
+            if (controller.signal.aborted) return;
+            const currentOp = this.store.getOperation(opId);
+            if (!currentOp || isTerminalPackageOperationStatus(currentOp.status)) return;
+            this.store.transitionOperation(opId, {
               status: progress.stage === 'verifying' ? 'verifying' : 'downloading', progress,
             });
           },
         });
         controller.signal.throwIfAborted();
-        if (this.store.getOperation(opId)?.status !== 'succeeded') {
+        const afterExecOp = this.store.getOperation(opId);
+        if (afterExecOp && !isTerminalPackageOperationStatus(afterExecOp.status)) {
           this.store.transitionOperation(opId, { status: 'succeeded', progress: { stage: 'completed' } });
         }
         return result;
       } catch (error) {
-        if (this.store.getOperation(opId)?.status !== 'cancelled') {
+        const errOp = this.store.getOperation(opId);
+        if (errOp && !isTerminalPackageOperationStatus(errOp.status)) {
           const cancelled = controller.signal.aborted || (error instanceof PackError
             && (error.code === 'PACK_OPERATION_CANCELLED' || error.code === 'PACK_DOWNLOAD_CANCELLED'));
           this.store.transitionOperation(opId, {
@@ -1190,29 +1198,35 @@ export class PackService {
     }
     const runner = this.#codexRunner ?? (input.requireReadback ? createProcessCodexRunner() : undefined);
     const synced: CodexSyncProjectionResult[] = [];
-    for (const pkg of targets) {
-
-      const res = await syncPackageToCodex({
-        manifest: pkg.manifest,
-        installPath: pkg.install_path,
-        enabled: pkg.enabled,
-        action: 'sync',
-        marketplaceRoot: this.marketplaceRoot,
-        stateDir: this.stateDir,
-        runner,
-      });
-      const agyRes = await syncPackageToAgy({
-        manifest: pkg.manifest,
-        installPath: pkg.install_path,
-        enabled: pkg.enabled,
-        action: 'sync',
-        agyRoot: this.agyRoot,
-        agyHome: this.agyHome,
-        stateDir: this.stateDir,
-        runner: this.#agyRunner,
-      });
-      this.store.setPackageCarrierSynced(pkg.package_id, res.synced || agyRes.synced);
-      synced.push(res);
+    for (const target of targets) {
+      const release = await this.acquirePackageMutation(target.package_id, target.manifest);
+      try {
+        const pkg = this.store.getInstalledPackage(target.package_id);
+        if (!pkg || pkg.origin === 'external') continue;
+        const res = await syncPackageToCodex({
+          manifest: pkg.manifest,
+          installPath: pkg.install_path,
+          enabled: pkg.enabled,
+          action: 'sync',
+          marketplaceRoot: this.marketplaceRoot,
+          stateDir: this.stateDir,
+          runner,
+        });
+        const agyRes = await syncPackageToAgy({
+          manifest: pkg.manifest,
+          installPath: pkg.install_path,
+          enabled: pkg.enabled,
+          action: 'sync',
+          agyRoot: this.agyRoot,
+          agyHome: this.agyHome,
+          stateDir: this.stateDir,
+          runner: this.#agyRunner,
+        });
+        this.store.setPackageCarrierSynced(pkg.package_id, res.synced || agyRes.synced);
+        synced.push(res);
+      } finally {
+        release();
+      }
     }
 
     const importedExternal = input.importExternal && runner
@@ -1233,23 +1247,35 @@ export class PackService {
     const discovered = await discoverConfiguredCodexPackages({
       runner, env, primaryInventory, marketplaceRoot: this.marketplaceRoot, stateDir: this.stateDir,
     });
-    // Take the managed snapshot after awaited readback. Another request may
-    // have installed a managed Package while the carrier was answering.
-    const managed = this.list().filter(pkg => pkg.origin !== 'external');
-    const managedNames = new Set(managed.map(pkg => resolveCodexPluginName(pkg.manifest)));
-    const managedIds = new Set(managed.map(pkg => pkg.package_id));
-    const imported = [];
+    const imported: InstalledPackageRecord[] = [];
     for (const entry of discovered) {
       const { summary, manifest, content_digest } = entry;
-      if (managedIds.has(summary.package_id) || managedNames.has(summary.name)) continue;
-      imported.push(this.store.upsertInstalledPackage({
-        manifest, content_digest, origin: 'external', install_mode: 'release',
-        install_path: summary.install_path, enabled: summary.enabled, carrier_synced: true,
-      }));
+      const release = await this.acquirePackageMutation(summary.package_id, manifest);
+      try {
+        const managed = this.list().filter(pkg => pkg.origin !== 'external');
+        const managedNames = new Set(managed.map(pkg => resolveCodexPluginName(pkg.manifest)));
+        const managedIds = new Set(managed.map(pkg => pkg.package_id));
+        if (managedIds.has(summary.package_id) || managedNames.has(summary.name)) continue;
+        imported.push(this.store.upsertInstalledPackage({
+          manifest, content_digest, origin: 'external', install_mode: 'release',
+          install_path: summary.install_path, enabled: summary.enabled, carrier_synced: true,
+        }));
+      } finally {
+        release();
+      }
     }
     const seen = new Set(imported.map(pkg => pkg.package_id));
     for (const record of this.list({ origin: 'external' })) {
-      if (!seen.has(record.package_id)) this.store.deleteInstalledPackageAndRevokeGrants(record.package_id);
+      if (seen.has(record.package_id)) continue;
+      const release = await this.acquirePackageMutation(record.package_id, record.manifest);
+      try {
+        const latest = this.store.getInstalledPackage(record.package_id);
+        if (latest && latest.origin === 'external' && !seen.has(latest.package_id)) {
+          this.store.deleteInstalledPackageAndRevokeGrants(latest.package_id);
+        }
+      } finally {
+        release();
+      }
     }
     return imported;
   }

@@ -52,6 +52,7 @@ import {
   codexStartupReady,
   ExecutorRegistry,
   readEnginePreferences,
+  RunwayError,
   RunwayRuntime,
   ScheduleRunner,
   SqliteRunwayStore,
@@ -519,12 +520,81 @@ export class DaemonRuntime {
   requeueStageForResume(stageRunId: string): void {
     const ts = nowIso();
     txImmediate(this.db, () => {
+      const sr = this.db
+        .prepare('SELECT stage_run_id, task_id, stage_id, seq_no, status FROM stage_runs WHERE stage_run_id = ?')
+        .get(stageRunId) as {
+          stage_run_id: string;
+          task_id: string;
+          stage_id: string;
+          seq_no: number;
+          status: string;
+        } | undefined;
+      if (!sr) {
+        throw new RunwayError('STAGE_RUN_NOT_FOUND', `StageRun '${stageRunId}' not found.`, {
+          stage_run_id: stageRunId,
+        });
+      }
+      if (sr.status === 'running' || sr.status === 'queued' || sr.status === 'cancelled') {
+        throw new RunwayError(
+          'INVALID_STAGE_STATE',
+          `StageRun '${stageRunId}' cannot be requeued for resume from status '${sr.status}'.`,
+          { stage_run_id: stageRunId, status: sr.status },
+        );
+      }
+      const task = this.db
+        .prepare('SELECT task_id, status FROM tasks WHERE task_id = ?')
+        .get(sr.task_id) as { task_id: string; status: string } | undefined;
+      if (!task) {
+        throw new RunwayError('TASK_NOT_FOUND', `Task '${sr.task_id}' not found.`, {
+          task_id: sr.task_id,
+        });
+      }
+      if (task.status === 'cancelled') {
+        throw new RunwayError(
+          'INVALID_TASK_STATE',
+          `Task '${sr.task_id}' is cancelled and cannot requeue stages.`,
+          { task_id: sr.task_id, status: task.status },
+        );
+      }
+      const runningSibling = this.db
+        .prepare("SELECT stage_run_id FROM stage_runs WHERE task_id = ? AND status = 'running' LIMIT 1")
+        .get(sr.task_id) as { stage_run_id: string } | undefined;
+      if (runningSibling) {
+        throw new RunwayError(
+          'INVALID_STAGE_STATE',
+          `Task '${sr.task_id}' has actively running stage '${runningSibling.stage_run_id}'; cannot requeue '${stageRunId}'.`,
+          { task_id: sr.task_id, blocking_stage_run_id: runningSibling.stage_run_id },
+        );
+      }
+
+      // Requeue the target stage and atomically cascade-reset all downstream dependent stages/attempts.
       this.db
         .prepare(
-          'UPDATE stage_runs SET status = \'queued\', revision = revision + 1, updated_at = ? WHERE stage_run_id = ?',
+          "UPDATE stage_runs SET status = 'queued', human_gate_json = NULL, finished_at = NULL, revision = revision + 1, updated_at = ? WHERE stage_run_id = ?",
         )
         .run(ts, stageRunId);
+      this.db
+        .prepare(
+          "UPDATE attempts SET status = 'interrupted', finished_at = COALESCE(finished_at, ?), error_json = ? WHERE status IN ('running', 'succeeded') AND stage_run_id IN (SELECT stage_run_id FROM stage_runs WHERE task_id = ? AND seq_no > ?)",
+        )
+        .run(
+          ts,
+          JSON.stringify({ code: 'superseded_by_upstream_requeue', upstream_stage_run_id: stageRunId }),
+          sr.task_id,
+          sr.seq_no,
+        );
+      this.db
+        .prepare(
+          "UPDATE stage_runs SET status = 'queued', human_gate_json = NULL, started_at = NULL, finished_at = NULL, revision = revision + 1, updated_at = ? WHERE task_id = ? AND seq_no > ? AND status != 'queued'",
+        )
+        .run(ts, sr.task_id, sr.seq_no);
+      if (task.status === 'completed' || task.status === 'failed') {
+        this.db
+          .prepare("UPDATE tasks SET status = 'active', revision = revision + 1, updated_at = ? WHERE task_id = ?")
+          .run(ts, sr.task_id);
+      }
     });
+    this.appStateCache?.invalidate();
   }
 
   hasActiveTaskLoop(taskId: string): boolean {
