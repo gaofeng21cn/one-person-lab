@@ -9,7 +9,7 @@ export interface AgentStageDescriptor {
   readonly executor_id?: string;
   readonly model_id?: string | null;
   readonly role?: 'producer' | 'reviewer' | 'repairer';
-  readonly sandbox_mode?: 'read-only' | 'workspace-write' | 'danger-full-access';
+  readonly sandbox_mode?: 'read-only' | 'workspace-write';
   readonly review_write_domain?: readonly string[];
   readonly next_stage_refs?: readonly string[];
   readonly prompt_ref?: string;
@@ -251,12 +251,12 @@ export function readAgentStageManifest(
     const rawRole = typeof record.role === 'string' ? record.role.trim() : undefined;
     const role: AgentStageDescriptor['role'] = rawRole === 're_reviewer' ? 'reviewer'
       : rawRole === 'producer' || rawRole === 'reviewer' || rawRole === 'repairer' ? rawRole : undefined;
+    const reviewWriteDomain = readSafeRelDirList(record.review_write_domain);
+    // Only the host can grant unrestricted access. A review needs an explicit output scope.
     const rawSandbox = typeof record.sandbox_mode === 'string' ? record.sandbox_mode.trim() : undefined;
-    const sandboxMode: AgentStageDescriptor['sandbox_mode'] =
-      rawSandbox === 'read-only' || rawSandbox === 'workspace-write' || rawSandbox === 'danger-full-access'
-        ? rawSandbox
-        : undefined;
-    const reviewWriteDomain = readSafeRelDirList(record.review_write_domain ?? record.write_scope_paths);
+    const sandboxMode = rawSandbox === 'read-only'
+      || (rawSandbox === 'workspace-write' && (role !== 'reviewer' || reviewWriteDomain))
+      ? rawSandbox : undefined;
     const nextStageRefs = readOptionalHintList(record.next_stage_refs);
     const prompt = readStringRef(record.prompt_ref);
     const policy = readStringRef(record.policy_ref);

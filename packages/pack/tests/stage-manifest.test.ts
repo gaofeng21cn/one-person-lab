@@ -188,7 +188,8 @@ test('stage parser preserves review boundaries and routes explicitly selected pa
       stages: [
         { stage_id: 'direction_and_route_selection', stage_kind: 'planning', role: 'producer', ensures: ['route_packet'] },
         { stage_id: 'baseline_and_evidence_setup', stage_kind: 'source_preparation', role: 'producer', ensures: ['baseline'] },
-        { stage_id: 'bounded_analysis_campaign', stage_kind: 'execution', role: 'producer', ensures: ['stats'] },
+        { stage_id: 'bounded_analysis_campaign', stage_kind: 'execution', role: 'producer',
+          sandbox_mode: 'danger-full-access', ensures: ['stats'] },
         { stage_id: 'manuscript_authoring', stage_kind: 'creation', role: 'producer', ensures: ['manuscript'] },
         {
           stage_id: 'review_and_quality_gate',
@@ -197,7 +198,8 @@ test('stage parser preserves review boundaries and routes explicitly selected pa
           review_write_domain: ['reviews', './artifacts/review/', '../unsafe_ignored', 'artifacts/closeout'],
           ensures: ['review_packet'],
         },
-        { stage_id: 'finalize_and_publication_handoff', stage_kind: 'packaging', role: 'producer', ensures: ['handoff'] },
+        { stage_id: 'finalize_and_publication_handoff', stage_kind: 'packaging', role: 'reviewer',
+          sandbox_mode: 'workspace-write', ensures: ['handoff'] },
       ],
     }));
 
@@ -225,6 +227,8 @@ test('stage parser preserves review boundaries and routes explicitly selected pa
     const reviewStage = parsed.stages.find((s) => s.stage_id === 'review_and_quality_gate');
     assert.deepEqual(reviewStage?.review_write_domain, ['reviews', 'artifacts/review', 'artifacts/closeout']);
     assert.equal(parsed.stages[0]?.has_deliverable_contract, true);
+    assert.equal(parsed.stages[2]?.sandbox_mode, undefined);
+    assert.equal(parsed.stages[5]?.sandbox_mode, undefined);
 
     // Explicit track selection & shorthand aliases ('express', 'full')
     const explicitExpress = selectAgentExecutionTrack({
