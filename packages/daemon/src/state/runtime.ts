@@ -60,8 +60,8 @@ import {
   ScheduleRunner,
   SqliteRunwayStore,
   ensureRunwaySchema,
-  type AttemptRole,
   type ExecuteStageOptions,
+  type SandboxMode,
 } from '@opl/runway';
 import { runEnginesFastLaneCheck } from '../rpc/engine-runtime-actions.ts';
 import {
@@ -774,18 +774,29 @@ export class DaemonRuntime {
               await inFlight.promise;
               continue;
             }
-            const roleMap = new Map<string, AttemptRole>();
+            const descriptorMap = new Map<string, AgentStageDescriptor>();
             for (const st of this.resolveAgentStages(bundle.task.agent_id)) {
-              if (st.role) roleMap.set(st.stage_id, st.role);
+              descriptorMap.set(st.stage_id, st);
             }
             const next = this.runwayStore.claimNextQueuedStage(taskId);
             if (next) {
-              const stageRole = options.role ?? roleMap.get(next.stage_id);
+              const stageDesc = descriptorMap.get(next.stage_id);
+              const stageRole = options.role ?? stageDesc?.role;
+              const stageSandboxMode: SandboxMode | undefined = options.sandbox_mode ?? stageDesc?.sandbox_mode;
+              const stageReviewWriteDomain =
+                options.review_write_domain !== undefined
+                  ? options.review_write_domain
+                  : stageDesc?.review_write_domain;
               const res = await this.runwayRuntime.executeStage(next.stage_run_id, {
                 ...options,
                 ...(stageRole ? { role: stageRole } : {}),
+                ...(stageSandboxMode ? { sandbox_mode: stageSandboxMode } : {}),
+                ...(stageReviewWriteDomain !== undefined ? { review_write_domain: stageReviewWriteDomain } : {}),
               });
-              if (res.stage_run.status === 'completed') {
+              if (
+                res.stage_run.status === 'completed'
+                || (res.task.status === 'active' && res.stage_run.status === 'queued')
+              ) {
                 continue;
               }
             }

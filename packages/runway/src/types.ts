@@ -238,6 +238,24 @@ export interface CommitStageTransitionResult {
   readonly ledger_entries: LedgerEntry[];
 }
 
+export interface CommitStageRouteBackInput {
+  readonly stage_run_id: string;
+  readonly expected_revision: number;
+  readonly target_stage_id: string;
+  readonly canonical_stages?: readonly StageDefinitionInput[];
+  readonly attempt_update?: AttemptUpdatePayload;
+  readonly ledger_entries?: readonly AppendLedgerEntryInput[];
+}
+
+export interface CommitStageRouteBackResult {
+  readonly stage_run: StageRunRow;
+  readonly target_stage_run: StageRunRow;
+  readonly reset_stage_runs: readonly StageRunRow[];
+  readonly task: TaskRow;
+  readonly attempt: AttemptRow | null;
+  readonly ledger_entries: LedgerEntry[];
+}
+
 export interface PauseTaskInput {
   readonly task_id: string;
   readonly reason?: string;

@@ -21,7 +21,11 @@ Daemon Runway 将已产出的 Attempt 文件副本保存到状态目录下的 `r
 
 工作区自动发现按排序后的广度优先顺序扫描。基线默认最多计算 20,000 个文件的摘要，可以用正整数 `OPL_RUNWAY_SNAPSHOT_MAX_FILES` 调整。收尾和恢复继续检查预算之外的文件，根据修改时间捕获 Attempt 期间产生或更新的产物，并在超出预算时发出 `workspace_snapshot_truncated` 警告。多个并发写任务共享同一 `workspace_root` 时，可通过 `artifact_domain`（`runway.task.create`、`runway.stage.start` 或 `opl runway start --artifact-domain`）声明工作区内相对写域路径前缀，将基线扫描、变更归因与重启恢复严格限制在各自目录或文件范围内；对于未显式声明而由目录扫描发现的文件，若收尾拷贝期间被并发任务改写或删除，发出 `workspace_artifact_concurrent_write_skipped` 警告并跳过该外部并发文件，显式汇报的 `artifact_refs` 与副本存储不可写仍严格以 `ARTIFACT_SNAPSHOT_FAILED` 失败停机。
 
-要对生成产物做独立审查，先通过 `runway.stage.start` 传入 `role: "producer"` 和 `complete_stage_status: "awaiting_review"`；完成后在同一 StageRun 或指定新阶段发起 `role: "reviewer"` 与 `reviewed_attempt_id`，由独立执行会话核对 `attempts[].reviewed_attempt_id` 与观察到的能力调用摘要（`capability_call_receipts`）。
+下游评审阶段声明 `role: "reviewer"` 时，Runway 绑定最近一次成功的上游生产或修复尝试。同阶段独立评审也可通过 `complete_stage_status: "awaiting_review"` 和 `reviewed_attempt_id` 指定对象。声明 `review_write_domain` 后，评审在临时副本中执行，只将写域内的结果带回工作区。越界写入触发 `REVIEWER_MUTATED_UPSTREAM_ARTIFACT`，丢弃副本并保留原稿和作者的并行编辑。
+
+领域智能体根据任务目标选择清单中的 `execution_tracks`，通过 `runway.task.create` 的 `execution_track` 或 `opl runway start --track <trackId>` 传入。只需部分阶段时可直接传 `stages`。声明需要交付物的生产和修复阶段没有产物或可用的现有成果证明时，Runway 生成诊断并以 `zero_deliverable_output` 请求处理。审稿明确通过且没有未决质量问题时才记录 `domain_accepted`。
+
+执行器可在阶段结果或 `<opl_stage_outcome>` 中返回 `route_back`。调度器按清单补齐缺失的前置阶段，在同一事务里重排目标及其后续阶段，并保留此前执行记录。默认返修预算为三轮，可通过 `max_route_back_rounds` 调整。中断恢复采用相同的退修与验收逻辑。
 
 Python 能力处理器由 `ContributionDispatcher` 与执行器环境注入内置 `sdks/python-client/src` 到 `PYTHONPATH`，保留已有环境配置与显式路径；缺失所需依赖时返回可诊断错误，不隐式改写用户全局环境。
 

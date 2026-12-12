@@ -19,6 +19,8 @@ import {
   type AttemptRow,
   type BindAttemptSessionInput,
   type CancelTaskInput,
+  type CommitStageRouteBackInput,
+  type CommitStageRouteBackResult,
   type CommitStageTransitionInput,
   type CommitStageTransitionResult,
   type CreateAttemptInput,
@@ -818,6 +820,207 @@ export class SqliteRunwayStore implements RunwayStore {
           revision: txOut.stage_run.revision,
         },
       ],
+      ledger: txOut.ledger_entries,
+    });
+
+    return txOut;
+  }
+
+  commitStageRouteBackAtomic(input: CommitStageRouteBackInput): CommitStageRouteBackResult {
+    const targetStageId = input.target_stage_id?.trim() ?? '';
+    if (!targetStageId) {
+      throw new RunwayError('INVALID_INPUT', 'commitStageRouteBackAtomic requires target_stage_id.');
+    }
+    const wasInTx = this.#db.isTransaction;
+    const ts = this.#nowIso();
+
+    const txOut = txImmediate(this.#db, () => {
+      const sr = this.#db
+        .prepare(`SELECT ${STAGE_RUN_COLUMNS} FROM stage_runs WHERE stage_run_id = ?`)
+        .get(input.stage_run_id) as StageRunRow | undefined;
+      if (!sr) {
+        throw new RunwayError(
+          'STAGE_RUN_NOT_FOUND',
+          `StageRun '${input.stage_run_id}' not found.`,
+          { stage_run_id: input.stage_run_id },
+        );
+      }
+      if (sr.revision !== input.expected_revision) {
+        throw new RunwayError(
+          'REVISION_CONFLICT',
+          `StageRun '${sr.stage_run_id}' revision conflict: expected ${input.expected_revision}, actual ${sr.revision}.`,
+          {
+            stage_run_id: sr.stage_run_id,
+            expected_revision: input.expected_revision,
+            actual_revision: sr.revision,
+          },
+        );
+      }
+      const taskRaw = this.#db
+        .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE task_id = ?`)
+        .get(sr.task_id) as RawTaskRow | undefined;
+      if (!taskRaw) {
+        throw new RunwayError('TASK_NOT_FOUND', `Task '${sr.task_id}' not found.`, { task_id: sr.task_id });
+      }
+      if (taskRaw.status !== 'active' || sr.status !== 'running') {
+        throw new RunwayError(
+          'INVALID_STAGE_STATE',
+          `Cannot route_back StageRun '${sr.stage_run_id}' while task/stage is '${taskRaw.status}/${sr.status}'.`,
+          { task_id: sr.task_id, stage_run_id: sr.stage_run_id, task_status: taskRaw.status, stage_status: sr.status },
+        );
+      }
+
+      let updatedAttempt: AttemptRow | null = null;
+      if (input.attempt_update) {
+        const attUpd = this.#db
+          .prepare(
+            "UPDATE attempts SET status = ?, finished_at = ?, usage_json = COALESCE(?, usage_json), error_json = ? WHERE attempt_id = ? AND stage_run_id = ? AND status = 'running'",
+          )
+          .run(
+            input.attempt_update.status,
+            ts,
+            input.attempt_update.usage_json ?? null,
+            input.attempt_update.error_json ?? null,
+            input.attempt_update.attempt_id,
+            sr.stage_run_id,
+          );
+        if (Number(attUpd.changes) !== 1) {
+          throw new RunwayError(
+            'ATTEMPT_NOT_FOUND',
+            `Attempt '${input.attempt_update.attempt_id}' not found on stage_run '${sr.stage_run_id}'.`,
+            { attempt_id: input.attempt_update.attempt_id, stage_run_id: sr.stage_run_id },
+          );
+        }
+        updatedAttempt = this.getAttempt(input.attempt_update.attempt_id);
+      }
+
+      let existingStages = this.listStageRuns(sr.task_id);
+      let targetStage = existingStages.find((s) => s.stage_id === targetStageId);
+
+      // If task started on a short track and routes back to an earlier declared canonical stage, materialize missing upstream stages
+      if (!targetStage && input.canonical_stages && input.canonical_stages.length > 0) {
+        const canonical = input.canonical_stages.filter((c) => typeof c.stage_id === 'string' && c.stage_id.trim());
+        const targetCanonicalIdx = canonical.findIndex((c) => c.stage_id?.trim() === targetStageId);
+        if (targetCanonicalIdx >= 0) {
+          const existingIdSet = new Set(existingStages.map((s) => s.stage_id));
+          const nextDeclared = canonical.findIndex((c, index) =>
+            index > targetCanonicalIdx && existingIdSet.has(c.stage_id!.trim()));
+          const before = nextDeclared < 0 ? undefined : canonical[nextDeclared]!.stage_id!.trim();
+          const insertion = before === undefined
+            ? existingStages.length : existingStages.findIndex(stage => stage.stage_id === before);
+          const missing = canonical.slice(targetCanonicalIdx, nextDeclared < 0 ? targetCanonicalIdx + 1 : nextDeclared);
+          if (missing.length > 0) {
+            const shift = missing.length;
+            for (let i = existingStages.length - 1; i >= insertion; i -= 1) {
+              this.#db
+                .prepare('UPDATE stage_runs SET seq_no = ?, updated_at = ? WHERE stage_run_id = ?')
+                .run(existingStages[i]!.seq_no + shift, ts, existingStages[i]!.stage_run_id);
+            }
+            const ins = this.#db.prepare(
+              'INSERT INTO stage_runs (stage_run_id, task_id, stage_id, seq_no, status, executor_id, model_id, human_gate_json, revision, started_at, finished_at, updated_at) VALUES (?, ?, ?, ?, \'queued\', ?, ?, NULL, 1, NULL, NULL, ?)',
+            );
+            missing.forEach((st, idx) => {
+              ins.run(
+                newId('sr'),
+                sr.task_id,
+                st.stage_id!.trim(),
+                insertion + idx + 1,
+                st.executor_id?.trim() || sr.executor_id,
+                st.model_id ?? null,
+                ts,
+              );
+            });
+            existingStages = this.listStageRuns(sr.task_id);
+            targetStage = existingStages.find((s) => s.stage_id === targetStageId);
+          }
+        }
+      }
+
+      if (!targetStage) {
+        throw new RunwayError(
+          'INVALID_INPUT',
+          `Route-back target stage '${targetStageId}' is not declared on task '${sr.task_id}'.`,
+          { task_id: sr.task_id, stage_run_id: sr.stage_run_id, target_stage_id: targetStageId },
+        );
+      }
+
+      const currentRefreshed = this.getStageRun(sr.stage_run_id);
+      if (targetStage.seq_no <= currentRefreshed.seq_no) {
+        this.#db
+          .prepare(
+            `UPDATE attempts SET status = 'interrupted', finished_at = COALESCE(finished_at, ?), error_json = COALESCE(error_json, ?)
+             WHERE status = 'running'
+               AND stage_run_id IN (SELECT stage_run_id FROM stage_runs WHERE task_id = ? AND seq_no >= ?)`,
+          )
+          .run(
+            ts,
+            JSON.stringify({ code: 'interrupted_by_route_back', from_stage_run_id: sr.stage_run_id }),
+            sr.task_id,
+            targetStage.seq_no,
+          );
+        this.#db
+          .prepare(
+            `UPDATE stage_runs
+             SET status = 'queued', human_gate_json = NULL, started_at = NULL, finished_at = NULL, revision = revision + 1, updated_at = ?
+             WHERE task_id = ? AND seq_no >= ?`,
+          )
+          .run(ts, sr.task_id, targetStage.seq_no);
+      } else {
+        this.#db
+          .prepare(
+            `UPDATE stage_runs
+             SET status = 'completed', human_gate_json = NULL, started_at = COALESCE(started_at, ?), finished_at = COALESCE(finished_at, ?), revision = revision + 1, updated_at = ?
+             WHERE task_id = ? AND seq_no >= ? AND seq_no < ? AND status != 'completed'`,
+          )
+          .run(ts, ts, ts, sr.task_id, currentRefreshed.seq_no, targetStage.seq_no);
+        this.#db
+          .prepare(
+            `UPDATE stage_runs
+             SET status = 'queued', human_gate_json = NULL, finished_at = NULL, revision = revision + 1, updated_at = ?
+             WHERE task_id = ? AND seq_no >= ? AND status != 'queued'`,
+          )
+          .run(ts, sr.task_id, targetStage.seq_no);
+      }
+
+      this.#db
+        .prepare("UPDATE tasks SET status = 'active', revision = revision + 1, updated_at = ? WHERE task_id = ?")
+        .run(ts, sr.task_id);
+
+      const ledgerEntries =
+        input.ledger_entries && input.ledger_entries.length > 0
+          ? appendEntriesWithDb(this.#db, input.ledger_entries)
+          : [];
+
+      const afterStages = this.listStageRuns(sr.task_id);
+      const updatedStage = afterStages.find((s) => s.stage_run_id === sr.stage_run_id)!;
+      const updatedTarget = afterStages.find((s) => s.stage_id === targetStageId)!;
+      const resetMinSeq = Math.min(updatedTarget.seq_no, updatedStage.seq_no);
+      const resetStageRuns = afterStages.filter((s) => s.seq_no >= resetMinSeq);
+      const updatedTask = hydrateTaskRow(
+        this.#db
+          .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE task_id = ?`)
+          .get(sr.task_id) as unknown as RawTaskRow,
+      );
+
+      return {
+        stage_run: updatedStage,
+        target_stage_run: updatedTarget,
+        reset_stage_runs: resetStageRuns,
+        task: updatedTask,
+        attempt: updatedAttempt,
+        ledger_entries: ledgerEntries,
+      };
+    });
+
+    this.#emitAfterTx(wasInTx, {
+      mutate: true,
+      runway: txOut.reset_stage_runs.map((s) => ({
+        kind: 'stage_transitioned' as const,
+        task_id: txOut.task.task_id,
+        stage_run_id: s.stage_run_id,
+        status: s.status,
+        revision: s.revision,
+      })),
       ledger: txOut.ledger_entries,
     });
 

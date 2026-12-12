@@ -4,9 +4,14 @@ import { resolveSafePackagePath } from '../manifest/validate.ts';
 
 export interface AgentStageDescriptor {
   readonly stage_id: string;
+  readonly stage_kind?: string;
+  readonly has_deliverable_contract?: boolean;
   readonly executor_id?: string;
   readonly model_id?: string | null;
   readonly role?: 'producer' | 'reviewer' | 'repairer';
+  readonly sandbox_mode?: 'read-only' | 'workspace-write' | 'danger-full-access';
+  readonly review_write_domain?: readonly string[];
+  readonly next_stage_refs?: readonly string[];
   readonly prompt_ref?: string;
   readonly policy_ref?: string;
   readonly policy_refs?: readonly string[];
@@ -15,6 +20,13 @@ export interface AgentStageDescriptor {
   readonly dependency_skill_ids?: readonly string[];
   readonly preflight_command?: readonly string[];
   readonly invalid_ref_fields?: readonly string[];
+}
+
+export interface AgentProgressFirstPolicy {
+  readonly repairer_can_be_decisive_attempt?: boolean;
+  readonly codex_may_advance_skip_repeat_reverse_or_route_back?: boolean;
+  readonly quality_budget_exhaustion_status?: string;
+  readonly max_route_back_rounds?: number;
 }
 
 export type AgentExecutionTracks = Readonly<Record<string, readonly string[]>>;
@@ -31,6 +43,7 @@ export type AgentStageReadResult =
       readonly ok: true;
       readonly stages: readonly AgentStageDescriptor[];
       readonly execution_tracks?: AgentExecutionTracks;
+      readonly progress_first_policy?: AgentProgressFirstPolicy;
     }
   | { readonly ok: false; readonly reason: AgentStageReadFailure };
 
@@ -56,6 +69,30 @@ function readOptionalHintList(value: unknown): readonly string[] | undefined {
     if (typeof item !== 'string' || item.includes('\0')) continue;
     const trimmed = item.trim();
     if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function readSafeRelDirList(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string' || item.includes('\0')) continue;
+    const normalized = item
+      .trim()
+      .replace(/\\+/g, '/')
+      .replace(/^\.\/+/, '')
+      .replace(/\/+$/, '');
+    if (
+      !normalized
+      || normalized === '.'
+      || normalized.startsWith('/')
+      || /^[A-Za-z]:/.test(normalized)
+      || normalized.split('/').some((seg) => !seg || seg === '.' || seg === '..')
+    ) {
+      continue;
+    }
+    if (!out.includes(normalized)) out.push(normalized);
   }
   return out.length > 0 ? out : undefined;
 }
@@ -109,6 +146,40 @@ function parseExecutionTracks(
   return Object.keys(tracks).length > 0 ? tracks : undefined;
 }
 
+function parseProgressFirstPolicy(rawPolicy: unknown): AgentProgressFirstPolicy | undefined {
+  if (!rawPolicy || typeof rawPolicy !== 'object' || Array.isArray(rawPolicy)) return undefined;
+  const rec = rawPolicy as Record<string, unknown>;
+  const repairerDecisive = typeof rec.repairer_can_be_decisive_attempt === 'boolean'
+    ? rec.repairer_can_be_decisive_attempt
+    : undefined;
+  const codexRouteBack = typeof rec.codex_may_advance_skip_repeat_reverse_or_route_back === 'boolean'
+    ? rec.codex_may_advance_skip_repeat_reverse_or_route_back
+    : undefined;
+  const exhaustionStatus = typeof rec.quality_budget_exhaustion_status === 'string' && rec.quality_budget_exhaustion_status.trim()
+    ? rec.quality_budget_exhaustion_status.trim()
+    : undefined;
+  const maxRouteBackRounds =
+    typeof rec.max_route_back_rounds === 'number'
+    && Number.isInteger(rec.max_route_back_rounds)
+    && rec.max_route_back_rounds >= 0
+      ? rec.max_route_back_rounds
+      : undefined;
+  if (
+    repairerDecisive === undefined
+    && codexRouteBack === undefined
+    && exhaustionStatus === undefined
+    && maxRouteBackRounds === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(repairerDecisive !== undefined ? { repairer_can_be_decisive_attempt: repairerDecisive } : {}),
+    ...(codexRouteBack !== undefined ? { codex_may_advance_skip_repeat_reverse_or_route_back: codexRouteBack } : {}),
+    ...(exhaustionStatus !== undefined ? { quality_budget_exhaustion_status: exhaustionStatus } : {}),
+    ...(maxRouteBackRounds !== undefined ? { max_route_back_rounds: maxRouteBackRounds } : {}),
+  };
+}
+
 /** Read a Package-owned Stage manifest once for the daemon projection and Runway. */
 export function readAgentStageManifest(
   installPath: string,
@@ -160,6 +231,17 @@ export function readAgentStageManifest(
       ? record.stage_id.trim()
       : typeof record.id === 'string' ? record.id.trim() : '';
     if (!stageId) continue;
+    const stageKind = typeof record.stage_kind === 'string' && record.stage_kind.trim()
+      ? record.stage_kind.trim()
+      : undefined;
+    const rawEnsures = record.ensures ?? record.produces ?? record.expected_outputs;
+    const hasDeclaredEnsures =
+      (Array.isArray(rawEnsures) && rawEnsures.length > 0)
+      || (Boolean(rawEnsures) && typeof rawEnsures === 'object' && !Array.isArray(rawEnsures) && Object.keys(rawEnsures as Record<string, unknown>).length > 0);
+    const hasDeliverableContract =
+      record.requires_deliverable === false
+        ? false
+        : Boolean(record.requires_deliverable === true || stageKind || hasDeclaredEnsures);
     const executorId = typeof record.executor_id === 'string'
       ? record.executor_id.trim()
       : typeof record.executor === 'string' ? record.executor.trim() : undefined;
@@ -169,6 +251,13 @@ export function readAgentStageManifest(
     const rawRole = typeof record.role === 'string' ? record.role.trim() : undefined;
     const role: AgentStageDescriptor['role'] = rawRole === 're_reviewer' ? 'reviewer'
       : rawRole === 'producer' || rawRole === 'reviewer' || rawRole === 'repairer' ? rawRole : undefined;
+    const rawSandbox = typeof record.sandbox_mode === 'string' ? record.sandbox_mode.trim() : undefined;
+    const sandboxMode: AgentStageDescriptor['sandbox_mode'] =
+      rawSandbox === 'read-only' || rawSandbox === 'workspace-write' || rawSandbox === 'danger-full-access'
+        ? rawSandbox
+        : undefined;
+    const reviewWriteDomain = readSafeRelDirList(record.review_write_domain ?? record.write_scope_paths);
+    const nextStageRefs = readOptionalHintList(record.next_stage_refs);
     const prompt = readStringRef(record.prompt_ref);
     const policy = readStringRef(record.policy_ref);
     const policies = readStringRefList(record.policy_refs);
@@ -187,9 +276,14 @@ export function readAgentStageManifest(
     ].filter((val, idx, arr) => arr.indexOf(val) === idx);
     stages.push({
       stage_id: stageId,
+      ...(stageKind ? { stage_kind: stageKind } : {}),
+      ...(hasDeliverableContract ? { has_deliverable_contract: true } : {}),
       ...(executorId ? { executor_id: executorId } : {}),
       ...(modelId ? { model_id: modelId } : {}),
       ...(role ? { role } : {}),
+      ...(sandboxMode ? { sandbox_mode: sandboxMode } : {}),
+      ...(reviewWriteDomain ? { review_write_domain: reviewWriteDomain } : {}),
+      ...(nextStageRefs ? { next_stage_refs: nextStageRefs } : {}),
       ...(prompt.valid && prompt.value ? { prompt_ref: prompt.value } : {}),
       ...(policy.valid && policy.value ? { policy_ref: policy.value } : {}),
       ...(mergedPolicyRefs.length ? { policy_refs: mergedPolicyRefs } : {}),
@@ -205,10 +299,16 @@ export function readAgentStageManifest(
   }
   const declaredStageIds = new Set(stages.map((s) => s.stage_id));
   const executionTracks = parsedObj ? parseExecutionTracks(parsedObj.execution_tracks, declaredStageIds) : undefined;
+  const routing = parsedObj?.routing_policy as Record<string, unknown> | undefined;
+  const progress = parseProgressFirstPolicy(parsedObj?.progress_first_policy);
+  const progressFirstPolicy = routing?.allow_backward === false
+    ? { ...progress, codex_may_advance_skip_repeat_reverse_or_route_back: false }
+    : progress;
   return {
     ok: true,
     stages,
     ...(executionTracks ? { execution_tracks: executionTracks } : {}),
+    ...(progressFirstPolicy ? { progress_first_policy: progressFirstPolicy } : {}),
   };
 }
 

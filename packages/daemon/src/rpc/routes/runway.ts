@@ -423,7 +423,39 @@ export function registerRunwayRoutes(handlers: Map<string, RpcHandler>, runtime:
       | 'queue'
       | 'allow'
       | undefined;
-    const payload = pickRecord(params, 'payload', 'payload_json', 'payloadJson') ?? {};
+    const rawPayload = pickRecord(params, 'payload', 'payload_json', 'payloadJson') ?? {};
+    let payload: Record<string, unknown> = { ...rawPayload };
+    if (agentId && (!Array.isArray(payload.stages) || payload.stages.length === 0)) {
+      const schedTrack =
+        typeof payload.track === 'string'
+          ? payload.track
+          : typeof payload.execution_track === 'string'
+            ? payload.execution_track
+            : pickString(params, 'track', 'execution_track', 'executionTrack');
+      const schedTitle = typeof payload.title === 'string' ? payload.title : undefined;
+      const schedGoal =
+        typeof payload.goal_prompt === 'string'
+          ? payload.goal_prompt
+          : typeof payload.prompt === 'string'
+            ? payload.prompt
+            : undefined;
+      const selection = runtime.resolveAgentTrackSelection(agentId, {
+        requestedTrack: schedTrack,
+        title: schedTitle,
+        goalPrompt: schedGoal,
+      });
+      if (selection.stages.length > 0) {
+        payload = {
+          ...payload,
+          ...(selection.track_id ? { execution_track: selection.track_id } : {}),
+          stages: selection.stages.map((st) => ({
+            stage_id: st.stage_id,
+            ...(st.executor_id ? { executor_id: st.executor_id } : {}),
+            ...(st.model_id !== undefined ? { model_id: st.model_id } : {}),
+          })),
+        };
+      }
+    }
     const enabled = pickBoolean(params, 'enabled');
     const nextRunAt = pickString(params, 'next_run_at', 'nextRunAt');
     return runtime.runwayStore.upsertSchedule({

@@ -1434,6 +1434,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
                 payload: {
                   title: getStringFlag(parsed, '--title') ?? 'Scheduled Task',
                   goal_prompt: getStringFlag(parsed, '--goal') ?? 'Scheduled run',
+                  ...(getStringFlag(parsed, '--track') ? { track: getStringFlag(parsed, '--track') } : {}),
                 },
               }),
               parsed,

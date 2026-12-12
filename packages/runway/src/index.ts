@@ -17,6 +17,8 @@ export {
   type AttemptUpdatePayload,
   type BindAttemptSessionInput,
   type CancelTaskInput,
+  type CommitStageRouteBackInput,
+  type CommitStageRouteBackResult,
   type CommitStageTransitionInput,
   type CommitStageTransitionResult,
   type CreateAttemptInput,
@@ -61,6 +63,8 @@ export {
 export {
   attachLineBuffer,
   terminateProcessGroup,
+  type DomainQualityDebtInput,
+  type DomainStageOutcomeInput,
   type ExecutionOutcome,
   type ExecutionUsage,
   type ExecutorAdapter,
@@ -72,6 +76,7 @@ export {
   type ReconcileResult,
   type StageExecutionRequest,
   type StageMcpServerConfig,
+  type StageRouteDecisionInput,
   type TerminateProcessResult,
 } from './executors/spi.ts';
 
@@ -248,6 +253,11 @@ export {
   type ActiveAttemptHandle,
   type LeaseManagerOptions,
 } from './runtime/lease-manager.ts';
+
+export {
+  extractDomainStageOutcome,
+  sanitizeSafeLedgerRefs,
+} from './runtime/domain-closeout.ts';
 
 export {
   RunwayRuntime,

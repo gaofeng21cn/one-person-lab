@@ -309,6 +309,7 @@ export {
   readAgentStageManifest,
   selectAgentExecutionTrack,
   type AgentExecutionTracks,
+  type AgentProgressFirstPolicy,
   type AgentStageDescriptor,
   type AgentStageReadFailure,
   type AgentStageReadResult,

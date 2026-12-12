@@ -90,11 +90,54 @@ export interface ExecutionUsage {
   readonly duration_ms: number;
 }
 
+export interface DomainQualityDebtInput {
+  readonly debt_id?: string;
+  readonly code?: string;
+  readonly summary?: string;
+  readonly severity?: 'low' | 'medium' | 'high' | 'critical';
+  readonly blocks_submission?: boolean;
+  readonly evidence_refs?: readonly string[];
+  readonly finding_ref?: string;
+}
+
+export interface StageRouteDecisionInput {
+  readonly decision_kind: 'route_back' | 'jump' | 'repeat' | 'advance' | 'complete';
+  readonly target_stage_id?: string;
+  readonly reason?: string;
+  readonly summary?: string;
+  readonly evidence_refs?: readonly string[];
+  readonly finding_refs?: readonly string[];
+}
+
+export interface DomainStageOutcomeInput {
+  readonly status:
+    | 'completed'
+    | 'completed_with_quality_debt'
+    | 'route_back'
+    | 'typed_blocker'
+    | 'human_gate'
+    | 'no_output'
+    | 'no_op_with_currentness_proof';
+  readonly summary?: string;
+  readonly review_verdict?: 'pass' | 'approved' | 'repair_required' | 'quality_debt' | 'hard_stop' | 'rejected';
+  readonly route_decision?: StageRouteDecisionInput;
+  readonly quality_debts?: readonly DomainQualityDebtInput[];
+  readonly resolves_debt_ids?: readonly string[];
+  readonly currentness_proof_refs?: readonly string[];
+  readonly blocker_code?: string;
+  readonly human_gate?: {
+    readonly question: string;
+    readonly options?: readonly string[];
+    readonly context_refs?: readonly string[];
+  };
+}
+
 export interface ExecutionOutcome {
   readonly status: 'succeeded' | 'failed' | 'cancelled' | 'timed_out' | 'human_gate';
   readonly session_ref?: string;
   readonly summary_text?: string;
   readonly artifact_refs: ReadonlyArray<{ readonly path: string; readonly sha256: string }>;
+  readonly domain_outcome?: DomainStageOutcomeInput;
   readonly usage?: ExecutionUsage;
   readonly human_gate?: {
     readonly question: string;

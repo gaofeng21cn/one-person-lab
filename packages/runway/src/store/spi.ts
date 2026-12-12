@@ -2,6 +2,8 @@ import type {
   AttemptRow,
   BindAttemptSessionInput,
   CancelTaskInput,
+  CommitStageRouteBackInput,
+  CommitStageRouteBackResult,
   CommitStageTransitionInput,
   CommitStageTransitionResult,
   CreateAttemptInput,
@@ -72,6 +74,7 @@ export interface RunwayStore {
   listOrphanedRunningStages(): OrphanedRunningStageContext[];
 
   commitStageTransitionAtomic(input: CommitStageTransitionInput): CommitStageTransitionResult;
+  commitStageRouteBackAtomic(input: CommitStageRouteBackInput): CommitStageRouteBackResult;
   pauseTaskAtomic(input: PauseTaskInput): TaskControlResult;
   resumeTaskAtomic(input: ResumeTaskInput): TaskControlResult;
   cancelTaskAtomic(input: CancelTaskInput): TaskControlResult;

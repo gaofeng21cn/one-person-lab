@@ -15,7 +15,14 @@ import {
   type LedgerEntry,
   type QualityDebtRecord,
 } from '@opl/ledger';
-import { readAgentStageManifest, resolveSafePackagePath, type PackStore } from '@opl/pack';
+import {
+  readAgentStageManifest,
+  resolveSafePackagePath,
+  type AgentProgressFirstPolicy,
+  type AgentStageDescriptor,
+  type InstalledPackageRecord,
+  type PackStore,
+} from '@opl/pack';
 import {
   resolveConfinedReadPath,
   resolveConfinedWritePath,
@@ -35,6 +42,7 @@ import type {
 } from '../executors/spi.ts';
 import type { RunwayStore } from '../store/spi.ts';
 import { recordCapabilityCall, taskCapabilityCalls } from '../store/capability-call-receipts.ts';
+import { extractDomainStageOutcome, sanitizeSafeLedgerRefs } from './domain-closeout.ts';
 import {
   validateStagePromptTransport,
   renderStageContextSections,
@@ -187,6 +195,81 @@ function sanitizeLedgerCode(raw: string | undefined, fallback: string): string {
   return sanitizeLedgerSummary(raw, fallback, MAX_LEDGER_CODE_LENGTH);
 }
 
+const DEFAULT_MAX_ROUTE_BACK_ROUNDS = 3;
+
+function isWithinWriteDomain(relPath: string, allowedDomain: readonly string[]): boolean {
+  const normalized = relPath.replace(/\\+/g, '/').replace(/^\.\/+/, '');
+  return allowedDomain.some((prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`));
+}
+
+// Review a private copy. Restoring before-images in the author's workspace would
+// undo concurrent edits and could delete files outside the snapshot size budget.
+function reviewFileVersion(file: string): string | undefined {
+  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat && [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('/');
+}
+
+async function executeScopedReview(
+  req: StageExecutionRequest,
+  domain: readonly string[],
+  execute: (request: StageExecutionRequest) => Promise<ExecutionOutcome>,
+  isCurrent: () => boolean,
+): Promise<ExecutionOutcome> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-review-'));
+  try {
+    const copies = new Map<string, string>();
+    const originals = new Map<string, string>();
+    for (const { abs, rel } of workspaceSnapshotEntries(req.workspace_root)) {
+      const file = path.join(root, rel);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      if (isWithinWriteDomain(rel, domain)) originals.set(rel, reviewFileVersion(abs)!);
+      fs.copyFileSync(abs, file, fs.constants.COPYFILE_FICLONE);
+      copies.set(rel, reviewFileVersion(file)!);
+    }
+    const outcome = await execute({
+      ...req, workspace_root: root, prompt: req.prompt.replaceAll(req.workspace_root, () => root),
+    });
+    if (outcome.status !== 'succeeded' || !isCurrent()) return outcome;
+    const changed: string[] = [];
+    for (const { abs, rel } of workspaceSnapshotEntries(root)) {
+      if (copies.get(rel) !== reviewFileVersion(abs)) changed.push(rel);
+      copies.delete(rel);
+    }
+    const unauthorized = [...changed, ...copies.keys()].filter(rel => !isWithinWriteDomain(rel, domain));
+    if (unauthorized.length) {
+      return {
+        ...outcome, status: 'failed', artifact_refs: [],
+        error: {
+          code: 'REVIEWER_MUTATED_UPSTREAM_ARTIFACT', retryable: false,
+          message: `Reviewer changed files outside review_write_domain (${unauthorized.slice(0, 5).join(', ')}). The review copy was discarded.`,
+        },
+      };
+    }
+    for (const rel of changed) {
+      const target = resolveConfinedWritePath(req.workspace_root, rel).resolvedPath;
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const tmp = path.join(path.dirname(target), `.${newId('review')}.tmp`);
+      try {
+        fs.copyFileSync(path.join(root, rel), tmp, fs.constants.COPYFILE_EXCL);
+        const fd = fs.openSync(tmp, 'r');
+        try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+        if (reviewFileVersion(target) !== originals.get(rel)) {
+          // Keep a concurrent human edit. Publish this review alongside it.
+          const parsed = path.parse(target);
+          fs.renameSync(tmp, path.join(parsed.dir, `${parsed.name}.${attemptArtifactSegment(req.attempt_id)}${parsed.ext}`));
+        } else {
+          fs.renameSync(tmp, target);
+        }
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
+    }
+    return outcome;
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 export interface RunwayRuntimeOptions {
   readonly db: SqliteDb;
   readonly store: RunwayStore;
@@ -203,6 +286,7 @@ export interface RunwayRuntimeOptions {
   readonly gracefulInterruptMs?: number;
   readonly preSnapshotDir?: string;
   readonly maxWorkspaceSnapshotFiles?: number;
+  readonly maxRouteBackRounds?: number;
   readonly attemptArtifactDir?: string;
   readonly onRunwayChanged?: (event: RunwayChangedEvent) => void;
   readonly now?: () => Date;
@@ -230,6 +314,9 @@ export interface ExecuteStageOptions {
   readonly reviewed_attempt_id?: string;
   readonly role?: AttemptRole;
   readonly sandbox_mode?: SandboxMode;
+  readonly review_write_domain?: readonly string[] | null;
+  readonly require_deliverable_artifact?: boolean;
+  readonly max_route_back_rounds?: number;
   readonly model_id?: string;
   readonly reasoning_effort?: StageExecutionRequest['reasoning_effort'];
   readonly resume_session_ref?: string;
@@ -263,6 +350,7 @@ export class RunwayRuntime {
   readonly #leaseManager: LeaseManager;
   readonly #preSnapshotDir: string;
   readonly #maxWorkspaceSnapshotFiles: number;
+  readonly #defaultMaxRouteBackRounds: number;
   readonly #attemptArtifactDir?: string;
   readonly #onRunwayChanged?: (event: RunwayChangedEvent) => void;
   readonly #now: () => Date;
@@ -283,6 +371,10 @@ export class RunwayRuntime {
     this.#maxWorkspaceSnapshotFiles = Number.isSafeInteger(maxSnapshotFiles) && maxSnapshotFiles > 0
       ? maxSnapshotFiles
       : DEFAULT_MAX_WORKSPACE_SNAPSHOT_FILES;
+    this.#defaultMaxRouteBackRounds =
+      options.maxRouteBackRounds !== undefined && Number.isInteger(options.maxRouteBackRounds) && options.maxRouteBackRounds >= 0
+        ? options.maxRouteBackRounds
+        : DEFAULT_MAX_ROUTE_BACK_ROUNDS;
     this.#attemptArtifactDir = options.attemptArtifactDir;
     this.#onRunwayChanged = options.onRunwayChanged;
     this.#now = options.now ?? (() => new Date());
@@ -652,10 +744,101 @@ export class RunwayRuntime {
         );
       }
     }
+    const recentRouteBacks = packet.prior_timeline.filter(
+      (entry): entry is LedgerEntry<'failed_path_note'> =>
+        entry.entry_kind === 'failed_path_note' && entry.payload.code === 'stage_route_back',
+    );
+    if (recentRouteBacks.length > 0) {
+      const latestRb = recentRouteBacks[recentRouteBacks.length - 1]!;
+      lines.push(
+        `Active route-back repair instructions (round=${String(latestRb.payload.round ?? recentRouteBacks.length)}): ${latestRb.payload.summary}`,
+      );
+    }
     if (packet.prior_receipts.length > 0) {
       lines.push(`Prior owner receipts: ${packet.prior_receipts.length}`);
     }
     return lines.join('\n');
+  }
+
+  #resolveInstalledAgentManifest(agentId?: string | null): {
+    readonly pkg: InstalledPackageRecord;
+    readonly stages: readonly AgentStageDescriptor[];
+    readonly progressFirstPolicy?: AgentProgressFirstPolicy;
+  } | null {
+    if (!agentId || !this.#packStore) return null;
+    const pkg = this.#packStore.getInstalledPackage(agentId);
+    if (!pkg || !pkg.enabled) return null;
+    const stagesRef = pkg.manifest.provides?.agent?.stages_ref;
+    if (!stagesRef) return null;
+    const parsed = readAgentStageManifest(pkg.install_path, stagesRef, {
+      allowSymlinks: pkg.install_mode === 'dev_link',
+    });
+    if (!parsed.ok) return null;
+    return {
+      pkg,
+      stages: parsed.stages,
+      ...(parsed.progress_first_policy ? { progressFirstPolicy: parsed.progress_first_policy } : {}),
+    };
+  }
+
+  #materializeNoOutputDiagnostic(
+    workspaceRoot: string,
+    info: {
+      readonly task_id: string;
+      readonly stage_run_id: string;
+      readonly stage_id: string;
+      readonly attempt_id: string;
+      readonly executor_id: string;
+      readonly role: AttemptRole;
+      readonly summary_preview?: string;
+      readonly created_at: string;
+    },
+  ): { readonly path: string; readonly sha256: string } | null {
+    const relPath = `.opl/diagnostics/${attemptArtifactSegment(info.stage_id)}-${attemptArtifactSegment(info.attempt_id)}.no-output.json`;
+    let tempPath: string | undefined;
+    try {
+      const target = resolveConfinedWritePath(workspaceRoot, relPath);
+      fs.mkdirSync(path.dirname(target.resolvedPath), { recursive: true, mode: 0o700 });
+      const resolved = resolveConfinedWritePath(workspaceRoot, relPath);
+      const payloadBytes = Buffer.from(
+        JSON.stringify(
+          {
+            surface_kind: 'opl_no_output_diagnostic.v1',
+            code: 'zero_deliverable_output',
+            task_id: info.task_id,
+            stage_run_id: info.stage_run_id,
+            stage_id: info.stage_id,
+            attempt_id: info.attempt_id,
+            executor_id: info.executor_id,
+            role: info.role,
+            ...(info.summary_preview ? { summary_preview: info.summary_preview } : {}),
+            created_at: info.created_at,
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf8',
+      );
+      tempPath = path.join(path.dirname(resolved.resolvedPath), newId('.diag'));
+      const fd = fs.openSync(tempPath, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, payloadBytes);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tempPath, resolved.resolvedPath);
+      return { path: resolved.normalizedRelPath, sha256: sha256Prefixed(payloadBytes) };
+    } catch {
+      if (tempPath) {
+        try {
+          fs.rmSync(tempPath, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+      return null;
+    }
   }
 
   #recordStageContextBlocker(task: TaskRow, stageRun: StageRunRow, error: StageContextError): void {
@@ -894,16 +1077,49 @@ export class RunwayRuntime {
       if (requested !== undefined) throw new RunwayError('INVALID_INPUT', 'Only Review can select a producer Attempt.');
       return;
     }
-    const producers = bundle.attempts.filter(row => row.status === 'succeeded'
+    const producers = bundle.attempts.filter((row) =>
+      row.status === 'succeeded'
       && (row.role === 'producer' || row.role === 'repairer')
-      && (stage?.status !== 'awaiting_review' || row.stage_run_id === stage.stage_run_id));
-    const candidates = requested !== undefined
-      ? producers.filter(row => row.attempt_id === requested)
-      : producers.filter(row => row.stage_run_id === stage?.stage_run_id);
-    if (candidates.length > 1 || (requested !== undefined && candidates.length !== 1)) {
-      throw new RunwayError('INVALID_INPUT', 'Review must identify one successful producer or repairer Attempt in this task.');
+      && (stage?.status !== 'awaiting_review' || row.stage_run_id === stage.stage_run_id),
+    );
+    let target: (typeof producers)[number] | undefined;
+    if (requested !== undefined) {
+      const matched = producers.filter((row) => row.attempt_id === requested);
+      if (matched.length !== 1) {
+        throw new RunwayError(
+          'INVALID_INPUT',
+          'Review must identify one successful producer or repairer Attempt in this task.',
+        );
+      }
+      target = matched[0];
+    } else if (stage?.status === 'awaiting_review') {
+      const sameStage = producers.filter((row) => row.stage_run_id === stage.stage_run_id);
+      if (sameStage.length > 1) {
+        throw new RunwayError(
+          'INVALID_INPUT',
+          'Review must identify one successful producer or repairer Attempt in this task.',
+        );
+      }
+      target = sameStage[0];
+    } else {
+      const sameStage = stage ? producers.filter((row) => row.stage_run_id === stage.stage_run_id) : [];
+      if (sameStage.length === 1) {
+        target = sameStage[0];
+      } else if (sameStage.length > 1) {
+        target = [...sameStage].sort((a, b) => b.attempt_no - a.attempt_no)[0];
+      } else {
+        // Standalone cross-stage Review StageRun (e.g. MAS review_and_quality_gate): auto-bind latest succeeded upstream producer/repairer Attempt
+        const seqByStageRunId = new Map(bundle.stage_runs.map((sr) => [sr.stage_run_id, sr.seq_no] as const));
+        const maxSeqExclusive = stage ? stage.seq_no : Number.POSITIVE_INFINITY;
+        const upstream = producers
+          .filter((row) => (seqByStageRunId.get(row.stage_run_id) ?? Number.POSITIVE_INFINITY) < maxSeqExclusive)
+          .sort((a, b) => {
+            const seqDiff = (seqByStageRunId.get(b.stage_run_id) ?? 0) - (seqByStageRunId.get(a.stage_run_id) ?? 0);
+            return seqDiff !== 0 ? seqDiff : b.attempt_no - a.attempt_no;
+          });
+        target = upstream[0];
+      }
     }
-    const target = candidates[0];
     if (target?.executor_session_ref && target.executor_session_ref === options.resume_session_ref) {
       throw new RunwayError('INVALID_INPUT', 'Independent Review requires a separate executor session.');
     }
@@ -941,10 +1157,21 @@ export class RunwayRuntime {
     }
 
     const adapter = this.#registry.get(initialStage.executor_id);
-    const role: AttemptRole = options.role ?? 'producer';
+    const agentManifest = this.#resolveInstalledAgentManifest(taskBundle.task.agent_id);
+    const activeManifestStage = agentManifest?.stages.find((s) => s.stage_id === initialStage.stage_id);
+    const role: AttemptRole = options.role ?? activeManifestStage?.role ?? 'producer';
     const reviewTarget = this.resolveReviewTarget(taskBundle, initialStage, role, options);
+    const reviewWriteDomain = normalizeArtifactDomain(
+      options.review_write_domain !== undefined
+        ? options.review_write_domain
+        : activeManifestStage?.review_write_domain ?? null,
+    );
     const sandboxMode: SandboxMode =
-      options.sandbox_mode ?? (role === 'reviewer' ? 'read-only' : 'workspace-write');
+      options.sandbox_mode
+      ?? activeManifestStage?.sandbox_mode
+      ?? (role === 'reviewer'
+        ? (reviewWriteDomain && reviewWriteDomain.length > 0 ? 'workspace-write' : 'read-only')
+        : 'workspace-write');
     const rawArtifactDomain =
       options.artifact_domain !== undefined
         ? options.artifact_domain
@@ -976,6 +1203,9 @@ export class RunwayRuntime {
       prompt = this.formatStageHandoffPrompt(taskBundle.task, initialStage, packet, options.prompt_override);
       if (role === 'reviewer') {
         prompt += '\n' + this.#capabilityReviewContext(taskBundle.task_id, reviewTarget?.attempt_id);
+        if (reviewWriteDomain && reviewWriteDomain.length > 0 && sandboxMode !== 'read-only') {
+          prompt += `\nReview write boundary: only [${reviewWriteDomain.join(', ')}] may be written; all upstream workspace files are read-only.`;
+        }
       }
       if (packet.stage_context) {
         validateStagePromptTransport(initialStage.executor_id, prompt);
@@ -1017,8 +1247,14 @@ export class RunwayRuntime {
     });
 
     const observedArtifacts: Array<{ readonly path: string; readonly sha256?: string }> = [];
+    const enforceReviewerReadOnlyOutsideDomain =
+      role === 'reviewer'
+      && sandboxMode !== 'read-only'
+      && reviewWriteDomain !== null
+      && reviewWriteDomain.length > 0;
+    const effectiveDiffDomain = enforceReviewerReadOnlyOutsideDomain ? reviewWriteDomain : artifactDomain;
     const preWorkspaceFiles =
-      sandboxMode !== 'read-only' ? this.#snapshotWorkspaceFiles(packet.workspace_root, artifactDomain) : null;
+      sandboxMode !== 'read-only' ? this.#snapshotWorkspaceFiles(packet.workspace_root, effectiveDiffDomain) : null;
     if (preWorkspaceFiles) {
       this.#persistPreSnapshot(attempt.attempt_id, preWorkspaceFiles);
     }
@@ -1076,7 +1312,11 @@ export class RunwayRuntime {
 
     let outcome: ExecutionOutcome;
     try {
-      outcome = await adapter.execute(req, emit, handle.controller.signal);
+      const execute = (request: StageExecutionRequest) => adapter.execute(request, emit, handle.controller.signal);
+      outcome = enforceReviewerReadOnlyOutsideDomain
+        ? await executeScopedReview(req, reviewWriteDomain!, execute, () =>
+          !handle.controller.signal.aborted && this.#store.getStageRun(runningStage.stage_run_id).revision === runningStage.revision)
+        : await execute(req);
     } catch (error) {
       outcome = {
         status: 'failed',
@@ -1093,8 +1333,6 @@ export class RunwayRuntime {
 
     const latestStage = this.#store.getStageRun(runningStage.stage_run_id);
     const latestTask = this.#store.getTask(taskBundle.task_id).task;
-    const ownerId = taskBundle.task.agent_id ?? 'opl.runway';
-    const ts = nowIso();
     const usageJson = outcome.usage ? JSON.stringify(outcome.usage) : undefined;
 
     // Preserve pause/cancel sovereignty if task/stage transitioned concurrently while attempt was aborting
@@ -1130,19 +1368,46 @@ export class RunwayRuntime {
 
     const diffArtifacts = preWorkspaceFiles && outcome.status === 'succeeded'
       ? this.#diffWorkspaceFiles(
-          packet.workspace_root, attempt.attempt_id, Date.parse(attempt.started_at), preWorkspaceFiles, artifactDomain,
+          packet.workspace_root, attempt.attempt_id, Date.parse(attempt.started_at), preWorkspaceFiles, effectiveDiffDomain,
         )
       : [];
 
-    const explicitArtifactPaths = this.#collectConfinedPaths(packet.workspace_root, [
-      ...outcome.artifact_refs,
-      ...observedArtifacts,
-    ]);
-    const verifiedArtifacts = this.#normalizeObservedArtifacts(packet.workspace_root, [
+    const rawCandidateArtifacts = [
       ...outcome.artifact_refs,
       ...observedArtifacts,
       ...diffArtifacts,
-    ]);
+    ].filter((item) => !enforceReviewerReadOnlyOutsideDomain || isWithinWriteDomain(item.path, reviewWriteDomain!));
+    const explicitArtifactPaths = this.#collectConfinedPaths(
+      packet.workspace_root,
+      [...outcome.artifact_refs, ...observedArtifacts].filter(
+        (item) => !enforceReviewerReadOnlyOutsideDomain || isWithinWriteDomain(item.path, reviewWriteDomain!),
+      ),
+    );
+    const verifiedArtifacts = this.#normalizeObservedArtifacts(packet.workspace_root, rawCandidateArtifacts);
+    return this.#commitAttemptOutcome({
+      taskBundle, latestStage, attempt, role, options, packet, outcome, verifiedArtifacts, explicitArtifactPaths,
+    });
+  }
+
+  #commitAttemptOutcome(input: {
+    taskBundle: TaskBundle;
+    latestStage: StageRunRow;
+    attempt: { attempt_id: string };
+    role: AttemptRole;
+    options: ExecuteStageOptions;
+    packet: Pick<StageHandoffPacket, 'workspace_root' | 'prior_artifacts' | 'prior_timeline'>;
+    outcome: ExecutionOutcome;
+    verifiedArtifacts: Array<{ path: string; sha256: string }>;
+    explicitArtifactPaths: ReadonlySet<string>;
+    reconciled?: boolean;
+  }): ExecuteStageResult {
+    const { taskBundle, latestStage, attempt, role, options, packet, explicitArtifactPaths } = input;
+    let { verifiedArtifacts, outcome } = input;
+    const ownerId = taskBundle.task.agent_id ?? 'opl.runway';
+    const agentManifest = this.#resolveInstalledAgentManifest(taskBundle.task.agent_id);
+    const activeManifestStage = agentManifest?.stages.find(s => s.stage_id === latestStage.stage_id);
+    const ts = nowIso();
+    const usageJson = outcome.usage ? JSON.stringify(outcome.usage) : undefined;
 
     let artifactPayloads: readonly ArtifactRefPayload[] = verifiedArtifacts;
     let snapshotError: { code: string; message: string } | undefined;
@@ -1171,6 +1436,11 @@ export class RunwayRuntime {
       }
     }
 
+    const domainOutcome =
+      outcome.status === 'succeeded'
+        ? extractDomainStageOutcome(outcome, packet.workspace_root, verifiedArtifacts)
+        : null;
+
     const ledgerInputs: AppendLedgerEntryInput[] = [];
     for (const payload of artifactPayloads) {
       ledgerInputs.push({
@@ -1184,27 +1454,486 @@ export class RunwayRuntime {
       });
     }
 
+    // Handle decisive domain route_back / jump / repeat before terminalizing the stage
+    if (outcome.status === 'succeeded' && domainOutcome) {
+      const routeDecision = domainOutcome.route_decision;
+      const wantsRouteBack =
+        domainOutcome.status === 'route_back'
+        || (routeDecision
+          && (routeDecision.decision_kind === 'route_back'
+            || routeDecision.decision_kind === 'jump'
+            || routeDecision.decision_kind === 'repeat'));
+      const repairerForbiddenDecisive =
+        role === 'repairer' && agentManifest?.progressFirstPolicy?.repairer_can_be_decisive_attempt === false;
+
+      if (wantsRouteBack && !repairerForbiddenDecisive) {
+        const targetStageId =
+          routeDecision?.target_stage_id?.trim()
+          || (routeDecision?.decision_kind === 'repeat' ? latestStage.stage_id : '');
+        const currentTaskStages = this.#store.listStageRuns(taskBundle.task_id);
+        const targetDeclared =
+          Boolean(targetStageId)
+          && (currentTaskStages.some((s) => s.stage_id === targetStageId)
+            || Boolean(agentManifest?.stages.some((s) => s.stage_id === targetStageId)));
+
+        const backwardDisabled = agentManifest?.progressFirstPolicy?.codex_may_advance_skip_repeat_reverse_or_route_back === false;
+        if (!targetDeclared || backwardDisabled) {
+          const invalidTargetMsg = sanitizeLedgerSummary(
+            backwardDisabled ? 'The declared routing policy does not permit this revision.'
+              : `Route-back requested unknown target stage '${targetStageId || '(missing)'}' from '${latestStage.stage_id}'.`,
+            'Invalid route-back target stage.',
+          );
+          ledgerInputs.push({
+            task_id: taskBundle.task_id,
+            stage_run_id: latestStage.stage_run_id,
+            attempt_id: attempt.attempt_id,
+            entry_kind: 'typed_blocker',
+            owner_id: 'opl.runway',
+            payload: {
+              code: 'invalid_route_back_target',
+              summary: invalidTargetMsg,
+              retryable: true,
+            },
+            created_at: ts,
+          });
+          const gatedInvalid = this.#store.commitStageTransitionAtomic({
+            stage_run_id: latestStage.stage_run_id,
+            expected_revision: latestStage.revision,
+            next_stage_status: 'human_gate',
+            human_gate_json: JSON.stringify({
+              kind: 'invalid_route_back_target',
+              question: invalidTargetMsg,
+              options: ['retry_stage', 'cancel'],
+            }),
+            task_status: 'awaiting_human',
+            attempt_update: {
+              attempt_id: attempt.attempt_id,
+              status: 'succeeded',
+              usage_json: usageJson,
+              error_json: null,
+            },
+            ledger_entries: ledgerInputs,
+          });
+          this.#removePreSnapshot(attempt.attempt_id);
+          return {
+            attempt_id: attempt.attempt_id,
+            stage_run: gatedInvalid.stage_run,
+            task: gatedInvalid.task,
+            outcome: { ...outcome, artifact_refs: verifiedArtifacts },
+            ledger_entries: gatedInvalid.ledger_entries,
+          };
+        }
+
+        const priorRouteBackCount = packet.prior_timeline.filter(
+          (entry) => entry.entry_kind === 'failed_path_note' && entry.payload.code === 'stage_route_back',
+        ).length;
+        const maxRouteBacks =
+          options.max_route_back_rounds
+          ?? agentManifest?.progressFirstPolicy?.max_route_back_rounds
+          ?? this.#defaultMaxRouteBackRounds;
+
+        if (priorRouteBackCount < maxRouteBacks) {
+          const rbSummary = sanitizeLedgerSummary(
+            routeDecision?.summary ?? domainOutcome.summary ?? routeDecision?.reason,
+            `Stage '${latestStage.stage_id}' routed back to '${targetStageId}'.`,
+          );
+          const evidenceRefs = sanitizeSafeLedgerRefs([
+            ...(routeDecision?.evidence_refs ?? []),
+            ...artifactPayloads.map((a) => a.path),
+          ]);
+          const findingRefs = sanitizeSafeLedgerRefs(routeDecision?.finding_refs ?? []);
+
+          if (role === 'reviewer') {
+            ledgerInputs.push({
+              task_id: taskBundle.task_id,
+              stage_run_id: latestStage.stage_run_id,
+              attempt_id: attempt.attempt_id,
+              entry_kind: 'review_verdict',
+              owner_id: ownerId,
+              payload: {
+                verdict: 'repair_required',
+                reviewer_role: 'reviewer',
+                ...(findingRefs.length > 0 ? { finding_refs: findingRefs } : {}),
+                ...(evidenceRefs.length > 0 ? { reviewed_artifact_refs: evidenceRefs } : {}),
+                summary: rbSummary,
+              },
+              created_at: ts,
+            });
+          }
+
+          ledgerInputs.push({
+            task_id: taskBundle.task_id,
+            stage_run_id: latestStage.stage_run_id,
+            attempt_id: attempt.attempt_id,
+            entry_kind: 'failed_path_note',
+            owner_id: ownerId,
+            payload: {
+              code: 'stage_route_back',
+              from_stage_id: latestStage.stage_id,
+              target_stage_id: targetStageId,
+              round: priorRouteBackCount + 1,
+              max_rounds: maxRouteBacks,
+              ...(evidenceRefs.length > 0 ? { artifact_refs: evidenceRefs } : {}),
+              summary: rbSummary,
+            },
+            created_at: ts,
+          });
+
+          const explicitDebts = domainOutcome.quality_debts ?? [];
+          if (explicitDebts.length > 0) {
+            for (const debt of explicitDebts) {
+              ledgerInputs.push({
+                task_id: taskBundle.task_id,
+                stage_run_id: latestStage.stage_run_id,
+                attempt_id: attempt.attempt_id,
+                entry_kind: 'quality_debt',
+                owner_id: ownerId,
+                payload: {
+                  ...(debt.debt_id ? { debt_id: sanitizeLedgerCode(debt.debt_id, 'route_back_debt') } : {}),
+                  code: sanitizeLedgerCode(debt.code, 'route_back_repair_required'),
+                  summary: sanitizeLedgerSummary(debt.summary, rbSummary),
+                  severity: debt.severity ?? 'high',
+                  blocks_submission: debt.blocks_submission ?? true,
+                  stage_id: targetStageId,
+                  ...(debt.evidence_refs && debt.evidence_refs.length > 0 ? { evidence_refs: debt.evidence_refs } : {}),
+                  ...(debt.finding_ref ? { finding_ref: debt.finding_ref } : {}),
+                },
+                created_at: ts,
+              });
+            }
+          } else {
+            ledgerInputs.push({
+              task_id: taskBundle.task_id,
+              stage_run_id: latestStage.stage_run_id,
+              attempt_id: attempt.attempt_id,
+              entry_kind: 'quality_debt',
+              owner_id: ownerId,
+              payload: {
+                debt_id: `rb-${attemptArtifactSegment(targetStageId)}-r${priorRouteBackCount + 1}`,
+                code: sanitizeLedgerCode(routeDecision?.reason, 'route_back_repair_required'),
+                summary: rbSummary,
+                severity: 'high',
+                blocks_submission: true,
+                stage_id: targetStageId,
+                ...(evidenceRefs.length > 0 ? { evidence_refs: evidenceRefs } : {}),
+              },
+              created_at: ts,
+            });
+          }
+
+          const routed = this.#store.commitStageRouteBackAtomic({
+            stage_run_id: latestStage.stage_run_id,
+            expected_revision: latestStage.revision,
+            target_stage_id: targetStageId,
+            canonical_stages: agentManifest?.stages.map((st) => ({
+              stage_id: st.stage_id,
+              executor_id: st.executor_id ?? latestStage.executor_id,
+              model_id: st.model_id ?? null,
+            })),
+            attempt_update: {
+              attempt_id: attempt.attempt_id,
+              status: 'succeeded',
+              usage_json: usageJson,
+              error_json: null,
+            },
+            ledger_entries: ledgerInputs,
+          });
+          this.#removePreSnapshot(attempt.attempt_id);
+          return {
+            attempt_id: attempt.attempt_id,
+            stage_run: routed.stage_run,
+            task: routed.task,
+            outcome: { ...outcome, artifact_refs: verifiedArtifacts },
+            ledger_entries: routed.ledger_entries,
+          };
+        }
+      }
+    }
+
     let nextStageStatus: StageRunRow['status'];
     let humanGateJson: string | null | undefined;
     let attemptStatus: 'succeeded' | 'failed' | 'interrupted' | 'cancelled' | 'timed_out';
 
     if (outcome.status === 'succeeded') {
-      nextStageStatus = options.complete_stage_status ?? 'completed';
       attemptStatus = 'succeeded';
-      ledgerInputs.push({
-        task_id: taskBundle.task_id,
-        stage_run_id: latestStage.stage_run_id,
-        attempt_id: attempt.attempt_id,
-        entry_kind: 'owner_receipt',
-        owner_id: ownerId,
-        payload: {
-          status: nextStageStatus === 'awaiting_review' ? 'ready_for_review' : 'completed',
+      const domainStatus = domainOutcome?.status;
+      const routeDecision = domainOutcome?.route_decision;
+      const routeBackBudgetExhausted =
+        Boolean(
+          domainStatus === 'route_back'
+          || (routeDecision
+            && (routeDecision.decision_kind === 'route_back'
+              || routeDecision.decision_kind === 'jump'
+              || routeDecision.decision_kind === 'repeat')),
+        )
+        && !(role === 'repairer' && agentManifest?.progressFirstPolicy?.repairer_can_be_decisive_attempt === false);
+
+      const requiresDeliverable =
+        domainStatus === 'no_output'
+        || options.require_deliverable_artifact === true
+        || (options.require_deliverable_artifact !== false
+          && activeManifestStage?.has_deliverable_contract === true
+          && (role === 'producer' || role === 'repairer'));
+      const hasValidCurrentnessProof =
+        domainStatus === 'no_op_with_currentness_proof'
+        && (domainOutcome?.currentness_proof_refs ?? []).some((ref) => {
+          try {
+            return fs.statSync(resolveConfinedReadPath(packet.workspace_root, ref).resolvedPath).isFile();
+          } catch {
+            return false;
+          }
+        });
+
+      if (domainStatus === 'human_gate' || domainStatus === 'typed_blocker') {
+        nextStageStatus = 'human_gate';
+        const blockerCode = sanitizeLedgerCode(
+          domainOutcome?.blocker_code,
+          domainStatus === 'human_gate' ? 'human_gate_requested' : 'domain_typed_blocker',
+        );
+        const blockerQuestion = sanitizeLedgerSummary(
+          domainOutcome?.human_gate?.question ?? domainOutcome?.summary,
+          `Stage '${latestStage.stage_id}' reported ${domainStatus}.`,
+        );
+        humanGateJson = JSON.stringify({
+          kind: domainStatus,
+          code: blockerCode,
+          question: blockerQuestion,
+          options: domainOutcome?.human_gate?.options ?? ['approve', 'retry_stage', 'cancel'],
+          ...(domainOutcome?.human_gate?.context_refs ? { context_refs: domainOutcome.human_gate.context_refs } : {}),
+        });
+        ledgerInputs.push({
+          task_id: taskBundle.task_id,
+          stage_run_id: latestStage.stage_run_id,
+          attempt_id: attempt.attempt_id,
+          entry_kind: 'typed_blocker',
+          owner_id: ownerId,
+          payload: {
+            code: blockerCode,
+            summary: blockerQuestion,
+            retryable: true,
+          },
+          created_at: ts,
+        });
+      } else if (requiresDeliverable && artifactPayloads.length === 0 && !hasValidCurrentnessProof) {
+        nextStageStatus = 'human_gate';
+        const zeroSummary = sanitizeLedgerSummary(
+          domainOutcome?.summary ?? outcome.summary_text,
+          `Stage '${latestStage.stage_id}' exited without producing any consumable deliverable artifact.`,
+        );
+        const diag = this.#materializeNoOutputDiagnostic(packet.workspace_root, {
+          task_id: taskBundle.task_id,
+          stage_run_id: latestStage.stage_run_id,
           stage_id: latestStage.stage_id,
+          attempt_id: attempt.attempt_id,
           executor_id: latestStage.executor_id,
-          ...(outcome.session_ref ? { session_ref: outcome.session_ref } : {}),
-        },
-        created_at: ts,
-      });
+          role,
+          summary_preview: zeroSummary,
+          created_at: ts,
+        });
+        if (diag) {
+          try {
+            const persistedDiag = this.#persistAttemptArtifacts(
+              taskBundle.task_id,
+              attempt.attempt_id,
+              packet.workspace_root,
+              [diag],
+              new Set([diag.path]),
+            );
+            for (const diagPayload of persistedDiag) {
+              ledgerInputs.push({
+                task_id: taskBundle.task_id,
+                stage_run_id: latestStage.stage_run_id,
+                attempt_id: attempt.attempt_id,
+                entry_kind: 'artifact_ref',
+                owner_id: 'opl.runway',
+                payload: { ...diagPayload, role: 'no_output_diagnostic' },
+                created_at: ts,
+              });
+            }
+            artifactPayloads = persistedDiag;
+            verifiedArtifacts = [diag];
+          } catch {
+            // Diagnostic snapshot failure still blocks stage completion cleanly
+          }
+        }
+        humanGateJson = JSON.stringify({
+          kind: 'zero_deliverable_blocker',
+          code: 'zero_deliverable_output',
+          stage_id: latestStage.stage_id,
+          ...(diag ? { diagnostic_ref: diag.path } : {}),
+          question: `zero_deliverable_output: Stage '${latestStage.stage_id}' produced no deliverable artifacts.`,
+          options: ['retry_stage', 'approve', 'cancel'],
+        });
+        ledgerInputs.push({
+          task_id: taskBundle.task_id,
+          stage_run_id: latestStage.stage_run_id,
+          attempt_id: attempt.attempt_id,
+          entry_kind: 'failed_path_note',
+          owner_id: 'opl.runway',
+          payload: {
+            code: 'zero_deliverable_output',
+            stage_id: latestStage.stage_id,
+            executor_id: latestStage.executor_id,
+            ...(diag ? { failed_path_ref: diag.path } : {}),
+            summary: zeroSummary,
+          },
+          created_at: ts,
+        });
+        ledgerInputs.push({
+          task_id: taskBundle.task_id,
+          stage_run_id: latestStage.stage_run_id,
+          attempt_id: attempt.attempt_id,
+          entry_kind: 'typed_blocker',
+          owner_id: 'opl.runway',
+          payload: {
+            code: 'zero_deliverable_output',
+            summary: `Stage '${latestStage.stage_id}' completed process execution without producing any deliverable artifact.`,
+            retryable: true,
+            next_safe_action: 'inspect_diagnostic_and_retry',
+            ...(diag ? { typed_blocker_ref: diag.path } : {}),
+          },
+          created_at: ts,
+        });
+      } else if (routeBackBudgetExhausted && artifactPayloads.length === 0 && packet.prior_artifacts.length === 0) {
+        nextStageStatus = 'human_gate';
+        const exhaustedMsg = `Route-back quality budget exhausted on '${latestStage.stage_id}' with zero consumable artifacts.`;
+        humanGateJson = JSON.stringify({
+          kind: 'route_back_budget_exhausted',
+          question: exhaustedMsg,
+          options: ['retry_stage', 'cancel'],
+        });
+        ledgerInputs.push({
+          task_id: taskBundle.task_id,
+          stage_run_id: latestStage.stage_run_id,
+          attempt_id: attempt.attempt_id,
+          entry_kind: 'typed_blocker',
+          owner_id: 'opl.runway',
+          payload: {
+            code: 'route_back_budget_exhausted_no_artifact',
+            summary: exhaustedMsg,
+            retryable: true,
+          },
+          created_at: ts,
+        });
+      } else {
+        nextStageStatus = options.complete_stage_status ?? 'completed';
+        const recordedDebts = [...(domainOutcome?.quality_debts ?? [])];
+        if (routeBackBudgetExhausted) {
+          recordedDebts.push({
+            debt_id: `rb-exhausted-${attemptArtifactSegment(latestStage.stage_id)}`,
+            code: 'route_back_budget_exhausted',
+            summary: sanitizeLedgerSummary(
+              routeDecision?.summary ?? domainOutcome?.summary,
+              `Route-back budget exhausted at '${latestStage.stage_id}'; advancing with quality debt blocking ready claims.`,
+            ),
+            severity: 'high',
+            blocks_submission: true,
+          });
+        }
+        if (
+          role === 'repairer'
+          && agentManifest?.progressFirstPolicy?.repairer_can_be_decisive_attempt === false
+          && (domainStatus === 'route_back' || domainOutcome?.route_decision)
+        ) {
+          recordedDebts.push({
+            code: 'non_decisive_repairer_route_request',
+            summary: 'Repairer requested route change; preserved as quality debt for decisive review.',
+            severity: 'medium',
+            blocks_submission: true,
+          });
+        }
+        for (const debt of recordedDebts) {
+          ledgerInputs.push({
+            task_id: taskBundle.task_id,
+            stage_run_id: latestStage.stage_run_id,
+            attempt_id: attempt.attempt_id,
+            entry_kind: 'quality_debt',
+            owner_id: ownerId,
+            payload: {
+              ...(debt.debt_id ? { debt_id: sanitizeLedgerCode(debt.debt_id, 'quality_debt') } : {}),
+              code: sanitizeLedgerCode(debt.code, 'domain_quality_debt'),
+              ...(debt.summary ? { summary: sanitizeLedgerSummary(debt.summary, 'Open quality debt') } : {}),
+              ...(debt.severity ? { severity: debt.severity } : {}),
+              blocks_submission: debt.blocks_submission ?? true,
+              stage_id: latestStage.stage_id,
+              ...(debt.evidence_refs && debt.evidence_refs.length > 0 ? { evidence_refs: debt.evidence_refs } : {}),
+              ...(debt.finding_ref ? { finding_ref: debt.finding_ref } : {}),
+            },
+            created_at: ts,
+          });
+        }
+
+        const hasQualityDebt =
+          recordedDebts.length > 0 || domainStatus === 'completed_with_quality_debt';
+        const effectiveVerdict =
+          domainOutcome?.review_verdict
+          ?? (role === 'reviewer' && hasQualityDebt ? 'quality_debt' : undefined);
+        if (role === 'reviewer' && effectiveVerdict) {
+          const reviewedRefs = packet.prior_artifacts.slice(-16).map((a) => a.payload.path);
+          const reviewedHashes = packet.prior_artifacts
+            .slice(-16)
+            .map((a) => a.payload.sha256)
+            .filter((h): h is string => typeof h === 'string' && h.length > 0);
+          ledgerInputs.push({
+            task_id: taskBundle.task_id,
+            stage_run_id: latestStage.stage_run_id,
+            attempt_id: attempt.attempt_id,
+            entry_kind: 'review_verdict',
+            owner_id: ownerId,
+            payload: {
+              verdict: effectiveVerdict,
+              reviewer_role: 'reviewer',
+              ...(reviewedRefs.length > 0 ? { reviewed_artifact_refs: reviewedRefs } : {}),
+              ...(reviewedHashes.length > 0 ? { verified_hashes: reviewedHashes } : {}),
+              ...(domainOutcome?.summary ? { summary: sanitizeLedgerSummary(domainOutcome.summary, 'Review completed') } : {}),
+            },
+            created_at: ts,
+          });
+        }
+
+        const domainAccepted =
+          !hasQualityDebt
+          && role === 'reviewer'
+          && (effectiveVerdict === 'pass' || effectiveVerdict === 'approved');
+        const completionState =
+          nextStageStatus === 'awaiting_review'
+            ? 'ready_for_review'
+            : hasQualityDebt
+              ? 'completed_with_quality_debt'
+              : domainAccepted
+                ? 'domain_accepted'
+                : hasValidCurrentnessProof
+                  ? 'no_op_currentness_verified'
+                  : 'deliverable_produced';
+        const receiptStatus =
+          nextStageStatus === 'awaiting_review'
+            ? 'ready_for_review'
+            : hasQualityDebt
+              ? 'completed_with_quality_debt'
+              : input.reconciled ? 'completed_reconciled' : 'completed';
+        const producedPaths = artifactPayloads.map((a) => a.path);
+        const resolvesDebtIds = domainOutcome?.resolves_debt_ids ?? [];
+
+        ledgerInputs.push({
+          task_id: taskBundle.task_id,
+          stage_run_id: latestStage.stage_run_id,
+          attempt_id: attempt.attempt_id,
+          entry_kind: 'owner_receipt',
+          owner_id: ownerId,
+          payload: {
+            status: receiptStatus,
+            completion_state: completionState,
+            domain_accepted: domainAccepted,
+            delta_classification: role === 'reviewer' ? 'advisory_delta' : 'deliverable_progress_delta',
+            stage_id: latestStage.stage_id,
+            executor_id: latestStage.executor_id,
+            ...(producedPaths.length > 0 ? { produced_refs: producedPaths } : {}),
+            ...(resolvesDebtIds.length > 0 ? { resolves_debt_ids: resolvesDebtIds } : {}),
+            ...(outcome.session_ref ? { session_ref: outcome.session_ref } : {}),
+          },
+          created_at: ts,
+        });
+      }
     } else if (outcome.status === 'human_gate') {
       nextStageStatus = 'human_gate';
       attemptStatus = 'succeeded';
@@ -1254,10 +1983,26 @@ export class RunwayRuntime {
       );
       const errMsg = sanitizeLedgerSummary(outcome.error?.message, 'Stage execution failed.');
       humanGateJson = JSON.stringify({
-        kind: 'execution_blocker',
+        kind: input.reconciled ? 'restart_reconcile_blocker' : 'execution_blocker',
         question: sanitizeLedgerSummary(`${errCode}: ${errMsg}`, errCode),
         options: ['retry_stage', 'cancel'],
       });
+      if (errCode === 'REVIEWER_MUTATED_UPSTREAM_ARTIFACT') {
+        ledgerInputs.push({
+          task_id: taskBundle.task_id,
+          stage_run_id: latestStage.stage_run_id,
+          attempt_id: attempt.attempt_id,
+          entry_kind: 'review_verdict',
+          owner_id: 'opl.runway',
+          payload: {
+            verdict: 'hard_stop',
+            reviewer_role: 'reviewer',
+            hard_stop_class: 'authority_boundary_violation',
+            summary: errMsg,
+          },
+          created_at: ts,
+        });
+      }
       ledgerInputs.push({
         task_id: taskBundle.task_id,
         stage_run_id: latestStage.stage_run_id,
@@ -1271,7 +2016,7 @@ export class RunwayRuntime {
         },
         created_at: ts,
       });
-      ledgerInputs.push({
+      if (!input.reconciled) ledgerInputs.push({
         task_id: taskBundle.task_id,
         stage_run_id: latestStage.stage_run_id,
         attempt_id: attempt.attempt_id,
@@ -1709,107 +2454,41 @@ export class RunwayRuntime {
     const ts = nowIso();
     const ownerId = ctx.agent_id ?? 'opl.runway';
 
-    let artifactPayloads: readonly ArtifactRefPayload[] = [];
-    if (recState === 'completed') {
-      if (this.#attemptArtifactDir && this.#store.getAttempt(ctx.attempt_id).status !== 'running') {
-        this.#removePreSnapshot(ctx.attempt_id);
-        return 'skipped_preserved';
-      }
-      const diffArtifacts = this.#harvestWorkspaceDiffForReconcile(ctx);
-      const explicitReconcilePaths = this.#collectConfinedPaths(ctx.workspace_root, [
-        ...(recOutcome?.artifact_refs ?? []),
-        ...extraArtifacts,
-      ]);
-      const verifiedArtifacts = this.#normalizeObservedArtifacts(ctx.workspace_root, [
-        ...(recOutcome?.artifact_refs ?? []),
-        ...extraArtifacts,
-        ...diffArtifacts,
-      ]);
-      try {
-        artifactPayloads = this.#persistAttemptArtifacts(
-          ctx.task_id,
-          ctx.attempt_id,
-          ctx.workspace_root,
-          verifiedArtifacts,
-          explicitReconcilePaths,
-        );
-      } catch (error) {
-        if (!(error instanceof RunwayError) || error.code !== 'ARTIFACT_SNAPSHOT_FAILED') throw error;
-        recState = 'failed';
-        recOutcome = {
-          ...recOutcome,
-          status: 'failed',
-          artifact_refs: [],
-          error: { code: error.code, message: error.message, retryable: true },
-        };
-      }
+    if (this.#store.getAttempt(ctx.attempt_id).status !== 'running') {
+      this.#removePreSnapshot(ctx.attempt_id);
+      return 'skipped_preserved';
     }
-
     if (recState === 'completed') {
-      const ledgerInputs: AppendLedgerEntryInput[] = artifactPayloads.map((payload) => ({
-        task_id: ctx.task_id,
-        stage_run_id: ctx.stage_run_id,
-        attempt_id: ctx.attempt_id,
-        entry_kind: 'artifact_ref',
-        owner_id: ownerId,
-        payload,
-        created_at: ts,
-      }));
-      ledgerInputs.push({
-        task_id: ctx.task_id,
-        stage_run_id: ctx.stage_run_id,
-        attempt_id: ctx.attempt_id,
-        entry_kind: 'owner_receipt',
-        owner_id: ownerId,
-        payload: {
-          status: 'completed_reconciled',
-          stage_id: ctx.stage_id,
-          executor_id: ctx.executor_id,
-          ...(recOutcome?.session_ref ?? ctx.executor_session_ref
-            ? { session_ref: recOutcome?.session_ref ?? ctx.executor_session_ref }
-            : {}),
-        },
-        created_at: ts,
-      });
-
-      const nextTaskStatus = this.#computeNextTaskStatusAfterStage(
-        ctx.task_id,
-        ctx.stage_run_id,
-        'completed',
-      );
+      const taskBundle = this.#store.getTask(ctx.task_id);
+      const query = { task_id: ctx.task_id };
+      const explicit = [...(recOutcome?.artifact_refs ?? []), ...extraArtifacts];
+      const verifiedArtifacts = this.#normalizeObservedArtifacts(ctx.workspace_root, [
+        ...explicit, ...this.#harvestWorkspaceDiffForReconcile(ctx),
+      ]);
       try {
-        this.#store.commitStageTransitionAtomic({
-          stage_run_id: ctx.stage_run_id,
-          expected_revision: latestStage.revision,
-          next_stage_status: 'completed',
-          task_status: nextTaskStatus,
-          attempt_update: {
-            attempt_id: ctx.attempt_id,
-            status: 'succeeded',
-            usage_json: recOutcome?.usage ? JSON.stringify(recOutcome.usage) : undefined,
-            error_json: null,
+        const result = this.#commitAttemptOutcome({
+          taskBundle, latestStage, attempt: ctx, role: ctx.role, options: {}, reconciled: true,
+          packet: {
+            workspace_root: ctx.workspace_root,
+            prior_artifacts: queryArtifacts(this.#db, query),
+            prior_timeline: queryTimeline(this.#db, query),
           },
-          ledger_entries: ledgerInputs,
+          outcome: recOutcome ?? { status: 'succeeded', artifact_refs: [] },
+          verifiedArtifacts,
+          explicitArtifactPaths: this.#collectConfinedPaths(ctx.workspace_root, explicit),
         });
+        this.#onRunwayChanged?.({
+          kind: 'reconciled', task_id: ctx.task_id, stage_run_id: ctx.stage_run_id,
+          attempt_id: ctx.attempt_id, state: result.outcome.status === 'failed' ? 'failed' : result.stage_run.status,
+        });
+        return result.stage_run.status === 'human_gate' ? 'interrupted' : 'harvested';
       } catch (error) {
         if (error instanceof RunwayError && error.code === 'REVISION_CONFLICT') {
-          const preservedAfter = this.#preserveConcurrentStageSovereignty(ctx);
-          if (preservedAfter) {
-            this.#removePreSnapshot(ctx.attempt_id);
-            return preservedAfter;
-          }
+          const preserved = this.#preserveConcurrentStageSovereignty(ctx);
+          if (preserved) return preserved;
         }
         throw error;
       }
-      this.#removePreSnapshot(ctx.attempt_id);
-      this.#onRunwayChanged?.({
-        kind: 'reconciled',
-        task_id: ctx.task_id,
-        stage_run_id: ctx.stage_run_id,
-        attempt_id: ctx.attempt_id,
-        state: 'completed',
-      });
-      return 'harvested';
     }
 
     // 'failed' or 'lost' -> NEVER auto-replay; converge to human_gate + typed_blocker
