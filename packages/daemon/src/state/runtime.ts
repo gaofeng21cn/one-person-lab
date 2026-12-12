@@ -102,6 +102,12 @@ function resolveMarketplaceRoot(paths: StatePaths): string {
   if (override) return path.resolve(override);
   const oplHome = process.env.OPL_HOME?.trim();
   if (oplHome) return path.join(path.resolve(oplHome), 'carriers', 'codex-marketplace');
+  if (process.platform === 'darwin') {
+    const macOplHome = path.join(paths.home_dir, 'Library', 'Application Support', 'OPL', 'opl');
+    if (fs.existsSync(macOplHome)) {
+      return path.join(macOplHome, 'carriers', 'codex-marketplace');
+    }
+  }
   return path.join(paths.home_dir, '.opl', 'carriers', 'codex-marketplace');
 }
 

@@ -315,12 +315,17 @@ export function officialPackageInstallSource(
   if (!runtimeRoot || authorizedOnly) {
     const surface = manifest.codex_surface;
     const carrier = isRecord(surface) ? surface.configured_codex_plugin_carrier : undefined;
-    const ref = isRecord(carrier) ? carrier.publication_ref : undefined;
-    if (typeof ref !== 'string') throw new PackError('PACK_NOT_FOUND', `Official publication source unavailable for '${packageId}'.`);
+    const explicitRef = isRecord(carrier) && typeof carrier.publication_ref === 'string'
+      ? carrier.publication_ref
+      : undefined;
     const expectedOwner = authorizedOnly
       ? officialPackagePrivateSourceId(entry)?.slice('github-packages:'.length) ?? null
       : 'gaofeng21cn';
     const expectedNamespace = packageRegistryNamespace(entry.visibility);
+    const v2Release = !authorizedOnly ? selectedV2Release(entry) : null;
+    const ref = explicitRef
+      ?? (v2Release && expectedOwner ? `ghcr.io/${expectedOwner}/${expectedNamespace}/${packageId}:latest-stable` : undefined);
+    if (typeof ref !== 'string') throw new PackError('PACK_NOT_FOUND', `Official publication source unavailable for '${packageId}'.`);
     const { registry, repository } = parseOciRef(ref);
     if (registry !== 'ghcr.io' || !expectedOwner || repository !== `${expectedOwner}/${expectedNamespace}/${packageId}`) {
       throw new PackError('INVALID_MANIFEST', `Official publication for '${packageId}' points outside its registered Package repository.`);
