@@ -75,6 +75,8 @@ const VALUE_FLAGS = new Set([
   '--endpoint',
   '--input',
   '--agent',
+  '--track',
+  '--stages',
   '--title',
   '--goal',
   '--artifact-domain',
@@ -401,7 +403,7 @@ const NAMESPACE_SUBCOMMANDS: Readonly<Record<string, readonly { name: string; us
     { name: 'grants', usage: 'grants <list|approve|deny|revoke> ...' },
   ],
   runway: [
-    { name: 'start', usage: 'start --workspace <wsId> [--agent <id>] --title <t> --goal <g> [--artifact-domain <paths>]' },
+    { name: 'start', usage: 'start --workspace <wsId> [--agent <id>] [--track <trackId>] [--stages <s1,s2>] --title <t> --goal <g> [--artifact-domain <paths>]' },
     { name: 'list', usage: 'list [--workspace <wsId>] [--status <s>]' },
     { name: 'status', usage: 'status <taskId>' },
     { name: 'logs', usage: 'logs <taskId>' },
@@ -1302,6 +1304,11 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         if (sub === 'start') {
           const wsId = getStringFlag(parsed, '--workspace');
           const agentId = getStringFlag(parsed, '--agent');
+          const track = getStringFlag(parsed, '--track');
+          const rawStages = getStringFlag(parsed, '--stages');
+          const explicitStages = rawStages
+            ? rawStages.split(',').map((item) => item.trim()).filter(Boolean)
+            : undefined;
           const title = getStringFlag(parsed, '--title');
           const goal = getStringFlag(parsed, '--goal');
           const rawArtifactDomain = getStringFlag(parsed, '--artifact-domain');
@@ -1318,6 +1325,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           const created = (await rpc('runway.task.create', {
             workspace_id: wsId,
             agent_id: agentId,
+            ...(track ? { track } : {}),
+            ...(explicitStages && explicitStages.length > 0 ? { stages: explicitStages } : {}),
             title,
             goal_prompt: goal,
             ...(artifactDomain !== undefined ? { artifact_domain: artifactDomain } : {}),

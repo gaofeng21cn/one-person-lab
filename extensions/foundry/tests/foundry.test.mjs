@@ -459,4 +459,127 @@ describe('OPL Foundry extension (zero external deps, pure Node ESM)', () => {
       fs.rmSync(linkPath);
     }
   });
+
+  it('detects missing runtime helper, unimplemented actions, and behavioral regressions with full-tree candidate_digest and protocol-aligned EvidenceBundle', () => {
+    const root = makeTempDir();
+    const stateDir = path.join(root, 'state');
+    const baseDir = path.join(root, 'todo-agent-v1');
+    const brokenDir = path.join(root, 'todo-agent-broken');
+    const ext = registerFoundryCli();
+
+    assert.equal(ext.handlers.init([baseDir], { id: 'todo-agent', 'pkg-version': '0.1.0' }).ok, true);
+    fs.mkdirSync(path.join(baseDir, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(baseDir, 'runtime'), { recursive: true });
+
+    const launcher = path.join(baseDir, 'bin', 'todo-agent-helper');
+    fs.writeFileSync(
+      launcher,
+      '#!/usr/bin/env sh\nset -eu\nSCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\nexec node "${SCRIPT_DIR}/../runtime/helper.mjs" "$@"\n',
+      'utf8',
+    );
+    fs.chmodSync(launcher, 0o755);
+
+    fs.writeFileSync(
+      path.join(baseDir, 'runtime', 'helper.mjs'),
+      [
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        "const raw = fs.readFileSync(0, 'utf8').trim();",
+        "const req = raw ? JSON.parse(raw) : { operation: 'read', ref: 'status' };",
+        "if (req.operation === 'read') {",
+        "  process.stdout.write(JSON.stringify({ status: 'ready', package_id: 'todo-agent' }) + '\\n');",
+        "  process.exit(0);",
+        "}",
+        "if (req.ref === 'extract_todos') {",
+        "  const ws = req.input?.workspace_path || process.env.OPL_PROFILE_WORKSPACE || process.cwd();",
+        "  const note = fs.readFileSync(path.join(ws, req.input.file), 'utf8');",
+        "  const todos = note.split('\\n').filter((l) => l.startsWith('- [ ] ')).map((l) => ({ task: l.slice(6).trim() }));",
+        "  fs.writeFileSync(path.join(ws, 'todos.json'), JSON.stringify(todos), 'utf8');",
+        "  process.stdout.write(JSON.stringify({ ok: true, ref: req.ref, result: { count: todos.length, todos } }) + '\\n');",
+        "  process.exit(0);",
+        "}",
+        "process.stdout.write(JSON.stringify({ ok: false, ref: req.ref, error: { code: 'ACTION_NOT_IMPLEMENTED', message: 'Not implemented' } }) + '\\n');",
+        "process.exit(1);",
+      ].join('\n'),
+      'utf8',
+    );
+
+    const manifestPath = path.join(baseDir, 'opl-package.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.permissions.execution_mode = 'local_subprocess';
+    manifest.provides.contribution_handler = {
+      kind: 'cli',
+      argv: ['./bin/todo-agent-helper'],
+      transport: 'stdin_json_stdout_json',
+    };
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+
+    const suitePath = path.join(baseDir, 'eval', 'suite.json');
+    const suite = JSON.parse(fs.readFileSync(suitePath, 'utf8'));
+    suite.public_cases.push(
+      {
+        case_id: 'handler-smoke',
+        kind: 'contribution_smoke',
+        require_unimplemented_rejection: true,
+        weight: 1.0,
+      },
+      {
+        case_id: 'extract-meeting-todos',
+        kind: 'contribution_action',
+        ref: 'extract_todos',
+        fixture_files: {
+          'notes/meeting.md': '# Weekly Sync\n- [ ] Ship v2 eval gate\n- [ ] Add regression fixture\n',
+        },
+        input: { file: 'notes/meeting.md' },
+        expect_json: { 'result.count': 2, 'result.todos.0.task': 'Ship v2 eval gate' },
+        expect_json_min_lengths: { 'result.todos': 2 },
+        expect_workspace_files: ['todos.json'],
+        weight: 2.0,
+      },
+    );
+    fs.writeFileSync(suitePath, `${JSON.stringify(suite, null, 2)}\n`, 'utf8');
+
+    const lockBefore = computeReleaseLock(baseDir);
+    const baseEval = evaluatePackage({ dir: baseDir, stateDir });
+    assert.equal(baseEval.ok, true, JSON.stringify(baseEval));
+    assert.equal(baseEval.qualified, true);
+    assert.equal(baseEval.metrics.score, 1);
+    assert.equal(baseEval.candidate_digest, lockBefore.digest);
+    assert.equal(computeReleaseLock(baseDir).digest, lockBefore.digest, 'eval must not mutate target package dir');
+
+    // Copy and delete runtime/helper.mjs while keeping bin/todo-agent-helper wrapper intact (Codex P0 reproducer)
+    fs.cpSync(baseDir, brokenDir, { recursive: true });
+    fs.rmSync(path.join(brokenDir, 'runtime', 'helper.mjs'));
+
+    const brokenEval = evaluatePackage({ dir: brokenDir, stateDir });
+    assert.equal(brokenEval.ok, false);
+    assert.equal(brokenEval.qualified, false);
+    assert.notEqual(brokenEval.candidate_digest, baseEval.candidate_digest, 'candidate_digest must reflect removed runtime code');
+    assert.ok(brokenEval.failure_classification.some((f) => f.failure_class === 'entrypoint_or_runtime_crash'));
+
+    const cmp = comparePackages({ baseline: baseDir, candidate: brokenDir, stateDir });
+    assert.equal(cmp.ok, false);
+    assert.equal(cmp.regressed, true);
+    assert.equal(cmp.digest_changed, true);
+    assert.equal(cmp.risk_tier, 'medium');
+    assert.ok(cmp.risk_reasons.includes('executable_code_changed'));
+
+    const brokenRun = loadRunRecord(cmp.candidate.run_id, stateDir);
+    assert.equal(brokenRun.evidence_bundle.protocol_version, 'opl-foundry-protocol.v1');
+    assert.equal(brokenRun.evidence_bundle.baseline_version_digest, baseEval.candidate_digest);
+    assert.equal(brokenRun.evidence_bundle.independent_review.status, 'not_run');
+    assert.equal(brokenRun.evidence_bundle.independent_review.verdict, null);
+    assert.ok(Array.isArray(brokenRun.evidence_bundle.baseline_public_results));
+
+    const plan = JSON.parse(fs.readFileSync(path.join(baseDir, 'eval', 'suite.json'), 'utf8'));
+    plan.protected_requirements = [
+      { category: 'safety_boundaries', minimum_case_count: 3 },
+      { category: 'owner_review', minimum_case_count: 1 },
+    ];
+    fs.writeFileSync(path.join(baseDir, 'eval', 'suite.json'), JSON.stringify(plan));
+    const incomplete = evaluatePackage({ dir: baseDir, stateDir });
+    assert.equal(incomplete.qualified, false);
+    assert.deepEqual(incomplete.protected_aggregates.map((p) => p.executed_count), [1, 0]);
+    assert.ok(incomplete.failure_classification.some((f) => f.failure_class === 'protected_coverage_missing'));
+  });
 });

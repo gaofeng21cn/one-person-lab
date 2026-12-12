@@ -17,6 +17,8 @@ export interface AgentStageDescriptor {
   readonly invalid_ref_fields?: readonly string[];
 }
 
+export type AgentExecutionTracks = Readonly<Record<string, readonly string[]>>;
+
 export type AgentStageReadFailure =
   | 'agent_stages_ref_missing'
   | 'agent_stages_path_unsafe'
@@ -25,8 +27,27 @@ export type AgentStageReadFailure =
   | 'agent_stages_empty';
 
 export type AgentStageReadResult =
-  | { readonly ok: true; readonly stages: readonly AgentStageDescriptor[] }
+  | {
+      readonly ok: true;
+      readonly stages: readonly AgentStageDescriptor[];
+      readonly execution_tracks?: AgentExecutionTracks;
+    }
   | { readonly ok: false; readonly reason: AgentStageReadFailure };
+
+export interface SelectAgentTrackInput {
+  readonly agentId?: string | null;
+  readonly stages: readonly AgentStageDescriptor[];
+  readonly executionTracks?: AgentExecutionTracks;
+  readonly requestedTrack?: string | null;
+  readonly title?: string | null;
+  readonly goalPrompt?: string | null;
+}
+
+export interface SelectedAgentTrackResult {
+  readonly track_id: string | null;
+  readonly selection_source: 'explicit_track' | 'intent_matched' | 'default_full';
+  readonly stages: readonly AgentStageDescriptor[];
+}
 
 function readOptionalHintList(value: unknown): readonly string[] | undefined {
   if (!Array.isArray(value)) return undefined;
@@ -56,6 +77,36 @@ function readStringRefList(value: unknown): { readonly valid: true; readonly val
     if (!values.includes(trimmed)) values.push(trimmed);
   }
   return { valid: true, value: values.length ? values : undefined };
+}
+
+function parseExecutionTracks(
+  rawTracks: unknown,
+  declaredStageIds: ReadonlySet<string>,
+): AgentExecutionTracks | undefined {
+  if (!rawTracks || typeof rawTracks !== 'object' || Array.isArray(rawTracks)) return undefined;
+  const tracks: Record<string, readonly string[]> = {};
+  for (const [trackIdRaw, rawList] of Object.entries(rawTracks as Record<string, unknown>)) {
+    const trackId = trackIdRaw.trim();
+    if (!trackId || !Array.isArray(rawList) || rawList.length === 0) continue;
+    const stageIds: string[] = [];
+    let allValid = true;
+    for (const entry of rawList) {
+      if (typeof entry !== 'string' || !entry.trim()) {
+        allValid = false;
+        break;
+      }
+      const sid = entry.trim();
+      if (!declaredStageIds.has(sid)) {
+        allValid = false;
+        break;
+      }
+      stageIds.push(sid);
+    }
+    if (allValid && stageIds.length > 0) {
+      tracks[trackId] = stageIds;
+    }
+  }
+  return Object.keys(tracks).length > 0 ? tracks : undefined;
 }
 
 /** Read a Package-owned Stage manifest once for the daemon projection and Runway. */
@@ -89,10 +140,13 @@ export function readAgentStageManifest(
   } catch {
     return { ok: false, reason: 'agent_stages_malformed' };
   }
+  const parsedObj = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
   const rawStages = Array.isArray(parsed)
     ? parsed
-    : parsed && typeof parsed === 'object' && Array.isArray((parsed as { stages?: unknown }).stages)
-      ? (parsed as { stages: unknown[] }).stages
+    : parsedObj && Array.isArray(parsedObj.stages)
+      ? parsedObj.stages
       : [];
   const stages: AgentStageDescriptor[] = [];
   for (const item of rawStages) {
@@ -146,5 +200,186 @@ export function readAgentStageManifest(
       ...(invalidRefFields.length ? { invalid_ref_fields: invalidRefFields } : {}),
     });
   }
-  return stages.length ? { ok: true, stages } : { ok: false, reason: 'agent_stages_empty' };
+  if (stages.length === 0) {
+    return { ok: false, reason: 'agent_stages_empty' };
+  }
+  const declaredStageIds = new Set(stages.map((s) => s.stage_id));
+  const executionTracks = parsedObj ? parseExecutionTracks(parsedObj.execution_tracks, declaredStageIds) : undefined;
+  return {
+    ok: true,
+    stages,
+    ...(executionTracks ? { execution_tracks: executionTracks } : {}),
+  };
+}
+
+const FULL_CAMPAIGN_NEGATIVE_RE =
+  /(?:全流程|完整流程|全套流程|从头到尾|从零开始|端到端|投稿交付|终稿打包|成片交付|正式成片|出版清样|全书规划|full[\s_-]*(?:campaign|pipeline|lifecycle|production|workflow)|end[\s_-]*to[\s_-]*end)/i;
+
+const TRACK_INTENT_PATTERNS: ReadonlyArray<{
+  readonly trackSuffixOrId: RegExp;
+  readonly intentPattern: RegExp;
+}> = [
+  {
+    // Meta Agent: express_minimal_slice (4 stages)
+    trackSuffixOrId: /^express_minimal_slice$/i,
+    intentPattern:
+      /(?:最小智能体(?:设计)?|最小可行智能体|最小切面(?:智能体)?|(?:快速|精简)智能体(?:设计|蓝图)|minimal\s+(?:agent|slice)\s*(?:design|blueprint)?|mvp\s+agent(?:\s+design)?)/i,
+  },
+  {
+    // Meta Agent: express_takeover (3 stages: mission-intake -> target-agent-assessment -> evaluation-design)
+    trackSuffixOrId: /^express_takeover$/i,
+    intentPattern:
+      /(?:(?:接管|收编|纳管|迁移接入)(?:这个|该|已有|现有|本地|目标)?(?:智能体|仓库|项目|代码仓|agent|repo)|把(?:这个|现有|已有)(?:仓库|项目)(?:接管|改造为智能体)|(?:take\s*over|adopt|onboard)\s+(?:an?\s+|the\s+|this\s+|existing\s+)?(?:agent|repo|repository|project))/i,
+  },
+  {
+    // Meta Agent: express_fix (2 stages: evidence-diagnosis -> evolution-proposal)
+    trackSuffixOrId: /^express_fix$/i,
+    intentPattern:
+      /(?:(?:修复|修一下|修正|修补|微调|调整)(?:一个|某个|该|这个|当前)?(?:提示词|prompt|工具|动作|脚本|评测|小?\s*bug|错误|报错|回归)|(?:quick|hot|small|minor|targeted)\s*fix|fix\s+(?:a\s+|an\s+|the\s+|this\s+)?(?:prompt|tool|action|script|bug|regression))/i,
+  },
+  {
+    // Meta Agent: express_improve (3 stages: target-agent-assessment -> evidence-diagnosis -> evolution-proposal)
+    trackSuffixOrId: /^express_improve$/i,
+    intentPattern:
+      /(?:(?:改进|优化|升级|迭代|增强|排查|诊断|定位|演进|进化)(?:这个|该|已有|现有|当前)?(?:智能体|agent)|(?:总是|经常|老是|有时)(?:漏掉|遗漏|出错|报错|失败|不准|误判)|(?:improve|optimize|evolve|diagnose|upgrade|refine)\s+(?:an?\s+|the\s+|this\s+|existing\s+)?agent)/i,
+  },
+  {
+    // Meta Agent: express_create (3 stages: mission-intake -> agent-blueprint-authoring -> evaluation-design)
+    trackSuffixOrId: /^express_create$/i,
+    intentPattern:
+      /(?:(?:新建|创建|开发|做一个|写一个|生成一个|搭一个|构建)(?:[^。\n]{0,36}?)(?:智能体|agent)|帮我做(?:一个)?(?:[^。\n]{0,36}?)(?:智能体|agent)|(?:create|build|scaffold|develop|make)\s+(?:a\s+|an\s+|new\s+)?(?:[a-z0-9_-]+\s+){0,6}agent)/i,
+  },
+];
+
+function mapStageIdsToDescriptors(
+  stageIds: readonly string[],
+  stages: readonly AgentStageDescriptor[],
+): readonly AgentStageDescriptor[] {
+  const byId = new Map(stages.map((s) => [s.stage_id, s] as const));
+  const resolved: AgentStageDescriptor[] = [];
+  for (const sid of stageIds) {
+    const desc = byId.get(sid);
+    if (desc) resolved.push(desc);
+  }
+  return resolved;
+}
+
+/**
+ * Resolve the stage list for a task from an Agent's declared `execution_tracks`,
+ * honoring explicit `requestedTrack` first and otherwise matching unambiguous
+ * express/short-path user intents without affecting full-lifecycle defaults.
+ */
+export function selectAgentExecutionTrack(input: SelectAgentTrackInput): SelectedAgentTrackResult {
+  const { stages, executionTracks } = input;
+  if (!executionTracks || Object.keys(executionTracks).length === 0) {
+    if (input.requestedTrack && input.requestedTrack.trim()) {
+      throw new PackError(
+        'INVALID_INPUT',
+        `Agent '${input.agentId ?? 'unknown'}' does not declare execution_tracks (requested '${input.requestedTrack.trim()}').`,
+        { agent_id: input.agentId ?? null, requested_track: input.requestedTrack.trim() },
+      );
+    }
+    return { track_id: null, selection_source: 'default_full', stages };
+  }
+
+  const trackEntries = Object.entries(executionTracks);
+  const requested = input.requestedTrack?.trim();
+  if (requested) {
+    const exact = executionTracks[requested];
+    if (exact) {
+      return {
+        track_id: requested,
+        selection_source: 'explicit_track',
+        stages: mapStageIdsToDescriptors(exact, stages),
+      };
+    }
+    const lower = requested.toLowerCase();
+    const ciMatch = trackEntries.find(([k]) => k.toLowerCase() === lower);
+    if (ciMatch) {
+      return {
+        track_id: ciMatch[0],
+        selection_source: 'explicit_track',
+        stages: mapStageIdsToDescriptors(ciMatch[1], stages),
+      };
+    }
+    if (lower === 'express' || lower === 'short' || lower === 'quick' || lower === 'fast') {
+      const expressCandidates = trackEntries.filter(([k]) => k.toLowerCase().startsWith('express'));
+      if (expressCandidates.length === 1) {
+        return {
+          track_id: expressCandidates[0]![0],
+          selection_source: 'explicit_track',
+          stages: mapStageIdsToDescriptors(expressCandidates[0]![1], stages),
+        };
+      }
+    }
+    if (lower === 'full' || lower === 'default') {
+      const fullCandidates = trackEntries.filter(([k]) => k.toLowerCase().startsWith('full'));
+      if (fullCandidates.length === 1) {
+        return {
+          track_id: fullCandidates[0]![0],
+          selection_source: 'explicit_track',
+          stages: mapStageIdsToDescriptors(fullCandidates[0]![1], stages),
+        };
+      }
+      return { track_id: null, selection_source: 'explicit_track', stages };
+    }
+    throw new PackError(
+      'INVALID_INPUT',
+      `Unknown execution_track '${requested}' for agent '${input.agentId ?? 'unknown'}'. Available tracks: ${trackEntries.map(([k]) => k).join(', ')}.`,
+      {
+        agent_id: input.agentId ?? null,
+        requested_track: requested,
+        available_tracks: trackEntries.map(([k]) => k),
+      },
+    );
+  }
+
+  const combinedIntent = `${input.title ?? ''}\n${input.goalPrompt ?? ''}`.trim();
+  if (combinedIntent.length > 0 && !FULL_CAMPAIGN_NEGATIVE_RE.test(combinedIntent)) {
+    // 1. Direct mention of an exact declared track ID in title or goal prompt
+    for (const [trackId, trackStages] of trackEntries) {
+      if (combinedIntent.toLowerCase().includes(trackId.toLowerCase())) {
+        return {
+          track_id: trackId,
+          selection_source: 'intent_matched',
+          stages: mapStageIdsToDescriptors(trackStages, stages),
+        };
+      }
+    }
+
+    // 2. Domain-specific short-path intent matching (evaluated in rule specificity priority order)
+    for (const rule of TRACK_INTENT_PATTERNS) {
+      if (!rule.intentPattern.test(combinedIntent)) continue;
+      const matched = trackEntries.find(([trackId]) => rule.trackSuffixOrId.test(trackId));
+      if (matched) {
+        return {
+          track_id: matched[0],
+          selection_source: 'intent_matched',
+          stages: mapStageIdsToDescriptors(matched[1], stages),
+        };
+      }
+    }
+
+    // 3. Generic unambiguous short-track marker for any custom agent declaring a single express_* track
+    const expressTracks = trackEntries.filter(([k]) => k.toLowerCase().startsWith('express'));
+    if (
+      expressTracks.length === 1
+      && /(?:快捷路径|短路径|精简模式|快捷模式|\bexpress\s+track\b|\bshort\s+track\b|\bfast\s+track\b)/i.test(combinedIntent)
+    ) {
+      return {
+        track_id: expressTracks[0]![0],
+        selection_source: 'intent_matched',
+        stages: mapStageIdsToDescriptors(expressTracks[0]![1], stages),
+      };
+    }
+  }
+
+  const defaultFull = trackEntries.find(
+    ([k, list]) => k.toLowerCase().startsWith('full') && list.length === stages.length,
+  );
+  return {
+    track_id: defaultFull ? defaultFull[0] : null,
+    selection_source: 'default_full',
+    stages: defaultFull ? mapStageIdsToDescriptors(defaultFull[1], stages) : stages,
+  };
 }

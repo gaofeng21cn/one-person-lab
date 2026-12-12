@@ -27,18 +27,68 @@ function pickArtifactDomain(params: Record<string, unknown>): readonly string[] 
 export function registerRunwayRoutes(handlers: Map<string, RpcHandler>, runtime: DaemonRuntime): void {
   handlers.set('runway.task.create', (params) => {
     const workspaceId = pickString(params, 'workspace_id', 'workspaceId') ?? '';
-    const agentId = pickString(params, 'agent_id', 'agentId');
+    const rawAgentId = pickString(params, 'agent_id', 'agentId');
     const title = pickString(params, 'title') ?? '';
     const goalPrompt = pickString(params, 'goal_prompt', 'goalPrompt', 'goal') ?? '';
+    const requestedTrack = pickString(
+      params,
+      'track',
+      'execution_track',
+      'executionTrack',
+      'track_id',
+      'trackId',
+    );
     const artifactDomain = pickArtifactDomain(params);
     const autoStart = pickBoolean(params, 'auto_start', 'autoStart') ?? false;
-    const explicitStages = Array.isArray(params.stages)
-      ? (params.stages as Array<{ stage_id?: string; executor_id?: string; model_id?: string | null }>)
-      : undefined;
-    const resolvedStages =
-      explicitStages && explicitStages.length > 0
-        ? explicitStages
-        : runtime.resolveAgentStages(agentId);
+    const rawExplicitStages = Array.isArray(params.stages) ? params.stages : undefined;
+    const agentId =
+      rawAgentId
+      ?? (rawExplicitStages && rawExplicitStages.length > 0
+        ? undefined
+        : runtime.resolveAgentFromGoalShortcut(goalPrompt));
+    let resolvedStages: Array<{ stage_id?: string; executor_id?: string; model_id?: string | null }> = [];
+    let trackMeta:
+      | { readonly track_id: string | null; readonly selection_source: 'explicit_stages' | 'explicit_track' | 'intent_matched' | 'default_full' }
+      | undefined;
+
+    if (rawExplicitStages && rawExplicitStages.length > 0) {
+      const byStageId = new Map(
+        runtime.resolveAgentStages(agentId).map((st) => [st.stage_id, st] as const),
+      );
+      resolvedStages = rawExplicitStages.map((entry) => {
+        if (typeof entry === 'string') {
+          const sid = entry.trim();
+          const decl = byStageId.get(sid);
+          return {
+            stage_id: sid,
+            ...(decl?.executor_id ? { executor_id: decl.executor_id } : {}),
+            ...(decl?.model_id !== undefined ? { model_id: decl.model_id } : {}),
+          };
+        }
+        const obj = (entry ?? {}) as { stage_id?: string; executor_id?: string; model_id?: string | null };
+        const decl = obj.stage_id ? byStageId.get(obj.stage_id.trim()) : undefined;
+        return {
+          stage_id: obj.stage_id,
+          executor_id: obj.executor_id ?? decl?.executor_id,
+          model_id: obj.model_id !== undefined ? obj.model_id : decl?.model_id,
+        };
+      });
+      trackMeta = { track_id: null, selection_source: 'explicit_stages' };
+    } else {
+      const selection = runtime.resolveAgentTrackSelection(agentId, {
+        requestedTrack,
+        title,
+        goalPrompt,
+      });
+      resolvedStages = [...selection.stages];
+      if (agentId) {
+        trackMeta = {
+          track_id: selection.track_id,
+          selection_source: selection.selection_source,
+        };
+      }
+    }
+
     const bundle = runtime.runwayRuntime.createTask({
       workspace_id: workspaceId,
       agent_id: agentId ?? null,
@@ -50,7 +100,7 @@ export function registerRunwayRoutes(handlers: Map<string, RpcHandler>, runtime:
     if (autoStart) {
       void runtime.launchNextStageInBackground(bundle.task_id);
     }
-    return bundle;
+    return trackMeta ? { ...bundle, execution_track: trackMeta } : bundle;
   });
 
   handlers.set('runway.task.list', (params) => {

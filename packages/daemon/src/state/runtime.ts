@@ -40,11 +40,14 @@ import {
   readPackageManifestFromDir,
   resolveCodexPluginName,
   resolveConfiguredCodexHome,
+  selectAgentExecutionTrack,
+  type AgentStageDescriptor,
   type CodexSyncProjectionResult,
   type InstalledPackageRecord,
   type ModuleOrCommandEntrypoint,
   type OplPackageManifestV2,
   type PackService,
+  type SelectedAgentTrackResult,
 } from '@opl/pack';
 import {
   AntigravityExecutorAdapter,
@@ -453,20 +456,110 @@ export class DaemonRuntime {
     return this.#initialPackageDiscovery;
   }
 
-  resolveAgentStages(agentId?: string | null): Array<{
-    readonly stage_id: string;
-    readonly executor_id?: string;
-    readonly model_id?: string | null;
-    readonly role?: AttemptRole;
-  }> {
-    if (!agentId) return [];
+  resolveAgentFromGoalShortcut(goalPrompt?: string | null): string | undefined {
+    const trimmed = goalPrompt?.trim();
+    if (!trimmed) return undefined;
+    const qualifiedMatch = trimmed.match(
+      /^\$?([a-z0-9][a-z0-9._-]{0,63}):([a-z0-9][a-z0-9._-]{0,127})(?:$|\s+|[:：])/i,
+    );
+    if (qualifiedMatch) {
+      const pkgId = qualifiedMatch[1]!.toLowerCase();
+      const scId = qualifiedMatch[2]!.toLowerCase();
+      const pkg = this.packService.inspect(pkgId);
+      if (pkg && pkg.enabled) {
+        const sc = (pkg.manifest.identity.home_shortcuts ?? []).find((item) => item.id.toLowerCase() === scId);
+        if (sc && (!sc.target || sc.target.kind === 'agent')) {
+          const targetId = sc.target?.ref?.trim() || pkg.package_id;
+          const targetPkg = this.packService.inspect(targetId);
+          if (targetPkg && targetPkg.enabled && targetPkg.manifest.identity.intent === 'agent') {
+            return targetPkg.package_id;
+          }
+        }
+      }
+    }
+    const prefixMatch = trimmed.match(/^\$?([a-z0-9][a-z0-9._-]{0,127})(?:$|\s*[:：]\s*)/i);
+    if (!prefixMatch) return undefined;
+    const shortcutId = prefixMatch[1]!.toLowerCase();
+    const matchedAgentIds = new Set<string>();
+    for (const pkg of this.packService.list({ enabledOnly: true })) {
+      for (const sc of pkg.manifest.identity.home_shortcuts ?? []) {
+        if (sc.id.toLowerCase() !== shortcutId) continue;
+        if (sc.target && sc.target.kind !== 'agent') continue;
+        const candidateId = sc.target?.ref?.trim() || pkg.package_id;
+        const targetPkg = this.packService.inspect(candidateId);
+        if (targetPkg && targetPkg.enabled && targetPkg.manifest.identity.intent === 'agent') {
+          matchedAgentIds.add(targetPkg.package_id);
+        }
+      }
+    }
+    return matchedAgentIds.size === 1 ? [...matchedAgentIds][0] : undefined;
+  }
+
+  resolveAgentTrackSelection(
+    agentId?: string | null,
+    options?: {
+      readonly requestedTrack?: string | null;
+      readonly title?: string | null;
+      readonly goalPrompt?: string | null;
+    },
+  ): SelectedAgentTrackResult {
+    if (!agentId) {
+      if (options?.requestedTrack?.trim()) {
+        throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'execution track requires an agent_id.');
+      }
+      return { track_id: null, selection_source: 'default_full', stages: [] };
+    }
     const pkg = this.packService.inspect(agentId);
     const stagesRef = pkg?.manifest.provides?.agent?.stages_ref;
-    if (!pkg || !stagesRef) return [];
+    if (!pkg || !stagesRef) {
+      if (options?.requestedTrack?.trim()) {
+        throw new DaemonRpcError(
+          -32602,
+          'INVALID_INPUT',
+          `Agent '${agentId}' is not installed or declares no stages_ref (requested track '${options.requestedTrack.trim()}').`,
+        );
+      }
+      return { track_id: null, selection_source: 'default_full', stages: [] };
+    }
     const manifest = readAgentStageManifest(pkg.install_path, stagesRef, {
       allowSymlinks: pkg.install_mode === 'dev_link',
     });
-    return manifest.ok ? [...manifest.stages] : [];
+    if (!manifest.ok) {
+      if (options?.requestedTrack?.trim()) {
+        throw new DaemonRpcError(
+          -32602,
+          'INVALID_INPUT',
+          `Agent '${agentId}' stage manifest could not be loaded (${manifest.reason}).`,
+        );
+      }
+      return { track_id: null, selection_source: 'default_full', stages: [] };
+    }
+    try {
+      return selectAgentExecutionTrack({
+        agentId,
+        stages: manifest.stages,
+        executionTracks: manifest.execution_tracks,
+        requestedTrack: options?.requestedTrack,
+        title: options?.title,
+        goalPrompt: options?.goalPrompt,
+      });
+    } catch (error) {
+      if (error instanceof PackError && error.code === 'INVALID_INPUT') {
+        throw new DaemonRpcError(-32602, 'INVALID_INPUT', error.message, error.details);
+      }
+      throw error;
+    }
+  }
+
+  resolveAgentStages(
+    agentId?: string | null,
+    options?: {
+      readonly requestedTrack?: string | null;
+      readonly title?: string | null;
+      readonly goalPrompt?: string | null;
+    },
+  ): Array<AgentStageDescriptor> {
+    return [...this.resolveAgentTrackSelection(agentId, options).stages];
   }
 
   prepareDynamicStageForStart(input: {

@@ -179,10 +179,45 @@ export function validateEvalSuite(suite, pathPrefix = 'eval_suite') {
       if (typeof c.weight !== 'number' || !Number.isFinite(c.weight) || c.weight <= 0) {
         errors.push({ code: 'INVALID_EVAL_SUITE', path: `${pathPrefix}.public_cases[${i}].weight`, message: 'Public case weight must be > 0.' });
       }
+      if (c.kind === 'command') {
+        if (!Array.isArray(c.argv) || c.argv.length === 0 || c.argv.some((a) => typeof a !== 'string' || a.length === 0)) {
+          errors.push({ code: 'INVALID_EVAL_SUITE', path: `${pathPrefix}.public_cases[${i}].argv`, message: 'command eval case requires non-empty string argv array.' });
+        }
+      } else if (c.kind === 'contribution_action') {
+        if (!isNonEmptyString(c.ref, 256)) {
+          errors.push({ code: 'INVALID_EVAL_SUITE', path: `${pathPrefix}.public_cases[${i}].ref`, message: 'contribution_action eval case requires non-empty ref.' });
+        }
+      }
+      if (c.timeout_ms !== undefined && (typeof c.timeout_ms !== 'number' || !Number.isFinite(c.timeout_ms) || c.timeout_ms <= 0 || c.timeout_ms > 60_000)) {
+        errors.push({ code: 'INVALID_EVAL_SUITE', path: `${pathPrefix}.public_cases[${i}].timeout_ms`, message: 'timeout_ms must be between 1 and 60000.' });
+      }
+      if (c.expect_exit_code !== undefined && !Number.isInteger(c.expect_exit_code)) {
+        errors.push({ code: 'INVALID_EVAL_SUITE', path: `${pathPrefix}.public_cases[${i}].expect_exit_code`, message: 'expect_exit_code must be an integer.' });
+      }
+      if (c.fixture_files !== undefined) {
+        if (!isRecord(c.fixture_files)) {
+          errors.push({ code: 'INVALID_EVAL_SUITE', path: `${pathPrefix}.public_cases[${i}].fixture_files`, message: 'fixture_files must be a relative-path-to-string map.' });
+        } else {
+          for (const [relPath, content] of Object.entries(c.fixture_files)) {
+            if (!isSafeRelativePosixPath(relPath) || typeof content !== 'string') {
+              errors.push({ code: 'INVALID_EVAL_SUITE', path: `${pathPrefix}.public_cases[${i}].fixture_files`, message: `Unsafe or non-string fixture_files entry '${relPath}'.` });
+            }
+          }
+        }
+      }
     }
   }
   if (!Array.isArray(suite.protected_requirements)) {
     errors.push({ code: 'INVALID_EVAL_SUITE', path: `${pathPrefix}.protected_requirements`, message: 'Expected protected_requirements array.' });
+  } else {
+    for (const [i, requirement] of suite.protected_requirements.entries()) {
+      if (!isRecord(requirement) || !isNonEmptyString(requirement.category, 128)
+          || !Number.isSafeInteger(requirement.minimum_case_count ?? 1)
+          || (requirement.minimum_case_count ?? 1) < 1) {
+        errors.push({ code: 'INVALID_EVAL_SUITE', path: `${pathPrefix}.protected_requirements[${i}]`,
+          message: 'Each protected requirement needs a category and a positive minimum case count.' });
+      }
+    }
   }
   if (!Array.isArray(suite.gates) || suite.gates.length === 0) {
     errors.push({ code: 'INVALID_EVAL_SUITE', path: `${pathPrefix}.gates`, message: 'Expected non-empty gates array.' });

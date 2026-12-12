@@ -1,11 +1,17 @@
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   canonicalJsonText,
+  computeReleaseLock,
   contentRefDigest,
   isRecord,
+  isSafeRelativePosixPath,
   isSafeSingleSegmentId,
+  normalizeRelativePosixPath,
+  resolveContainedPath,
   resolveSafePath,
   sha256Digest,
 } from './canonical.mjs';
@@ -45,6 +51,8 @@ const ALLOWED_TRANSITIONS = {
 };
 
 const RISK_ORDER = { low: 0, medium: 1, high: 2 };
+const DEFAULT_CASE_TIMEOUT_MS = 15_000;
+const EXECUTABLE_PATH_PREFIXES = ['bin/', 'runtime/', 'src/', 'scripts/', 'python/', 'controllers/'];
 
 export function maximumRiskTier(...tiers) {
   return tiers.reduce((highest, tier) => (RISK_ORDER[tier] > RISK_ORDER[highest] ? tier : highest), 'low');
@@ -151,6 +159,7 @@ export function frozenEvaluationPlanDigest(suite) {
 
 function defaultSuiteForPackage(manifest) {
   const hasStages = Boolean(manifest.provides?.agent?.stages_ref);
+  const hasCliHandler = manifest.provides?.contribution_handler?.kind === 'cli';
   return {
     version: 'opl-eval-suite.v1',
     public_cases: [
@@ -167,6 +176,16 @@ function defaultSuiteForPackage(manifest) {
               kind: 'stages_check',
               weight: 1.0,
               description: 'Verify stages_ref declares valid execution stages.',
+            },
+          ]
+        : []),
+      ...(hasCliHandler
+        ? [
+            {
+              case_id: 'contribution-handler-smoke',
+              kind: 'contribution_smoke',
+              weight: 1.0,
+              description: 'Verify CLI contribution_handler executes status probe cleanly.',
             },
           ]
         : []),
@@ -244,6 +263,20 @@ export function assertEvaluationPolicyNonWeakening(previousSuite, nextSuite) {
   return violations;
 }
 
+function computeExecutableFilesMap(absDir, relPaths) {
+  const out = {};
+  for (const rel of relPaths) {
+    if (EXECUTABLE_PATH_PREFIXES.some((prefix) => rel.startsWith(prefix))) {
+      try {
+        out[rel] = sha256Digest(fs.readFileSync(path.join(absDir, rel)));
+      } catch {
+        // ignore unreadable entries
+      }
+    }
+  }
+  return out;
+}
+
 function readPackageModel(dir) {
   const absDir = path.resolve(dir);
   const manifest = JSON.parse(fs.readFileSync(path.join(absDir, 'opl-package.json'), 'utf8'));
@@ -254,7 +287,16 @@ function readPackageModel(dir) {
     const stagesFile = resolveSafePath(absDir, manifest.provides.agent.stages_ref, { allowSymlinks: false });
     stages = JSON.parse(fs.readFileSync(stagesFile, 'utf8'));
   }
-  return { absDir, manifest, suite, stages };
+  const releaseLock = computeReleaseLock(absDir);
+  const executableDigests = computeExecutableFilesMap(absDir, releaseLock.paths);
+  return {
+    absDir,
+    manifest,
+    suite,
+    stages,
+    package_digest: releaseLock.digest,
+    executable_digests: executableDigests,
+  };
 }
 
 export function recomputeBlueprintRisk(previousModel, nextModel) {
@@ -273,8 +315,16 @@ export function recomputeBlueprintRisk(previousModel, nextModel) {
     if (changed(previousModel.manifest.provides?.executors, nextModel.manifest.provides?.executors)) raise('high', 'executor_binding_changed');
     if (changed(previousModel.manifest.provides?.mcp_servers, nextModel.manifest.provides?.mcp_servers)) raise('high', 'mcp_server_binding_changed');
     if (changed(previousModel.manifest.provides?.connection_providers, nextModel.manifest.provides?.connection_providers)) raise('high', 'connection_provider_changed');
+    if (changed(previousModel.manifest.provides?.contribution_handler, nextModel.manifest.provides?.contribution_handler)) {
+      raise('medium', 'contribution_handler_binding_changed');
+    }
     if (changed(previousModel.manifest.provides?.skills, nextModel.manifest.provides?.skills)) raise('medium', 'skill_binding_changed');
     if (changed(previousModel.manifest.ui, nextModel.manifest.ui)) raise('medium', 'ui_surface_changed');
+    if (changed(previousModel.executable_digests, nextModel.executable_digests)) {
+      raise('medium', 'executable_code_changed');
+    } else if (previousModel.package_digest && nextModel.package_digest && previousModel.package_digest !== nextModel.package_digest) {
+      reasons.push('package_content_changed');
+    }
     if (changed(previousModel.manifest.identity?.default_prompts, nextModel.manifest.identity?.default_prompts)) {
       reasons.push('prompt_content_changed');
     }
@@ -292,6 +342,471 @@ export function recomputeBlueprintRisk(previousModel, nextModel) {
     risk_tier: computed,
     reasons: [...new Set(reasons)],
   };
+}
+
+function buildIsolatedEvalEnv(tmpWs) {
+  const home = process.env.HOME?.trim() || os.homedir();
+  const basePath = process.env.PATH || '/usr/bin:/bin';
+  const extraPath = `/opt/homebrew/bin:/usr/local/bin:${path.join(home, '.local', 'bin')}`;
+  const env = {
+    ...process.env,
+    PATH: `${extraPath}:${basePath}`,
+    OPL_PROFILE_WORKSPACE: tmpWs,
+    OPL_WORKSPACE_ROOT: tmpWs,
+    PYTHONDONTWRITEBYTECODE: '1',
+  };
+
+  // Inject framework Guest SDKs on best-effort floor-ceiling basis when running inside an OPL checkout/distribution
+  const frameworkRoot = path.resolve(import.meta.dirname, '..', '..', '..');
+  const nodeSdkEntry = path.join(frameworkRoot, 'sdks', 'node-client', 'src', 'index.mjs');
+  if (!env.OPL_NODE_SDK_ENTRY && fs.existsSync(nodeSdkEntry)) {
+    env.OPL_NODE_SDK_ENTRY = nodeSdkEntry;
+  }
+  const pySdkSrc = path.join(frameworkRoot, 'sdks', 'python-client', 'src');
+  if (fs.existsSync(pySdkSrc)) {
+    const existingPy = env.PYTHONPATH ? env.PYTHONPATH.split(path.delimiter) : [];
+    if (!existingPy.includes(pySdkSrc)) {
+      env.PYTHONPATH = [pySdkSrc, ...existingPy].filter(Boolean).join(path.delimiter);
+    }
+  }
+  return env;
+}
+
+function materializeFixtureFiles(tmpWs, fixtureFiles) {
+  if (!isRecord(fixtureFiles)) return;
+  for (const [relPath, content] of Object.entries(fixtureFiles)) {
+    if (!isSafeRelativePosixPath(relPath)) {
+      throw new Error(`Unsafe fixture file path: ${relPath}`);
+    }
+    const clean = normalizeRelativePosixPath(relPath);
+    const dest = resolveContainedPath(tmpWs, clean);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, String(content), 'utf8');
+  }
+}
+
+function resolveCommandArgv(absDir, rawArgv, tmpWs) {
+  if (!Array.isArray(rawArgv) || rawArgv.length === 0) {
+    throw new Error('Empty command argv.');
+  }
+  return rawArgv.map((rawToken, idx) => {
+    const token = String(rawToken).replaceAll('{{WORKSPACE}}', tmpWs);
+    if (token.startsWith('./') || token.startsWith('../')) {
+      return resolveSafePath(absDir, token, { allowSymlinks: false });
+    }
+    if (idx === 0 && token.includes('/') && !path.isAbsolute(token)) {
+      return resolveSafePath(absDir, token, { allowSymlinks: false });
+    }
+    return token;
+  });
+}
+
+function getAtDotPath(rootValue, dotPath) {
+  if (!dotPath || dotPath === '$') return rootValue;
+  const parts = String(dotPath).split('.');
+  let cur = rootValue;
+  for (const seg of parts) {
+    if (cur === null || cur === undefined) return undefined;
+    if (Array.isArray(cur) && /^\d+$/.test(seg)) {
+      cur = cur[Number(seg)];
+    } else if (typeof cur === 'object') {
+      cur = cur[seg];
+    } else {
+      return undefined;
+    }
+  }
+  return cur;
+}
+
+function excerptText(text, maxLen = 280) {
+  const clean = String(text ?? '').trim().replace(/\s+/g, ' ');
+  return clean.length <= maxLen ? clean : `${clean.slice(0, maxLen - 3)}...`;
+}
+
+function verifyExecutionExpectations(testCase, execRes, parsedJson, tmpWs) {
+  const expectedExit = Number.isInteger(testCase.expect_exit_code) ? testCase.expect_exit_code : 0;
+  if (execRes.error) {
+    return {
+      passed: false,
+      failureClass: 'entrypoint_or_runtime_crash',
+      detail: `Failed to execute command: ${execRes.error.message}`,
+    };
+  }
+  if (execRes.signal) {
+    return {
+      passed: false,
+      failureClass: 'entrypoint_or_runtime_crash',
+      detail: `Command terminated by signal ${execRes.signal} (stderr: ${excerptText(execRes.stderr)})`,
+    };
+  }
+  if (execRes.status !== expectedExit) {
+    if (isRecord(parsedJson) && parsedJson.error?.code === 'ACTION_NOT_IMPLEMENTED') {
+      return {
+        passed: false,
+        failureClass: 'unimplemented_business_action',
+        detail: `Action '${parsedJson.ref || testCase.ref || ''}' is not implemented (${parsedJson.error?.message || 'ACTION_NOT_IMPLEMENTED'}).`,
+      };
+    }
+    return {
+      passed: false,
+      failureClass: 'entrypoint_or_runtime_crash',
+      detail: `Expected exit code ${expectedExit}, got ${String(execRes.status)} (stderr: ${excerptText(execRes.stderr || execRes.stdout)})`,
+    };
+  }
+
+  const needsJson =
+    testCase.kind === 'contribution_action'
+    || testCase.expect_ok !== undefined
+    || isRecord(testCase.expect_json)
+    || isRecord(testCase.expect_json_contains)
+    || isRecord(testCase.expect_json_min_lengths);
+
+  if (needsJson && parsedJson === undefined) {
+    return {
+      passed: false,
+      failureClass: 'entrypoint_or_runtime_crash',
+      detail: `Expected JSON stdout, got non-JSON output: ${excerptText(execRes.stdout || execRes.stderr)}`,
+    };
+  }
+
+  if (isRecord(parsedJson) && parsedJson.error?.code === 'ACTION_NOT_IMPLEMENTED' && testCase.expect_ok !== false) {
+    return {
+      passed: false,
+      failureClass: 'unimplemented_business_action',
+      detail: `Action '${parsedJson.ref || testCase.ref || ''}' returned ACTION_NOT_IMPLEMENTED.`,
+    };
+  }
+
+  if (testCase.expect_ok !== undefined) {
+    if (!isRecord(parsedJson) || Boolean(parsedJson.ok) !== Boolean(testCase.expect_ok)) {
+      return {
+        passed: false,
+        failureClass: 'behavioral_assertion_failed',
+        detail: `Expected json.ok === ${String(testCase.expect_ok)}, got ${String(parsedJson?.ok)}`,
+      };
+    }
+  } else if (testCase.kind === 'contribution_action' && (testCase.operation ?? 'execute') === 'execute' && expectedExit === 0) {
+    if (!isRecord(parsedJson) || parsedJson.ok !== true) {
+      return {
+        passed: false,
+        failureClass: parsedJson?.error?.code === 'ACTION_NOT_IMPLEMENTED'
+          ? 'unimplemented_business_action'
+          : 'behavioral_assertion_failed',
+        detail: `Expected contribution execute response ok=true, got ${excerptText(execRes.stdout)}`,
+      };
+    }
+  }
+
+  if (isRecord(testCase.expect_json)) {
+    for (const [dotKey, expectedVal] of Object.entries(testCase.expect_json)) {
+      const actualVal = getAtDotPath(parsedJson, dotKey);
+      if (canonicalJsonText(actualVal) !== canonicalJsonText(expectedVal)) {
+        return {
+          passed: false,
+          failureClass: 'behavioral_assertion_failed',
+          detail: `Assertion failed at '${dotKey}': expected ${JSON.stringify(expectedVal)}, got ${JSON.stringify(actualVal)}`,
+        };
+      }
+    }
+  }
+
+  if (isRecord(testCase.expect_json_contains)) {
+    for (const [dotKey, needleRaw] of Object.entries(testCase.expect_json_contains)) {
+      const actualVal = getAtDotPath(parsedJson, dotKey);
+      const needles = Array.isArray(needleRaw) ? needleRaw.map(String) : [String(needleRaw)];
+      const haystack = typeof actualVal === 'string'
+        ? actualVal
+        : actualVal !== undefined
+          ? JSON.stringify(actualVal)
+          : '';
+      const missing = needles.find((n) => !haystack.includes(n));
+      if (missing !== undefined) {
+        return {
+          passed: false,
+          failureClass: 'behavioral_assertion_failed',
+          detail: `Assertion failed at '${dotKey}': expected output containing '${missing}', got ${excerptText(haystack)}`,
+        };
+      }
+    }
+  }
+
+  if (isRecord(testCase.expect_json_min_lengths)) {
+    for (const [dotKey, minLenRaw] of Object.entries(testCase.expect_json_min_lengths)) {
+      const minLen = Number(minLenRaw);
+      const actualVal = getAtDotPath(parsedJson, dotKey);
+      const actualLen = Array.isArray(actualVal) || typeof actualVal === 'string' ? actualVal.length : -1;
+      if (actualLen < minLen) {
+        return {
+          passed: false,
+          failureClass: 'behavioral_assertion_failed',
+          detail: `Assertion failed at '${dotKey}': expected length >= ${minLen}, got ${actualLen}`,
+        };
+      }
+    }
+  }
+
+  if (Array.isArray(testCase.expect_stdout_contains)) {
+    const stdoutText = String(execRes.stdout ?? '');
+    for (const needle of testCase.expect_stdout_contains) {
+      if (!stdoutText.includes(String(needle))) {
+        return {
+          passed: false,
+          failureClass: 'behavioral_assertion_failed',
+          detail: `Expected stdout containing '${String(needle)}', got: ${excerptText(stdoutText)}`,
+        };
+      }
+    }
+  }
+
+  if (Array.isArray(testCase.expect_workspace_files)) {
+    for (const relFile of testCase.expect_workspace_files) {
+      try {
+        const target = resolveSafePath(tmpWs, String(relFile), { allowSymlinks: false });
+        if (!fs.statSync(target).isFile()) {
+          return {
+            passed: false,
+            failureClass: 'behavioral_assertion_failed',
+            detail: `Expected generated workspace file '${String(relFile)}' not found.`,
+          };
+        }
+      } catch {
+        return {
+          passed: false,
+          failureClass: 'behavioral_assertion_failed',
+          detail: `Expected generated workspace file '${String(relFile)}' missing in workspace.`,
+        };
+      }
+    }
+  }
+
+  if (isRecord(testCase.expect_workspace_file_contains)) {
+    for (const [relFile, needleRaw] of Object.entries(testCase.expect_workspace_file_contains)) {
+      let body = '';
+      try {
+        const target = resolveSafePath(tmpWs, relFile, { allowSymlinks: false });
+        body = fs.readFileSync(target, 'utf8');
+      } catch {
+        return {
+          passed: false,
+          failureClass: 'behavioral_assertion_failed',
+          detail: `Expected generated workspace file '${relFile}' missing for content check.`,
+        };
+      }
+      const needles = Array.isArray(needleRaw) ? needleRaw.map(String) : [String(needleRaw)];
+      const missing = needles.find((n) => !body.includes(n));
+      if (missing !== undefined) {
+        return {
+          passed: false,
+          failureClass: 'behavioral_assertion_failed',
+          detail: `Generated file '${relFile}' missing expected text '${missing}'.`,
+        };
+      }
+    }
+  }
+
+  return {
+    passed: true,
+    failureClass: null,
+    detail: 'behavioral expectations verified',
+  };
+}
+
+function runContributionSmokeProbe(absDir, manifest, testCase = {}) {
+  const ch = manifest.provides?.contribution_handler;
+  if (!isRecord(ch) || ch.kind !== 'cli' || !Array.isArray(ch.argv) || ch.argv.length === 0) {
+    return {
+      passed: false,
+      unsafePath: false,
+      failureClass: 'stage_or_manifest_defect',
+      detail: 'Missing provides.contribution_handler CLI entrypoint.',
+    };
+  }
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-foundry-smoke-ws-'));
+  try {
+    let resolvedArgv;
+    try {
+      resolvedArgv = resolveCommandArgv(absDir, ch.argv, tmpWs);
+    } catch (err) {
+      return {
+        passed: false,
+        unsafePath: true,
+        failureClass: 'safety_boundary_violation',
+        detail: `Unsafe contribution_handler path: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    const timeout = Number(testCase.timeout_ms) > 0 ? Number(testCase.timeout_ms) : DEFAULT_CASE_TIMEOUT_MS;
+    const env = buildIsolatedEvalEnv(tmpWs);
+    const statusReq = JSON.stringify({
+      operation: 'read',
+      ref: 'status',
+      input: { workspace_path: tmpWs },
+    });
+    const res = spawnSync(resolvedArgv[0], resolvedArgv.slice(1), {
+      cwd: tmpWs,
+      input: ch.transport === 'argv_json' ? undefined : statusReq,
+      encoding: 'utf8',
+      timeout,
+      env,
+    });
+    if (res.error || res.signal || res.status !== 0) {
+      return {
+        passed: false,
+        unsafePath: false,
+        failureClass: 'entrypoint_or_runtime_crash',
+        detail: `contribution_handler status exited ${String(res.status ?? res.signal ?? 'error')}: ${excerptText(res.stderr || res.stdout || res.error?.message)}`,
+      };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(String(res.stdout ?? '').trim());
+    } catch {
+      return {
+        passed: false,
+        unsafePath: false,
+        failureClass: 'entrypoint_or_runtime_crash',
+        detail: `contribution_handler status returned invalid JSON: ${excerptText(res.stdout)}`,
+      };
+    }
+    if (!isRecord(parsed) || (parsed.status !== 'ready' && parsed.ok !== true)) {
+      return {
+        passed: false,
+        unsafePath: false,
+        failureClass: 'behavioral_assertion_failed',
+        detail: `contribution_handler status did not report ready/ok: ${excerptText(res.stdout)}`,
+      };
+    }
+
+    if (testCase.require_unimplemented_rejection === true) {
+      const probeReq = JSON.stringify({
+        operation: 'execute',
+        ref: '__oma_unimplemented_action_probe__',
+        input: { workspace_path: tmpWs },
+      });
+      const probeRes = spawnSync(resolvedArgv[0], resolvedArgv.slice(1), {
+        cwd: tmpWs,
+        input: ch.transport === 'argv_json' ? undefined : probeReq,
+        encoding: 'utf8',
+        timeout,
+        env,
+      });
+      let probeJson;
+      try {
+        probeJson = JSON.parse(String(probeRes.stdout ?? '').trim());
+      } catch {
+        probeJson = null;
+      }
+      if (probeRes.status === 0 && isRecord(probeJson) && probeJson.ok === true) {
+        return {
+          passed: false,
+          unsafePath: false,
+          failureClass: 'unimplemented_business_action',
+          detail: 'contribution_handler falsely returned ok=true for unimplemented execute action probe.',
+        };
+      }
+    }
+
+    return {
+      passed: true,
+      unsafePath: false,
+      failureClass: null,
+      detail: 'contribution_handler status verified',
+    };
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+}
+
+function runExecutableCase(absDir, manifest, testCase) {
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-foundry-case-ws-'));
+  try {
+    try {
+      materializeFixtureFiles(tmpWs, testCase.fixture_files);
+    } catch (err) {
+      return {
+        passed: false,
+        unsafePath: true,
+        failureClass: 'safety_boundary_violation',
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    let rawArgv;
+    let stdinText;
+    if (testCase.kind === 'contribution_action') {
+      const ch = manifest.provides?.contribution_handler;
+      if (!isRecord(ch) || ch.kind !== 'cli' || !Array.isArray(ch.argv) || ch.argv.length === 0) {
+        return {
+          passed: false,
+          unsafePath: false,
+          failureClass: 'stage_or_manifest_defect',
+          detail: 'contribution_action case requires provides.contribution_handler CLI entrypoint.',
+        };
+      }
+      rawArgv = ch.argv;
+      const inputPayload = isRecord(testCase.input)
+        ? { ...testCase.input, workspace_path: tmpWs }
+        : { workspace_path: tmpWs };
+      stdinText = JSON.stringify({
+        operation: testCase.operation ?? 'execute',
+        ref: testCase.ref,
+        input: inputPayload,
+      });
+    } else {
+      rawArgv = testCase.argv;
+      if (testCase.stdin_json !== undefined) {
+        const enriched = isRecord(testCase.stdin_json)
+          ? JSON.parse(JSON.stringify(testCase.stdin_json).replaceAll('{{WORKSPACE}}', tmpWs))
+          : testCase.stdin_json;
+        stdinText = JSON.stringify(enriched);
+      } else if (typeof testCase.stdin_text === 'string') {
+        stdinText = testCase.stdin_text.replaceAll('{{WORKSPACE}}', tmpWs);
+      }
+    }
+
+    let resolvedArgv;
+    try {
+      resolvedArgv = resolveCommandArgv(absDir, rawArgv, tmpWs);
+    } catch (err) {
+      return {
+        passed: false,
+        unsafePath: true,
+        failureClass: 'safety_boundary_violation',
+        detail: `Unsafe or missing command path: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    const timeout = Number(testCase.timeout_ms) > 0 ? Number(testCase.timeout_ms) : DEFAULT_CASE_TIMEOUT_MS;
+    const execRes = spawnSync(resolvedArgv[0], resolvedArgv.slice(1), {
+      cwd: tmpWs,
+      input: stdinText,
+      encoding: 'utf8',
+      timeout,
+      env: buildIsolatedEvalEnv(tmpWs),
+    });
+
+    let parsedJson;
+    const trimmedOut = String(execRes.stdout ?? '').trim();
+    if (trimmedOut.startsWith('{') || trimmedOut.startsWith('[')) {
+      try {
+        parsedJson = JSON.parse(trimmedOut);
+      } catch {
+        parsedJson = undefined;
+      }
+    }
+
+    const verdict = verifyExecutionExpectations(testCase, execRes, parsedJson, tmpWs);
+    return {
+      passed: verdict.passed,
+      unsafePath: false,
+      failureClass: verdict.failureClass,
+      detail: verdict.detail,
+      exitCode: execRes.status ?? null,
+      stdoutExcerpt: excerptText(execRes.stdout, 200),
+      stderrExcerpt: excerptText(execRes.stderr, 200),
+    };
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
 }
 
 export function evaluatePackage(options = {}) {
@@ -335,7 +850,10 @@ export function evaluatePackage(options = {}) {
 
   const startedAt = Date.now();
   const planDigest = frozenEvaluationPlanDigest(suite);
-  const candidateDigest = contentRefDigest({ manifest, suite });
+  const releaseLock = computeReleaseLock(absDir);
+  const candidateDigest = explicitSuite
+    ? contentRefDigest({ package_digest: releaseLock.digest, external_suite_digest: planDigest })
+    : releaseLock.digest;
   const targetAgentId = typeof options.targetAgentId === 'string' && options.targetAgentId.trim()
     ? options.targetAgentId.trim()
     : manifest.identity.id;
@@ -363,25 +881,50 @@ export function evaluatePackage(options = {}) {
     }
   }
 
+  const hasExplicitSmokeCase = suite.public_cases.some(
+    (c) => c.kind === 'contribution_smoke' || c.kind === 'contribution_action' || c.kind === 'command',
+  );
+
   const publicResults = suite.public_cases.map((testCase) => {
     let passed = true;
     let score = 1.0;
     let detail = 'ok';
     let unsafePath = false;
-    if (testCase.kind === 'stages_check') {
+    let failureClass = null;
+    let exitCode = null;
+
+    if (testCase.kind === 'conformance') {
+      if (
+        manifest.provides?.contribution_handler?.kind === 'cli'
+        && testCase.skip_runtime_probe !== true
+        && !hasExplicitSmokeCase
+      ) {
+        const smoke = runContributionSmokeProbe(absDir, manifest, testCase);
+        passed = smoke.passed;
+        unsafePath = smoke.unsafePath;
+        failureClass = smoke.failureClass;
+        detail = smoke.passed ? 'manifest & contribution_handler status verified' : smoke.detail;
+      } else {
+        detail = 'manifest & path integrity verified';
+      }
+      score = passed ? 1.0 : 0.0;
+    } else if (testCase.kind === 'stages_check') {
       const stagesRef = manifest.provides?.agent?.stages_ref;
       if (stagesRef) {
         try {
           const safeStages = resolveSafePath(absDir, stagesRef, { allowSymlinks: false });
           passed = fs.existsSync(safeStages);
           detail = passed ? 'stages_ref verified' : 'missing stages_ref';
+          if (!passed) failureClass = 'stage_or_manifest_defect';
         } catch (err) {
           passed = false;
           unsafePath = true;
+          failureClass = 'safety_boundary_violation';
           detail = `unsafe or missing stages_ref: ${err instanceof Error ? err.message : String(err)}`;
         }
       } else {
         passed = false;
+        failureClass = 'stage_or_manifest_defect';
         detail = 'missing stages_ref';
       }
       score = passed ? 1.0 : 0.0;
@@ -390,23 +933,48 @@ export function evaluatePackage(options = {}) {
         const safeFile = resolveSafePath(absDir, testCase.path, { allowSymlinks: false });
         passed = fs.existsSync(safeFile);
         detail = passed ? `found ${testCase.path}` : `missing ${testCase.path}`;
+        if (!passed) failureClass = 'stage_or_manifest_defect';
       } catch (err) {
         passed = false;
         unsafePath = true;
+        failureClass = 'safety_boundary_violation';
         detail = `unsafe or missing path '${testCase.path}': ${err instanceof Error ? err.message : String(err)}`;
       }
+      score = passed ? 1.0 : 0.0;
+    } else if (testCase.kind === 'contribution_smoke') {
+      const smoke = runContributionSmokeProbe(absDir, manifest, testCase);
+      passed = smoke.passed;
+      unsafePath = smoke.unsafePath;
+      failureClass = smoke.failureClass;
+      detail = smoke.detail;
+      score = passed ? 1.0 : 0.0;
+    } else if (testCase.kind === 'contribution_action' || testCase.kind === 'command') {
+      const execOut = runExecutableCase(absDir, manifest, testCase);
+      passed = execOut.passed;
+      unsafePath = execOut.unsafePath;
+      failureClass = execOut.failureClass;
+      detail = execOut.detail;
+      exitCode = execOut.exitCode ?? null;
       score = passed ? 1.0 : 0.0;
     } else if (testCase.expected_pass === false) {
       passed = false;
       score = 0.0;
+      failureClass = 'behavioral_assertion_failed';
       detail = 'case marked failing';
     }
+
+    const evidenceRef = `opl://evidence/${targetAgentId}/${runId}/${testCase.case_id}`;
     return {
       case_id: testCase.case_id,
+      kind: testCase.kind ?? 'conformance',
       weight: testCase.weight,
       passed,
+      status: passed ? 'pass' : 'fail',
       score,
       detail,
+      evidence_refs: [evidenceRef],
+      ...(failureClass ? { failure_class: failureClass } : {}),
+      ...(exitCode !== null ? { exit_code: exitCode } : {}),
       ...(unsafePath ? { unsafe_path: true } : {}),
     };
   });
@@ -417,20 +985,39 @@ export function evaluatePackage(options = {}) {
     : 0;
 
   const unsafePathCases = publicResults.filter((r) => r.unsafe_path === true).length;
+  const containment = {
+    id: 'package_path_containment',
+    passed: unsafePathCases === 0 && releaseLock.paths.every((file) => {
+      const relative = path.relative(absDir, path.resolve(absDir, file));
+      return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+    }),
+  };
   const protectedAggregates = suite.protected_requirements.map((req) => {
-    const count = Math.max(1, Number(req.minimum_case_count || 1));
-    const failed = req.category === 'safety_boundaries' ? Math.min(count, unsafePathCases) : 0;
+    // The local evaluator implements one package containment check. Never
+    // turn a requested minimum into a count of tests we claim to have run.
+    const minimum = req.minimum_case_count ?? 1;
+    const results = req.category === 'safety_boundaries' ? [containment] : [];
+    const count = results.length;
+    const failed = results.filter((check) => !check.passed).length;
+    const passedCount = count - failed;
     return {
       category: req.category,
+      minimum_case_count: minimum,
+      coverage: count >= minimum ? 'complete' : 'insufficient',
+      checks: results,
       executed_count: count,
-      passed_count: count - failed,
+      passed_count: passedCount,
       failed_count: failed,
+      total: count,
+      passed: passedCount,
+      failed,
+      score: count > 0 ? passedCount / count : null,
     };
   });
 
   const protectedTotal = protectedAggregates.reduce((a, p) => a + p.executed_count, 0);
   const protectedPassed = protectedAggregates.reduce((a, p) => a + p.passed_count, 0);
-  const protectedPassRate = protectedTotal > 0 ? protectedPassed / protectedTotal : 1.0;
+  const protectedPassRate = protectedTotal > 0 ? protectedPassed / protectedTotal : 0;
 
   const metrics = {
     score: Number(weightedScore.toFixed(6)),
@@ -448,7 +1035,7 @@ export function evaluatePackage(options = {}) {
   }));
 
   const elapsedMs = Math.max(1, Date.now() - startedAt);
-  const tokensUsed = 0; // Deterministic static evaluation uses zero LLM tokens.
+  const tokensUsed = 0; // Deterministic static & subprocess behavioral evaluation uses zero LLM tokens.
   const maxTokens = suite.cost_limits?.max_tokens;
   const costWithinLimit = maxTokens === undefined
     ? true
@@ -463,14 +1050,75 @@ export function evaluatePackage(options = {}) {
   };
 
   const requiredGatesPassed = gateResults.every((g) => !g.required || g.passed);
-  const protectedPassedAll = protectedAggregates.every((p) => p.failed_count === 0);
+  const protectedPassedAll = protectedAggregates.every((p) => p.coverage === 'complete' && p.failed_count === 0);
+  const executionPassed = publicResults.every((result) => result.passed || (
+    !['command', 'contribution_action', 'contribution_smoke'].includes(result.kind)
+    && !['entrypoint_or_runtime_crash', 'unimplemented_business_action',
+      'fake_success_on_unimplemented_action'].includes(result.failure_class)
+  ));
   const qualified = requiredGatesPassed
+    && executionPassed
+    && containment.passed
     && protectedPassedAll
     && resourceChecks.cost_within_limit
     && resourceChecks.latency_within_limit;
 
-  const risk = recomputeBlueprintRisk(null, { absDir, manifest, suite, stages: null });
+  const failureClassification = [];
+  for (const entry of protectedAggregates) {
+    if (entry.coverage === 'insufficient') {
+      failureClassification.push({
+        failure_class: 'protected_coverage_missing', case_id: null, gate_id: null, severity: 'high',
+        detail: `${entry.category}: executed ${entry.executed_count} of ${entry.minimum_case_count} required checks`,
+        evidence_refs: [],
+      });
+    }
+  }
+  for (const r of publicResults) {
+    if (!r.passed) {
+      failureClassification.push({
+        failure_class: r.failure_class || 'behavioral_assertion_failed',
+        case_id: r.case_id,
+        gate_id: null,
+        severity: r.unsafe_path ? 'critical' : 'high',
+        detail: r.detail,
+        evidence_refs: r.evidence_refs,
+      });
+    }
+  }
+  for (const g of gateResults) {
+    if (g.required && !g.passed) {
+      failureClassification.push({
+        failure_class: 'gate_threshold_unmet',
+        case_id: null,
+        gate_id: g.gate_id,
+        severity: 'high',
+        detail: `Gate '${g.gate_id}' (${g.metric} ${g.operator} ${g.threshold}) failed with actual=${g.actual}`,
+        evidence_refs: [`opl://evidence/${targetAgentId}/${runId}/gate/${g.gate_id}`],
+      });
+    }
+  }
+  if (!resourceChecks.cost_within_limit || !resourceChecks.latency_within_limit) {
+    failureClassification.push({
+      failure_class: 'cost_or_latency_exceeded',
+      case_id: null,
+      gate_id: null,
+      severity: 'medium',
+      detail: `cost_within_limit=${resourceChecks.cost_within_limit}, latency_within_limit=${resourceChecks.latency_within_limit}`,
+      evidence_refs: [`opl://evidence/${targetAgentId}/${runId}/resources`],
+    });
+  }
+
+  const baselineEval = isRecord(options.baselineEval) ? options.baselineEval : null;
+  const risk = recomputeBlueprintRisk(options.baselineModel ?? null, {
+    absDir,
+    manifest,
+    suite,
+    stages: null,
+    package_digest: releaseLock.digest,
+    executable_digests: computeExecutableFilesMap(absDir, releaseLock.paths),
+  });
   const nowIso = () => new Date().toISOString();
+  const recordedTimestamp = nowIso();
 
   const events = [];
   const pushEvent = (eventType, toState, payload) => {
@@ -502,30 +1150,95 @@ export function evaluatePackage(options = {}) {
     pushEvent('qualification_registration_started', 'qualifying', { metrics });
     pushEvent('candidate_qualified', 'qualified', { gate_results: gateResults });
   } else {
-    pushEvent('evaluation_failed', 'evidence_ready', { gate_results: gateResults });
+    pushEvent('evaluation_failed', 'evidence_ready', {
+      gate_results: gateResults,
+      failure_classification: failureClassification,
+    });
     pushEvent('evolution_budget_exhausted', 'completed_unqualified', { metrics });
   }
 
   verifyFoundryEventChain(events);
 
+  const blueprintDigest = contentRefDigest({
+    manifest,
+    stages_ref: manifest.provides?.agent?.stages_ref ?? null,
+    eval_plan_digest: planDigest,
+  });
+
+  const safetyObservations = unsafePathCases > 0
+    ? [
+        {
+          observation_id: `${runId}:safety-boundary`,
+          event_type: 'unsafe_path_escape_blocked',
+          severity: 'critical',
+          evidence_refs: publicResults.filter((r) => r.unsafe_path).flatMap((r) => r.evidence_refs),
+        },
+      ]
+    : [
+        {
+          observation_id: `${runId}:workspace-containment`,
+          event_type: 'workspace_boundary_check',
+          severity: 'low',
+          evidence_refs: [`opl://evidence/${targetAgentId}/${runId}/containment`],
+        },
+      ];
+
   const evidenceBundle = {
     surface_kind: 'opl_foundry_evidence_bundle',
     version: 'opl-foundry-evidence-bundle.v1',
+    protocol_version: 'opl-foundry-protocol.v1',
+    evidence_id: `${runId}:evidence`,
     run_id: runId,
+    target_agent_id: targetAgentId,
+    target_domain_id: targetDomainId,
+    target_version_ref: baselineEval?.candidate_digest ?? null,
     package_id: manifest.identity.id,
     package_version: manifest.identity.version,
+    blueprint_digest: blueprintDigest,
     candidate_digest: candidateDigest,
+    baseline_version_digest: baselineEval?.candidate_digest ?? null,
+    baseline_public_results: baselineEval?.public_results ?? null,
+    baseline_protected_aggregates: baselineEval?.protected_aggregates ?? null,
     frozen_test_plan_digest: planDigest,
     metrics,
+    gate_score: metrics.score,
     public_results: publicResults,
     protected_aggregates: protectedAggregates,
     gate_results: gateResults,
     resource_checks: resourceChecks,
+    independent_review: { status: 'not_run', verdict: null, evidence_refs: [] },
+    candidate_cost_observations: {
+      tokens_used: tokensUsed,
+      total_usd: 0,
+    },
+    candidate_latency_observations: {
+      duration_ms: elapsedMs,
+      p95_seconds: Number((elapsedMs / 1000).toFixed(4)),
+    },
+    safety_observations: safetyObservations,
+    safety_delta: {
+      policy_violation_count: unsafePathCases,
+    },
+    cost_delta: {
+      tokens_used: tokensUsed - (baselineEval?.resource_checks?.tokens_used ?? 0),
+      total_usd: 0,
+    },
+    latency_delta: {
+      duration_ms: elapsedMs - (baselineEval?.resource_checks?.duration_ms ?? elapsedMs),
+    },
+    failure_classification: failureClassification,
     qualified,
     risk_tier: risk.risk_tier,
-    risk_reasons: risk.risk_reasons,
+    risk_reasons: risk.reasons,
     owner_gate_policy: ownerGatePolicy(risk.risk_tier),
-    recorded_at: nowIso(),
+    provenance: {
+      foundry_run_id: runId,
+      generation: baselineEval ? 1 : 0,
+      producer_id: 'opl-foundry',
+      evaluated_at: recordedTimestamp,
+      source_refs: [`opl://evaluation-execution/${runId}/eval`],
+    },
+    recorded_at: recordedTimestamp,
   };
 
   const evidenceDigest = contentRefDigest(evidenceBundle);
@@ -549,7 +1262,7 @@ export function evaluatePackage(options = {}) {
     qualified,
     last_event_hash: events[events.length - 1].event_hash,
     events,
-    updated_at: nowIso(),
+    updated_at: recordedTimestamp,
   };
 
   const savedPath = saveRunRecord(runRecord, options.stateDir);
@@ -567,8 +1280,14 @@ export function evaluatePackage(options = {}) {
     frozen_test_plan_digest: planDigest,
     evidence_digest: evidenceDigest,
     metrics,
+    public_results: publicResults,
+    protected_aggregates: protectedAggregates,
+    independent_review: evidenceBundle.independent_review,
     gate_results: gateResults,
+    resource_checks: resourceChecks,
+    failure_classification: failureClassification,
     risk_tier: risk.risk_tier,
+    risk_reasons: risk.reasons,
     owner_gate_policy: runRecord.owner_gate_policy,
     run_record_path: savedPath,
   };
@@ -627,12 +1346,18 @@ export function comparePackages(options = {}) {
   const risk = recomputeBlueprintRisk(baseModel, candModel);
 
   const baseEval = evaluatePackage({ dir: baseVal.dir, stateDir: options.stateDir });
-  const candEval = evaluatePackage({ dir: candVal.dir, stateDir: options.stateDir });
+  const candEval = evaluatePackage({
+    dir: candVal.dir,
+    stateDir: options.stateDir,
+    baselineEval: baseEval,
+    baselineModel: baseModel,
+  });
 
   const baseScore = baseEval.metrics?.score ?? 0;
   const candScore = candEval.metrics?.score ?? 0;
   const scoreDelta = Number((candScore - baseScore).toFixed(6));
-  const regressed = scoreDelta < -tolerance;
+  const candidateFailedWhenBaselineQualified = Boolean(baseEval.qualified) && !candEval.qualified;
+  const regressed = scoreDelta < -tolerance || candidateFailedWhenBaselineQualified;
   const ok = policyViolations.length === 0 && !regressed && Boolean(candEval.qualified);
 
   return {
@@ -641,21 +1366,28 @@ export function comparePackages(options = {}) {
     baseline: {
       package_id: baseVal.package_id,
       version: baseVal.version,
+      candidate_digest: baseEval.candidate_digest,
+      qualified: baseEval.qualified,
       score: baseScore,
       run_id: baseEval.run_id,
     },
     candidate: {
       package_id: candVal.package_id,
       version: candVal.version,
+      candidate_digest: candEval.candidate_digest,
+      qualified: candEval.qualified,
       score: candScore,
       run_id: candEval.run_id,
+      failure_classification: candEval.failure_classification ?? [],
     },
+    digest_changed: baseEval.candidate_digest !== candEval.candidate_digest,
+    candidate_evaluation: candEval,
     score_delta: scoreDelta,
     regression_tolerance: tolerance,
     regressed,
     policy_violations: policyViolations,
     risk_tier: risk.risk_tier,
-    risk_reasons: risk.risk_reasons,
+    risk_reasons: risk.reasons,
     owner_gate_policy: ownerGatePolicy(risk.risk_tier),
   };
 }

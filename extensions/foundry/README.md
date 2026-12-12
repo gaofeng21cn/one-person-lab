@@ -1,5 +1,15 @@
 # OPL Foundry (`opl-foundry`)
 
+Run evaluations only on trusted packages. A `command` or `contribution_action`
+case executes project code in a temporary working directory with the caller's
+OS permissions. Verify its output with JSON and workspace file assertions.
+Failed executable checks block qualification independently of the score.
+The built-in evaluator reports one package containment check for
+`safety_boundaries`. Additional required coverage stays incomplete until
+executed. Local results carry `independent_review.status = not_run`.
+Comparison returns `candidate_evaluation` from the same run as the baseline
+comparison so callers can inspect failures without running the candidate twice.
+
 Official zero-dependency `opl.package.v2` extension providing dynamic `opl foundry` CLI workflows:
 
 - `opl foundry init <dir> --id <id> [--intent <agent|app|extension|channel>]`: Scaffold a compliant `opl.package.v2` package (`opl-package.json`, `README.md`, `skills/<id>/SKILL.md`, and for agents `agent/stages.json` + `eval/suite.json`).

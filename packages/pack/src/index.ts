@@ -307,7 +307,11 @@ export { initializePrivatePackageSourceStore, readConfiguredPrivatePackageHandle
 
 export {
   readAgentStageManifest,
+  selectAgentExecutionTrack,
+  type AgentExecutionTracks,
   type AgentStageDescriptor,
   type AgentStageReadFailure,
   type AgentStageReadResult,
+  type SelectAgentTrackInput,
+  type SelectedAgentTrackResult,
 } from './agent/stage-manifest.ts';
