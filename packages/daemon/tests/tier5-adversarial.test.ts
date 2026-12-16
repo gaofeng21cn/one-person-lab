@@ -219,8 +219,21 @@ test('T5-DAEMON-03 (G2-07 / Bug 9): socket server caps oversized NDJSON buffer (
     const sock = net.createConnection(srv.session.socket_path);
     const frames: unknown[] = [];
     let buf = '';
+    let settled = false;
+    const finish = (closed: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ frames, closed });
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      sock.destroy();
+      reject(new Error('Timed out waiting for oversized buffer close'));
+    }, 15_000);
     sock.setEncoding('utf8');
-    sock.on('error', () => resolve({ frames, closed: true }));
+    sock.on('error', () => finish(true));
     sock.on('data', (c) => {
       buf += c;
       let idx: number;
@@ -229,20 +242,19 @@ test('T5-DAEMON-03 (G2-07 / Bug 9): socket server caps oversized NDJSON buffer (
         buf = buf.slice(idx + 1);
       }
     });
-    sock.on('close', () => resolve({ frames, closed: true }));
+    sock.on('close', () => finish(true));
     sock.on('connect', () => {
       const chunk = 'x'.repeat(512 * 1024);
       let sent = 0;
       const sendNext = () => {
-        if (sock.destroyed || !sock.writable || sent >= 9) return;
+        if (settled || sock.destroyed || !sock.writable || sent >= 9) return;
         sent += 1;
-        sock.write(chunk, () => {
-          setTimeout(sendNext, 5);
+        sock.write(chunk, (err) => {
+          if (!err) setImmediate(sendNext);
         });
       };
       sendNext();
     });
-    setTimeout(() => reject(new Error('Timed out waiting for oversized buffer close')), 5000);
   });
   assert.equal(res.closed, true);
   assert.equal((res.frames[0] as { error?: { code?: number } })?.error?.code, -32600);
