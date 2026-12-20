@@ -19,7 +19,7 @@
     "dist"
   ],
   "dependencies": {
-    "@modelcontextprotocol/ext-apps": "2.0.4",
+    "@modelcontextprotocol/ext-apps": "2.1.0",
     "@modelcontextprotocol/server": "2.5.0",
     "@opl/connect": "2.0.0",
     "@opl/core": "2.0.0",
