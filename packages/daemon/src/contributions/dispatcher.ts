@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isExecutableFile, isRecord, mergePosixGuiFallbackPath, type ClientContext } from '@opl/core';
 import type { ConnectService } from '@opl/connect';
-import { isWithinDirectory, type ModuleOrCommandEntrypoint, type PackService } from '@opl/pack';
+import { isWithinDirectory, type InstalledPackageRecord, type ModuleOrCommandEntrypoint, type PackService } from '@opl/pack';
 import type { WorkspaceService } from '@opl/workspace';
 import { DaemonRpcError } from '../errors.ts';
 import { runModuleOrCommandEntrypoint } from '../utils/subprocess-esm.ts';
@@ -155,6 +155,39 @@ export function invokePackageEntrypoint(
     env,
     ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   });
+}
+
+export function buildPackageRuntimeEnv(
+  packService: PackService,
+  pkg: InstalledPackageRecord,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const depRoots: Record<string, string> = {};
+  const visited = new Set<string>([pkg.package_id]);
+  const queue = [...(pkg.manifest.dependencies?.packages ?? []).map((dep) => dep.id)];
+  while (queue.length > 0) {
+    const depId = queue.shift()!;
+    if (visited.has(depId)) continue;
+    visited.add(depId);
+    const installed = packService.inspect(depId);
+    if (!installed || !installed.enabled) continue;
+    depRoots[depId] = installed.install_path;
+    for (const next of installed.manifest.dependencies?.packages ?? []) {
+      if (!visited.has(next.id)) queue.push(next.id);
+    }
+  }
+  const env: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    OPL_PACKAGE_ID: pkg.package_id,
+    OPL_PACKAGE_ROOT: pkg.install_path,
+    OPL_STATE_DIR: packService.stateDir,
+    OPL_PACKAGES_ROOT: packService.packagesRoot,
+    OPL_PACKAGE_ROOTS_JSON: JSON.stringify(depRoots),
+  };
+  for (const [depId, depPath] of Object.entries(depRoots)) {
+    env[`OPL_DEP_ROOT_${depId.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`] = depPath;
+  }
+  return env;
 }
 
 function invokeHandler(root: string, handler: ModuleOrCommandEntrypoint, request: unknown, inherited?: NodeJS.ProcessEnv) {
@@ -321,7 +354,12 @@ export class ContributionDispatcher {
       ref: req.ref,
       input: context.input,
     };
-    const out = await invokeHandler(pkg.install_path, handler, request, context.env);
+    const out = await invokeHandler(
+      pkg.install_path,
+      handler,
+      request,
+      buildPackageRuntimeEnv(this.#packService, pkg, context.env),
+    );
 
     if (out && typeof out === 'object' && !Array.isArray(out)) {
       return out as Record<string, unknown>;
@@ -518,7 +556,12 @@ export class ContributionDispatcher {
       payload: context.input,
       dry_run: false,
     };
-    const response = await invokeHandler(pkg.install_path, handler, nativeRequest, context.env);
+    const response = await invokeHandler(
+      pkg.install_path,
+      handler,
+      nativeRequest,
+      buildPackageRuntimeEnv(this.#packService, pkg, context.env),
+    );
     // Direct SDK callers receive the Package's native result. The Studio action
     // additionally binds its declared receipt to the requested Package and ref.
     if (appAction || (isRecord(response) && response.schema_version !== undefined)) {

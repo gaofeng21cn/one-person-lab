@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isRecord } from '@opl/core';
 import { freeDiskBytes } from '@opl/pack';
-import { invokePackageEntrypoint } from '../contributions/dispatcher.ts';
+import { buildPackageRuntimeEnv, invokePackageEntrypoint } from '../contributions/dispatcher.ts';
 import { readAppPackageOperations } from '../contributions/package-operations.ts';
 import { DaemonRpcError } from '../errors.ts';
 import type { RpcHandler, SocketConnectionState } from '../server/socket-server.ts';
@@ -179,6 +179,7 @@ export async function executeAppPackageAction(
         : {}),
     };
     const response = await invokePackageEntrypoint(installed.install_path, profile.handler, requestPayload, {
+      env: buildPackageRuntimeEnv(runtime.packService, installed),
       timeoutMs: SUPPLEMENTAL_HANDLER_TIMEOUT_MS,
     });
     if (isRecord(response) && response.ok === false) {

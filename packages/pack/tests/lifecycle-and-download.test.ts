@@ -576,6 +576,28 @@ test('PackService SQLite lifecycle: install, update invalidating Connect grants,
     });
     assert.equal(depOk.package.package_id, 'dep-consumer');
 
+    // Reverse-dependency uninstall guard blocks removing an in-use required dependency unless forced.
+    await assert.rejects(
+      () => pack.uninstall({ packageId: 'pkg-a', clientContext: trustedApp }),
+      (err: unknown) =>
+        err instanceof PackError
+        && err.code === 'PACK_DEPENDENCY_IN_USE'
+        && Array.isArray(err.details.required_by)
+        && err.details.required_by.includes('dep-consumer'),
+    );
+    assert.ok(pack.inspect('pkg-a'));
+    await pack.uninstall({ packageId: 'dep-consumer', clientContext: trustedApp });
+    await pack.uninstall({ packageId: 'pkg-a', clientContext: trustedApp });
+    assert.equal(pack.inspect('pkg-a'), null);
+
+    // Reinstall pair and confirm force: true bypasses the guard.
+    await pack.install({ source: { kind: 'local_dir', path: pkgADir }, clientContext: trustedApp });
+    await pack.install({ source: { kind: 'local_dir', path: depConsumerDir }, clientContext: trustedApp });
+    await pack.uninstall({ packageId: 'pkg-a', force: true, clientContext: trustedApp });
+    assert.equal(pack.inspect('pkg-a'), null);
+    await pack.uninstall({ packageId: 'dep-consumer', clientContext: trustedApp });
+    await pack.install({ source: { kind: 'local_dir', path: pkgADir }, clientContext: trustedApp });
+
     // 5. npm SRI integrity + expected_digest enforcement
     const npmSrcDir = path.join(tmpDir, 'npm-src');
     const npmTgzPath = path.join(tmpDir, 'npm-pkg.tgz');

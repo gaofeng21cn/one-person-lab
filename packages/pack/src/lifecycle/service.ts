@@ -962,18 +962,22 @@ export class PackService {
 
   async uninstall(input: {
     readonly packageId: string;
+    readonly force?: boolean;
     readonly clientContext?: ClientContext;
   }): Promise<UninstallPackageResult> {
     assertTrustedIfProvided(input.clientContext, 'pack.uninstall');
     const release = await this.acquirePackageMutation(input.packageId);
     try {
-      return await this.uninstallInstalledPackage(input.packageId);
+      return await this.uninstallInstalledPackage(input.packageId, { force: input.force === true });
     } finally {
       release();
     }
   }
 
-  private async uninstallInstalledPackage(packageId: string): Promise<UninstallPackageResult> {
+  private async uninstallInstalledPackage(
+    packageId: string,
+    options?: { readonly force?: boolean },
+  ): Promise<UninstallPackageResult> {
     const existing = this.store.getInstalledPackage(packageId);
     if (!existing) {
       throw new PackError('PACK_NOT_FOUND', `Package '${packageId}' is not installed.`);
@@ -981,6 +985,26 @@ export class PackService {
 
     if (existing.origin === 'external') {
       throw new PackError('INVALID_INPUT', `Uninstall '${packageId}' through its Codex marketplace, then refresh Package discovery.`);
+    }
+
+    if (!options?.force) {
+      const dependents = this.store
+        .listInstalledPackages()
+        .filter((other) => {
+          if (other.package_id === packageId) return false;
+          return (other.manifest.dependencies?.packages ?? []).some(
+            (dep) => dep.optional !== true && dep.presence !== 'optional' && dep.id === packageId,
+          );
+        })
+        .map((other) => other.package_id)
+        .sort();
+      if (dependents.length > 0) {
+        throw new PackError(
+          'PACK_DEPENDENCY_IN_USE',
+          `Cannot uninstall '${packageId}' because installed package(s) require it: ${dependents.join(', ')}.`,
+          { package_id: packageId, required_by: dependents },
+        );
+      }
     }
 
     const opId = newId('packop');

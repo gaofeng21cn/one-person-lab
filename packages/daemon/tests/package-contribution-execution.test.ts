@@ -204,3 +204,48 @@ test('Python contributions import the bundled SDK', async t => {
   assert.equal(observation.pythonpath, [path.join(observation.root, 'src'), inheritedPath].join(path.delimiter));
   assert.equal(observation.request.ref, 'owner.read');
 });
+
+test('Contribution handlers receive installed dependency root env vars', async (t) => {
+  const sandbox = createDaemonSandbox();
+  t.after(() => sandbox.cleanup());
+  await sandbox.startInProcess();
+  const rpc = await connectTestRpc(sandbox.sessionPath);
+  t.after(() => rpc.close());
+  const label = { 'en-US': 'Env', 'zh-CN': '环境' };
+  const depDir = writeMinimalV2Package(path.join(sandbox.root, 'dep-engine'), { id: 'dep-engine' });
+  const consumerDir = writeMinimalV2Package(path.join(sandbox.root, 'thin-consumer'), {
+    id: 'thin-consumer',
+    intent: 'app',
+    extraManifest: {
+      dependencies: { packages: [{ id: 'dep-engine', presence: 'required' }] },
+      provides: { contribution_handler: { kind: 'cli', argv: ['node', './env.mjs'] } },
+      ui: {
+        declarative: {
+          views: [{
+            id: 'env.view', view_type: 'list_detail', slot: 'runtime.detail', title: label, data_ref: 'env.read',
+            actions: [],
+          }],
+        },
+      },
+    },
+  });
+  fs.writeFileSync(path.join(consumerDir, 'env.mjs'), [
+    'const roots = JSON.parse(process.env.OPL_PACKAGE_ROOTS_JSON || "{}");',
+    'console.log(JSON.stringify({',
+    '  pkgId: process.env.OPL_PACKAGE_ID,',
+    '  pkgRoot: process.env.OPL_PACKAGE_ROOT,',
+    '  packagesRoot: process.env.OPL_PACKAGES_ROOT,',
+    '  depRootEnv: process.env.OPL_DEP_ROOT_DEP_ENGINE,',
+    '  roots,',
+    '}));',
+  ].join('\n'));
+  const depInstalled = await rpc.call('pack.install', { source: { kind: 'local_dir', path: depDir }, sync_codex: false }) as any;
+  const consumerInstalled = await rpc.call('pack.install', { source: { kind: 'local_dir', path: consumerDir }, sync_codex: false }) as any;
+  const resp = await rpc.call('app.contribution.read', { package_id: 'thin-consumer', ref: 'env.read', input: {} }) as any;
+  const obs = resp.result ?? resp;
+  assert.equal(obs.pkgId, 'thin-consumer');
+  assert.equal(obs.pkgRoot, consumerInstalled.package.install_path);
+  assert.equal(obs.packagesRoot, path.join(sandbox.stateDir, 'packages'));
+  assert.equal(obs.depRootEnv, depInstalled.package.install_path);
+  assert.equal(obs.roots['dep-engine'], depInstalled.package.install_path);
+});
