@@ -255,7 +255,12 @@ export function registerPackRoutes(handlers: Map<string, RpcHandler>, runtime: D
     if (!packageId) {
       throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'pack.uninstall requires package_id.');
     }
-    const res = await runtime.packService.uninstall({ packageId, clientContext: ctx });
+    const force = pickBoolean(params, 'force') === true;
+    const res = await runtime.packService.uninstall({
+      packageId,
+      ...(force ? { force: true } : {}),
+      clientContext: ctx,
+    });
     runtime.syncDeclaredProviders();
     runtime.appStateCache.invalidate();
     return res;
