@@ -26,6 +26,8 @@ function parseOptions(argv) {
     anonymous: false,
     requireAnonymousDenied: false,
     allowPackageManifestProjectionDrift: false,
+    retryAttempts: null,
+    retryDelayMs: null,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
@@ -57,7 +59,19 @@ function parseOptions(argv) {
     else if (token === '--source-url') options.sourceUrl = value;
     else if (token === '--layer') options.layers.push(value);
     else if (token === '--expected-digest') options.expectedDigest = value;
-    else throw new Error(`Unknown argument: ${token}`);
+    else if (token === '--retry-attempts') {
+      const parsed = Number(value);
+      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 20) {
+        throw new Error(`Invalid --retry-attempts value: ${value}`);
+      }
+      options.retryAttempts = parsed;
+    } else if (token === '--retry-delay-ms') {
+      const parsed = Number(value);
+      if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 60_000) {
+        throw new Error(`Invalid --retry-delay-ms value: ${value}`);
+      }
+      options.retryDelayMs = parsed;
+    } else throw new Error(`Unknown argument: ${token}`);
   }
   if (!options.ref || !options.artifactType || !options.sourceUrl || (!options.digestOnly && options.layers.length === 0)) {
     throw new Error('Usage: oci-publication-preflight.mjs --ref <oci-ref> --artifact-type <media-type> --source-url <url> [--layer <path=media-type> ... | --digest-only] [--allow-package-manifest-projection-drift] [--verify-only --expected-digest <sha256:digest> --anonymous]');
@@ -75,6 +89,9 @@ function parseOptions(argv) {
     && (options.digestOnly || options.artifactType !== PACKAGE_ARTIFACT_TYPE)) {
     throw new Error('--allow-package-manifest-projection-drift requires Package layers and cannot be combined with --digest-only');
   }
+  const verifyReadback = options.verifyOnly && Boolean(options.expectedDigest);
+  options.retryAttempts = options.retryAttempts ?? (verifyReadback ? 5 : 1);
+  options.retryDelayMs = options.retryDelayMs ?? (verifyReadback ? 2500 : 0);
   return options;
 }
 
@@ -250,20 +267,56 @@ function assertRemoteMatches(remote, options, layers, registryConfig = '') {
   return { digest, layers: actualLayers, packageManifestProjectionEquivalent };
 }
 
+function sleepMs(delayMs) {
+  if (delayMs <= 0) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
+}
+
+function isRetryableReadbackError(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes('Immutable OCI tag mutation rejected')
+    || message.includes('OCI digest readback mismatch')
+    || /^OCI artifact is not (?:anonymously|authenticated) readable at /.test(message);
+}
+
+function verifyAttempt(options, layers, anonymousConfigPath) {
+  const remote = fetchRemote(options.ref, anonymousConfigPath);
+  if (remote.inaccessible && !remote.missing) {
+    throw new Error(`OCI artifact access failed at ${options.ref}`);
+  }
+  if (remote.missing) {
+    if (options.verifyOnly || options.anonymous) {
+      throw new Error(`OCI artifact is not ${options.anonymous ? 'anonymously' : 'authenticated'} readable at ${options.ref}`);
+    }
+    return { absent: true };
+  }
+  return {
+    absent: false,
+    matched: assertRemoteMatches(remote, options, layers, anonymousConfigPath),
+  };
+}
+
 function main() {
   const options = parseOptions(process.argv.slice(2));
   const layers = expectedLayers(options.layers);
   let anonymousConfig = null;
   try {
     if (options.anonymous) anonymousConfig = anonymousRegistryConfig();
-    const remote = fetchRemote(options.ref, anonymousConfig?.configPath ?? '');
-    if (remote.inaccessible && !remote.missing) {
-      throw new Error(`OCI artifact access failed at ${options.ref}`);
-    }
-    if (remote.missing) {
-      if (options.verifyOnly || options.anonymous) {
-        throw new Error(`OCI artifact is not ${options.anonymous ? 'anonymously' : 'authenticated'} readable at ${options.ref}`);
+    let outcome;
+    for (let attempt = 1; attempt <= options.retryAttempts; attempt += 1) {
+      try {
+        outcome = verifyAttempt(options, layers, anonymousConfig?.configPath ?? '');
+        break;
+      } catch (error) {
+        if (attempt >= options.retryAttempts || !options.verifyOnly || !isRetryableReadbackError(error)) {
+          throw error;
+        }
+        const delayMs = attempt * options.retryDelayMs;
+        console.error(`Transient OCI readback lag for ${options.ref} (attempt ${attempt}/${options.retryAttempts}): ${error instanceof Error ? error.message : String(error)}; retrying in ${delayMs}ms`);
+        sleepMs(delayMs);
       }
+    }
+    if (outcome.absent) {
       console.log(JSON.stringify({
         status: 'absent_publish_required',
         action: 'publish',
@@ -274,7 +327,7 @@ function main() {
       }));
       return;
     }
-    const matched = assertRemoteMatches(remote, options, layers, anonymousConfig?.configPath ?? '');
+    const { matched } = outcome;
     if (options.requireAnonymousDenied) {
       anonymousConfig = anonymousRegistryConfig();
       const anonymousRemote = fetchRemote(options.ref, anonymousConfig.configPath);
