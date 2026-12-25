@@ -144,6 +144,7 @@ jobs:
       - name: Compare independent Package fingerprints
         env:
           GH_TOKEN: ${{ steps.sync-publisher-token.outputs.token || github.token }}
+          GHCR_READ_TOKEN: ${{ github.token }}
           SELECTED_PACKAGE: ${{ inputs.package_id }}
           OPL_FAMILY_OWNER: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}
         run: |

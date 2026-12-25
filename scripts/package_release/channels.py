@@ -1,11 +1,47 @@
 """Read Package channel fingerprints without treating permission denial as absence."""
 from __future__ import annotations
-import json
+import base64
 import hashlib
+import json
+import os
 import urllib.error
 import urllib.parse
 import urllib.request
 from .common import ReleaseError, gh, request_id, slug, version_tuple
+
+
+def _registry_error_codes(detail: str) -> set[str]:
+    try:
+        return {x['code'] for x in json.loads(detail).get('errors', []) if isinstance(x, dict) and 'code' in x}
+    except ValueError:
+        return set()
+
+
+def _verify_absent_with_registry_token(repo: str, owner: str, get_fn) -> bool:
+    """Distinguish never-created GHCR packages from private packages on anonymous HTTP 403."""
+    read_token = (os.environ.get('GHCR_READ_TOKEN') or os.environ.get('GITHUB_TOKEN') or '').strip()
+    if not read_token:
+        return False
+    basic = base64.b64encode(f'{owner}:{read_token}'.encode('utf-8')).decode('ascii')
+    token_url = 'https://ghcr.io/token?' + urllib.parse.urlencode({'service': 'ghcr.io', 'scope': f'repository:{repo}:pull'})
+    try:
+        _, token_body = get_fn(token_url, {'Authorization': f'Basic {basic}'})
+        bearer = json.loads(token_body).get('token')
+        if not isinstance(bearer, str) or not bearer:
+            return False
+        headers = {
+            'Authorization': 'Bearer ' + bearer,
+            'Accept': 'application/vnd.oci.image.manifest.v1+json',
+        }
+        get_fn(f'https://ghcr.io/v2/{repo}/manifests/latest-stable', headers)
+    except urllib.error.HTTPError as auth_exc:
+        detail = auth_exc.read().decode(errors='replace')
+        if auth_exc.code == 404 and _registry_error_codes(detail).intersection({'NAME_UNKNOWN', 'MANIFEST_UNKNOWN'}):
+            return True
+        return False
+    except (urllib.error.URLError, ValueError, KeyError):
+        return False
+    raise ReleaseError('Public registry read failed (HTTP 403); package exists in registry without public access')
 
 
 def public_channel(package_id, owner):
@@ -38,14 +74,17 @@ def public_channel(package_id, owner):
                                 'owner_source_commit': payload['source_commit']}}
     except urllib.error.HTTPError as exc:
         # Only the authenticated public registry's explicit name/manifest absence is absence.
-        detail = exc.read().decode()
         try:
-            codes = {x['code'] for x in json.loads(detail).get('errors', [])}
-        except ValueError:
-            codes = set()
-        if exc.code == 404 and codes.intersection({'NAME_UNKNOWN', 'MANIFEST_UNKNOWN'}):
+            detail = exc.read().decode(errors='replace')
+            codes = _registry_error_codes(detail)
+            code = exc.code
+        finally:
+            exc.close()
+        if code == 404 and codes.intersection({'NAME_UNKNOWN', 'MANIFEST_UNKNOWN'}):
             return {'status': 'absent', 'digest': None, 'fingerprint': None}
-        raise ReleaseError(f'Public registry read failed (HTTP {exc.code}); absence is unverified') from exc
+        if code == 403 and _verify_absent_with_registry_token(repo, owner, get):
+            return {'status': 'absent', 'digest': None, 'fingerprint': None}
+        raise ReleaseError(f'Public registry read failed (HTTP {code}); absence is unverified') from exc
 
 
 def publication_entry(package_id, manifest, fingerprint, predecessor, framework_commit):
