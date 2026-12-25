@@ -247,3 +247,73 @@ class V2PackageChannelTests(unittest.TestCase):
             'regressed': 'version_regression',
             'empty_bump': 'version_change_without_content_change',
         })
+
+    def test_public_channel_distinguishes_uncreated_public_package(self):
+        import io
+        import urllib.error
+
+        def http_error(url, code, body_dict):
+            raw = json.dumps(body_dict).encode('utf-8')
+            return urllib.error.HTTPError(url, code, 'err', {}, io.BytesIO(raw))
+
+        class FakeResponse:
+            def __init__(self, body_bytes, headers=None):
+                self._body = body_bytes
+                self.headers = headers or {}
+
+            def read(self):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        # 1. Anonymous 403 without GHCR_READ_TOKEN fails closed
+        with patch.dict(channels.os.environ, {'GHCR_READ_TOKEN': '', 'GITHUB_TOKEN': ''}, clear=False), \
+             patch.object(channels.urllib.request, 'urlopen', side_effect=lambda req, timeout=30: (_ for _ in ()).throw(http_error(req.full_url, 403, {'errors': [{'code': 'DENIED'}]}))):
+            with self.assertRaisesRegex(ReleaseError, r'HTTP 403.*absence is unverified'):
+                channels.public_channel('brand-new-pkg', 'gaofeng21cn')
+
+        # 2. Anonymous 403 + authenticated GHCR 404 NAME_UNKNOWN -> verified absent
+        def urlopen_uncreated(req, timeout=30):
+            auth = req.get_header('Authorization') or ''
+            if not auth:
+                raise http_error(req.full_url, 403, {'errors': [{'code': 'DENIED'}]})
+            if auth.startswith('Basic '):
+                return FakeResponse(b'{"token":"scoped-read-token"}')
+            raise http_error(req.full_url, 404, {'errors': [{'code': 'NAME_UNKNOWN'}]})
+
+        with patch.dict(channels.os.environ, {'GHCR_READ_TOKEN': 'test_read_packages_token'}, clear=False), \
+             patch.object(channels.urllib.request, 'urlopen', side_effect=urlopen_uncreated):
+            self.assertEqual(
+                channels.public_channel('brand-new-pkg', 'gaofeng21cn'),
+                {'status': 'absent', 'digest': None, 'fingerprint': None},
+            )
+
+        # 3. Anonymous 403 + authenticated GHCR 200 (private package exists!) -> fails closed
+        def urlopen_private_exists(req, timeout=30):
+            auth = req.get_header('Authorization') or ''
+            if not auth:
+                raise http_error(req.full_url, 403, {'errors': [{'code': 'DENIED'}]})
+            if auth.startswith('Basic '):
+                return FakeResponse(b'{"token":"scoped-read-token"}')
+            return FakeResponse(b'{"schemaVersion":2}')
+
+        with patch.dict(channels.os.environ, {'GHCR_READ_TOKEN': 'test_read_packages_token'}, clear=False), \
+             patch.object(channels.urllib.request, 'urlopen', side_effect=urlopen_private_exists):
+            with self.assertRaisesRegex(ReleaseError, r'HTTP 403.*without public access'):
+                channels.public_channel('private-pkg', 'gaofeng21cn')
+
+        # 4. Anonymous 403 + authenticated GHCR 403 -> fails closed
+        def urlopen_still_denied(req, timeout=30):
+            auth = req.get_header('Authorization') or ''
+            if auth.startswith('Basic '):
+                return FakeResponse(b'{"token":"scoped-read-token"}')
+            raise http_error(req.full_url, 403, {'errors': [{'code': 'DENIED'}]})
+
+        with patch.dict(channels.os.environ, {'GHCR_READ_TOKEN': 'test_no_pkg_scope'}, clear=False), \
+             patch.object(channels.urllib.request, 'urlopen', side_effect=urlopen_still_denied):
+            with self.assertRaisesRegex(ReleaseError, r'HTTP 403.*absence is unverified'):
+                channels.public_channel('ambiguous-pkg', 'gaofeng21cn')
