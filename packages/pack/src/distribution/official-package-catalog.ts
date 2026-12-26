@@ -5,7 +5,7 @@ import semver from 'semver';
 import { isRecord, txImmediate, type SqliteDb } from '@opl/core';
 import { PackError } from '../errors.ts';
 import { KebabIdSchema } from '../manifest/schema.ts';
-import { effectiveMirrorOrigin } from './mirror.ts';
+import { effectiveCompliantMirrorOrigins } from './mirror.ts';
 import { packageRegistryNamespace, parseOciRef, sha256File } from './registry-client.ts';
 import { privateSourceOwner } from './private-package-source-store.ts';
 import type { InstallSourceSpec } from '../types.ts';
@@ -178,13 +178,14 @@ export async function readOfficialCatalogSelection(options: OfficialPackageCatal
   let responseEtag: string | null = null;
   let responseSource: 'mirror' | 'upstream' | null = null;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const mirrorOrigin = effectiveMirrorOrigin({
+  const mirrorOrigins = effectiveCompliantMirrorOrigins({
     mirrorOrigin: options.mirrorOrigin,
     env: options.env,
     hasCustomFetch: Boolean(options.fetchImpl && options.fetchImpl !== fetch),
   });
   try {
-    if (mirrorOrigin) {
+    for (const mirrorOrigin of mirrorOrigins) {
+      if (online) break;
       try {
         const headers = cached?.etag && cached.etagSource === 'mirror'
           ? { 'If-None-Match': cached.etag }
@@ -413,12 +414,12 @@ export async function readOfficialV2Source(
 ) {
   const release = selectedV2Release(entry);
   if (!release) return null;
-  const mirrorOrigin = effectiveMirrorOrigin({
+  const mirrorOrigins = effectiveCompliantMirrorOrigins({
     mirrorOrigin: options?.mirrorOrigin,
     env: options?.env,
     hasCustomFetch: fetchImpl !== fetch,
   });
-  if (mirrorOrigin) {
+  for (const mirrorOrigin of mirrorOrigins) {
     try {
       const mirrorRes = await fetchImpl(`${mirrorOrigin}/catalog/packages/${release.path}`, {
         signal: catalogSignal(10_000, signal),

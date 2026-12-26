@@ -203,6 +203,7 @@ export {
   rankDownloadSources,
   resolveMirrorToolArtifact,
   resolveRuntimeMirrorBaseUrl,
+  resolveRuntimeMirrorBaseUrls,
   streamVerifiedDownload,
   streamVerifiedDownloadFromSources,
   type DownloadSourceSpec,

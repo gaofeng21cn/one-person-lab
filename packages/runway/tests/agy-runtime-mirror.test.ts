@@ -14,7 +14,9 @@ import {
   importAgyRuntime,
   managedAgyBinary,
   resolveRuntimeMirrorBaseUrl,
+  resolveRuntimeMirrorBaseUrls,
   resolveMirrorToolArtifact,
+  fetchRuntimeMirrorManifest,
 } from '../src/index.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -87,8 +89,11 @@ test('buildAgyGatewayEnv and buildAgyEphemeralSettingsPayload enforce determinis
   assert.deepEqual(apiKeySettings, { modelProvider: 'gemini' });
 
   assert.equal(resolveRuntimeMirrorBaseUrl({ OPL_DL_MIRROR_DISABLED: '1' }), null);
+  assert.deepEqual(resolveRuntimeMirrorBaseUrls({ OPL_DL_MIRROR_DISABLED: '1' }), []);
+  assert.deepEqual(resolveRuntimeMirrorBaseUrls({}), ['https://dl.medopl.cn', 'https://dl.medopl.com']);
+  assert.deepEqual(resolveRuntimeMirrorBaseUrls({ OPL_DL_MIRROR_BASE_URL: 'https://mirror.example/' }), ['https://mirror.example']);
   const defaultMirror = resolveRuntimeMirrorBaseUrl({});
-  assert.ok(defaultMirror && defaultMirror.startsWith('https://dl.'));
+  assert.equal(defaultMirror, 'https://dl.medopl.cn');
 });
 
 test('resolveMirrorToolArtifact resolves optional per-platform tools and fails open', async () => {
@@ -262,4 +267,21 @@ test('ensureAgyRuntime verifies SHA-256 on mirror stream and importAgyRuntime im
   assert.equal(upstreamImported.status, 'installed');
   assert.equal(upstreamImported.version, '1.5.17');
   assert.equal(fs.existsSync(managedAgyBinary(env)), true);
+});
+
+test('fetchRuntimeMirrorManifest falls back from dl.medopl.cn to dl.medopl.com', async () => {
+  const seen: string[] = [];
+  const res = await fetchRuntimeMirrorManifest({}, async (input) => {
+    const url = String(input);
+    seen.push(url);
+    if (url.startsWith('https://dl.medopl.cn/')) {
+      return new Response('unavailable', { status: 503 });
+    }
+    return Response.json({ schema: 'opl_runtime_deps_mirror_manifest.v1' });
+  });
+  assert.equal(res?.mirrorBase, 'https://dl.medopl.com');
+  assert.deepEqual(seen, [
+    'https://dl.medopl.cn/runtime-deps/manifest.json',
+    'https://dl.medopl.com/runtime-deps/manifest.json',
+  ]);
 });
