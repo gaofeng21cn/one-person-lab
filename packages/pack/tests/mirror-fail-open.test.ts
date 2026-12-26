@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  DEFAULT_OPL_CN_MIRROR_ORIGIN,
   DEFAULT_OPL_MIRROR_ORIGIN,
+  effectiveCompliantMirrorOrigins,
   isPublicMirroredOciRepo,
   readOplChannelManifest,
   resolveOplChannelManifestUrls,
@@ -70,6 +72,18 @@ const sampleIndex = {
 
 test('mirror helper defaults, opt-outs, and strict public repository scope', () => {
   assert.equal(resolveOplMirrorOrigin({}), DEFAULT_OPL_MIRROR_ORIGIN);
+  assert.deepEqual(
+    effectiveCompliantMirrorOrigins({ env: {}, hasCustomFetch: false }),
+    [DEFAULT_OPL_CN_MIRROR_ORIGIN, DEFAULT_OPL_MIRROR_ORIGIN],
+  );
+  assert.deepEqual(
+    effectiveCompliantMirrorOrigins({ env: { OPL_MIRROR_BASE_URL: 'off' }, hasCustomFetch: false }),
+    [],
+  );
+  const defaultChannelUrls = resolveOplChannelManifestUrls('stable', { env: {}, hasCustomFetch: false });
+  assert.equal(defaultChannelUrls.length, 3);
+  assert.equal(defaultChannelUrls[0], `${DEFAULT_OPL_CN_MIRROR_ORIGIN}/channels/stable/manifest.json`);
+  assert.equal(defaultChannelUrls[1], `${DEFAULT_OPL_MIRROR_ORIGIN}/channels/stable/manifest.json`);
   assert.equal(resolveOplMirrorOrigin({ OPL_MIRROR_BASE_URL: 'off' }), null);
   assert.equal(resolveOplMirrorOrigin({ OPL_MIRROR_BASE_URL: 'direct' }), null);
   assert.equal(resolveOplMirrorOrigin({ OPL_MIRROR_BASE_URL: 'https://dl2.medopl.com/' }), 'https://dl2.medopl.com');

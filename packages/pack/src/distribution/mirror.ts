@@ -1,4 +1,9 @@
 export const DEFAULT_OPL_MIRROR_ORIGIN = 'https://dl.medopl.com';
+export const DEFAULT_OPL_CN_MIRROR_ORIGIN = 'https://dl.medopl.cn';
+export const DEFAULT_COMPLIANT_OPL_MIRROR_ORIGINS = [
+  DEFAULT_OPL_CN_MIRROR_ORIGIN,
+  DEFAULT_OPL_MIRROR_ORIGIN,
+] as const;
 
 const DISABLED_MIRROR_VALUES = new Set(['off', 'none', 'direct', 'false', '0']);
 const PUBLIC_MIRRORED_OCI_REPO_RE =
@@ -51,6 +56,35 @@ export function effectiveMirrorOrigin(options: {
   return resolveOplMirrorOrigin(env);
 }
 
+/**
+ * Return compliant mirror origins (CN edge first, HK fallback) for non-GHCR assets
+ * (channels, catalog, scripts). GHCR OCI pulls must continue using effectiveMirrorOrigin().
+ */
+export function effectiveCompliantMirrorOrigins(options: {
+  readonly mirrorOrigin?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly hasCustomFetch: boolean;
+}): string[] {
+  const env = options.env ?? process.env;
+  if (options.mirrorOrigin !== undefined) {
+    if (!options.mirrorOrigin) return [];
+    const trimmed = options.mirrorOrigin.trim();
+    if (!trimmed || DISABLED_MIRROR_VALUES.has(trimmed.toLowerCase())) return [];
+    const valid = validateMirrorOrigin(trimmed, env);
+    return valid ? [valid] : [];
+  }
+  const explicitEnv = (options.env?.OPL_MIRROR_BASE_URL ?? process.env.OPL_MIRROR_BASE_URL)?.trim();
+  if (explicitEnv !== undefined && explicitEnv !== '') {
+    if (DISABLED_MIRROR_VALUES.has(explicitEnv.toLowerCase())) return [];
+    const valid = validateMirrorOrigin(explicitEnv, env);
+    return valid ? [valid] : [];
+  }
+  if (options.hasCustomFetch) {
+    return [];
+  }
+  return [...DEFAULT_COMPLIANT_OPL_MIRROR_ORIGINS];
+}
+
 /** Restrict GHCR mirror routing strictly to anonymous public OPL repositories. */
 export function isPublicMirroredOciRepo(
   registry: string,
@@ -90,7 +124,7 @@ export interface OplChannelManifest {
   readonly catalog_snapshot: Record<string, unknown>;
 }
 
-/** Return ordered [mirror?, githubRaw] candidate URLs for a channel manifest. */
+/** Return ordered [...mirrors, githubRaw] candidate URLs for a channel manifest. */
 export function resolveOplChannelManifestUrls(
   channel: OplUpdateChannel,
   options: {
@@ -102,13 +136,13 @@ export function resolveOplChannelManifestUrls(
   if (channel !== 'stable' && channel !== 'canary') {
     throw new Error(`Unsupported OPL update channel: ${String(channel)}`);
   }
-  const mirror = effectiveMirrorOrigin({
+  const mirrors = effectiveCompliantMirrorOrigins({
     mirrorOrigin: options.mirrorOrigin,
     env: options.env,
     hasCustomFetch: Boolean(options.hasCustomFetch),
   });
   const githubUrl = `${DEFAULT_OPL_CHANNELS_GITHUB_BASE}/${channel}/manifest.json`;
-  return mirror ? [`${mirror}/channels/${channel}/manifest.json`, githubUrl] : [githubUrl];
+  return [...mirrors.map((mirror) => `${mirror}/channels/${channel}/manifest.json`), githubUrl];
 }
 
 function isValidChannelManifest(raw: unknown, expectedChannel: OplUpdateChannel): raw is OplChannelManifest {

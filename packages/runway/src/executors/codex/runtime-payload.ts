@@ -5,7 +5,7 @@ import { compareLooseSemver } from '../engine-preferences.ts';
 import {
   DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
   fetchMirrorJson,
-  resolveRuntimeMirrorBaseUrl,
+  resolveRuntimeMirrorBaseUrls,
   streamVerifiedDownload,
   streamVerifiedDownloadFromSources,
 } from '../runtime-mirror.ts';
@@ -169,20 +169,50 @@ export async function resolveCodexTarballNewestWins(
   env: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ResolvedCodexTarball> {
-  const mirrorBase = resolveRuntimeMirrorBaseUrl(env);
+  const mirrorBases = resolveRuntimeMirrorBaseUrls(env);
+  const mirrorBase = mirrorBases[0] ?? null;
   const selector = version ?? 'latest';
 
-  if (!mirrorBase) {
+  if (mirrorBases.length === 0) {
     return fetchOfficialNpmTarball(version, null, fetchImpl, 15_000);
   }
 
-  const mirrorPromise = fetchMirrorJson<{
-    version?: string;
-    dist?: { tarball?: string; integrity?: string };
-  }>(`${mirrorBase}/runtime-deps/npm/@openai/codex/${selector}`, {
-    timeoutMs: DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
-    fetchImpl,
-  }).then((meta) => validateNpmMeta(meta, mirrorBase, 'mirror'));
+  const fetchMirrorMeta = async (base: string, signal?: AbortSignal) => {
+    const meta = await fetchMirrorJson<{
+      version?: string;
+      dist?: { tarball?: string; integrity?: string };
+    }>(`${base}/runtime-deps/npm/@openai/codex/${selector}`, {
+      timeoutMs: DEFAULT_MIRROR_CONNECT_TIMEOUT_MS,
+      fetchImpl,
+      signal,
+    });
+    const validated = validateNpmMeta(meta, base, 'mirror');
+    if (!validated) throw new Error(`Invalid Codex mirror metadata from ${base}`);
+    return validated;
+  };
+
+  const mirrorPromise = (async () => {
+    if (mirrorBases.length === 1) {
+      return fetchMirrorMeta(mirrorBases[0]!);
+    }
+    if (fetchImpl === fetch) {
+      const raceController = new AbortController();
+      try {
+        return await Promise.any(mirrorBases.map((base) => fetchMirrorMeta(base, raceController.signal)));
+      } finally {
+        raceController.abort();
+      }
+    }
+    let lastError: unknown;
+    for (const base of mirrorBases) {
+      try {
+        return await fetchMirrorMeta(base);
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('Failed to fetch Codex mirror metadata.');
+  })();
 
   // When resolving a pinned platform version (e.g. 0.174.0-darwin-arm64), we already picked the
   // winning version; only race upstream on unpinned ('latest') or if mirror fails.

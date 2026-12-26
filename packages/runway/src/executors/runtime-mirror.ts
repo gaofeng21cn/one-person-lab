@@ -64,20 +64,33 @@ export interface RuntimeDepsMirrorManifest {
   readonly tools?: Record<string, MirrorToolManifest>;
 }
 
-export function resolveRuntimeMirrorBaseUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+export const DEFAULT_CN_RUNTIME_MIRROR_BASE_URL = 'https://dl.medopl.cn';
+export const DEFAULT_HK_RUNTIME_MIRROR_BASE_URL = 'https://dl.medopl.com';
+export const DEFAULT_RUNTIME_MIRROR_BASE_URLS = [
+  DEFAULT_CN_RUNTIME_MIRROR_BASE_URL,
+  DEFAULT_HK_RUNTIME_MIRROR_BASE_URL,
+] as const;
+
+export function resolveRuntimeMirrorBaseUrls(env: NodeJS.ProcessEnv = process.env): string[] {
   const disabled = env.OPL_DL_MIRROR_DISABLED?.trim();
   if (disabled === '1' || disabled?.toLowerCase() === 'true') {
-    return null;
+    return [];
   }
   const explicit = env.OPL_DL_MIRROR_BASE_URL?.trim();
-  const raw = explicit || 'https://dl.medopl.com';
-  try {
-    const parsed = new URL(raw);
-    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) return null;
-    return raw.replace(/\/+$/, '');
-  } catch {
-    return null;
+  if (explicit) {
+    try {
+      const parsed = new URL(explicit);
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) return [];
+      return [explicit.replace(/\/+$/, '')];
+    } catch {
+      return [];
+    }
   }
+  return [...DEFAULT_RUNTIME_MIRROR_BASE_URLS];
+}
+
+export function resolveRuntimeMirrorBaseUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+  return resolveRuntimeMirrorBaseUrls(env)[0] ?? null;
 }
 
 export async function fetchMirrorJson<T>(
@@ -85,13 +98,16 @@ export async function fetchMirrorJson<T>(
   options: {
     readonly timeoutMs?: number;
     readonly fetchImpl?: typeof fetch;
+    readonly signal?: AbortSignal;
   } = {},
 ): Promise<T> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_MIRROR_CONNECT_TIMEOUT_MS;
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
   const response = await fetchImpl(url, {
     headers: { Accept: 'application/json' },
-    signal: AbortSignal.timeout(timeoutMs),
+    signal,
   });
   if (!response.ok) {
     throw new Error(`Mirror metadata HTTP ${response.status} from ${url}`);
@@ -103,16 +119,40 @@ export async function fetchRuntimeMirrorManifest(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ mirrorBase: string; manifest: RuntimeDepsMirrorManifest } | null> {
-  const mirrorBase = resolveRuntimeMirrorBaseUrl(env);
-  if (!mirrorBase) return null;
-  const manifest = await fetchMirrorJson<RuntimeDepsMirrorManifest>(
-    `${mirrorBase}/runtime-deps/manifest.json`,
-    { timeoutMs: DEFAULT_MIRROR_CONNECT_TIMEOUT_MS, fetchImpl },
-  );
-  if (manifest?.schema !== 'opl_runtime_deps_mirror_manifest.v1') {
-    throw new Error('Invalid runtime-deps mirror manifest schema.');
+  const bases = resolveRuntimeMirrorBaseUrls(env);
+  if (bases.length === 0) return null;
+
+  const loadOne = async (mirrorBase: string, signal?: AbortSignal) => {
+    const manifest = await fetchMirrorJson<RuntimeDepsMirrorManifest>(
+      `${mirrorBase}/runtime-deps/manifest.json`,
+      { timeoutMs: DEFAULT_MIRROR_CONNECT_TIMEOUT_MS, fetchImpl, signal },
+    );
+    if (manifest?.schema !== 'opl_runtime_deps_mirror_manifest.v1') {
+      throw new Error('Invalid runtime-deps mirror manifest schema.');
+    }
+    return { mirrorBase, manifest };
+  };
+
+  if (bases.length === 1) {
+    return loadOne(bases[0]!);
   }
-  return { mirrorBase, manifest };
+  if (fetchImpl === fetch) {
+    const raceController = new AbortController();
+    try {
+      return await Promise.any(bases.map((base) => loadOne(base, raceController.signal)));
+    } finally {
+      raceController.abort();
+    }
+  }
+  let lastError: unknown;
+  for (const base of bases) {
+    try {
+      return await loadOne(base);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Failed to fetch runtime-deps mirror manifest.');
 }
 
 export function selectMirrorToolArtifact(
