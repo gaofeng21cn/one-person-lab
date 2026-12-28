@@ -75,7 +75,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '26'
-      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+      - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v3.1.1
@@ -261,7 +261,7 @@ jobs:
       - name: Dispatch immediate Homebrew Formula sync
         if: vars.PACKAGE_RELEASE_APP_ID != ''
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: tap_token
         with:
           client-id: ${{ vars.PACKAGE_RELEASE_APP_ID }}
