@@ -19,7 +19,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   admission:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.source.outputs.version }}
       predecessor: ${{ steps.source.outputs.predecessor }}
@@ -61,7 +62,8 @@ jobs:
           PY
   publish:
     needs: admission
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     environment: ${{ needs.admission.outputs.environment }}
     permissions:
       contents: write
