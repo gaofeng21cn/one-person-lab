@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   source:
@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['24', '26']
+        node: ${{ fromJSON(github.event_name == 'pull_request' && '["24"]' || '["24","26"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,7 +42,7 @@ jobs:
         run: node --test tests/flow-capability-compiler.test.mjs
 
       - name: Verify Framework dependency release resolver
-        run: node --experimental-strip-types --test tests/dependency-release-resolution.test.ts
+        run: node --test tests/dependency-release-resolution.test.ts
 
       - name: Validate v2 source, guards, and contracts
         run: |
@@ -51,7 +51,7 @@ jobs:
           npm run v2:guard
           npm run lint
           ./scripts/repo-hygiene.sh
-          node --experimental-strip-types ./scripts/generate-v2-contracts.mjs --check
+          node ./scripts/generate-v2-contracts.mjs --check
 
       - name: Run v2 unit & extension tests
         run: |

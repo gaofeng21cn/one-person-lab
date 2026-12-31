@@ -99,22 +99,44 @@ class PackageDailyControlTests(unittest.TestCase):
 
 
 class ProductReleaseTests(unittest.TestCase):
+    _template_dir: tempfile.TemporaryDirectory | None = None
+    _template_root: Path | None = None
+    _template_first_sha: str = ''
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._template_dir = tempfile.TemporaryDirectory()
+        troot = Path(cls._template_dir.name) / 'seed'
+        troot.mkdir()
+        (troot / 'app').mkdir()
+        (troot / 'app/main').write_text('first shipped bytes')
+        (troot / 'product-version.json').write_text('{"version":"1.2.3"}\n')
+        subprocess.check_call(['git', 'init', '-q', '-b', 'main'], cwd=troot)
+        subprocess.check_call(['git', 'config', 'user.name', 'Synthetic Fixture'], cwd=troot)
+        subprocess.check_call(['git', 'config', 'user.email', 'fixture@example.invalid'], cwd=troot)
+        subprocess.check_call(['git', 'add', '.'], cwd=troot)
+        subprocess.check_call(['git', 'commit', '-q', '--allow-empty', '-m', 'fixture'], cwd=troot)
+        cls._template_first_sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=troot, text=True).strip()
+        subprocess.check_call(['git', 'tag', '-a', 'v1.2.3', '-m', 'fixture'], cwd=troot)
+        cls._template_root = troot
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._template_dir is not None:
+            cls._template_dir.cleanup()
+            cls._template_dir = None
+        super().tearDownClass()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name) / 'repo'
+        shutil.copytree(self._template_root, self.root)
         self.config = {'product_id': 'fixture', 'repository': 'gaofeng21cn/fixture',
                        'version_file': {'path': 'product-version.json', 'kind': 'json'},
                        'release_paths': ['app', 'product-version.json'], 'tag_prefix': 'v'}
-        (self.root / 'app').mkdir()
-        (self.root / 'app/main').write_text('first shipped bytes')
-        (self.root / 'product-version.json').write_text('{"version":"1.2.3"}\n')
-        self.git('init', '-b', 'main')
-        self.git('config', 'user.name', 'Synthetic Fixture')
-        self.git('config', 'user.email', 'fixture@example.invalid')
-        self.commit()
-        self.first = self.git('rev-parse', 'HEAD')
-        self.git('tag', '-a', 'v1.2.3', '-m', 'fixture')
+        self.first = self._template_first_sha
         self.channel = {'version': '1.2.3', 'source_commit': self.first}
 
     def git(self, *args):
