@@ -40,8 +40,6 @@ concurrency:
         || format('opl-daily-package-channel-{0}', github.repository_owner)) }}
   cancel-in-progress: false
 
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
 jobs:
   detect-package-channel-change:
@@ -165,6 +163,7 @@ jobs:
           name: opl-daily-package-channel-candidate-${{ github.run_id }}
           path: dist/opl-daily-packages
           if-no-files-found: error
+          retention-days: 14
       - name: Checkout opl-release receipt emitter
         if: ${{ !cancelled() }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -216,6 +215,7 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+          retention-days: 14
   dispatch-owner-publications:
     name: Dispatch independent Package owner publishers
     needs: detect-package-channel-change
@@ -330,3 +330,4 @@ jobs:
           name: opl-package-dispatch-result-${{ github.run_id }}
           path: artifacts/daily-package-channel/dispatch-result.json
           if-no-files-found: ignore
+          retention-days: 14
