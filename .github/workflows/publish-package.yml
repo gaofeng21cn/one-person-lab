@@ -594,9 +594,9 @@ jobs:
             --arg workflow_ref "$GITHUB_WORKFLOW_REF" \
             --arg invocation_id "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             '{buildDefinition:{buildType:"https://onepersonlab.ai/buildtypes/opl-package-publication/v1",
-              externalParameters:{package_id:$package_id,package_version:$version,
+              externalParameters:({package_id:$package_id,package_version:$version,
                 owner_source_commit:$owner_commit,framework_source_commit:$framework_commit}
-                + (if $catalog_commit == "" then {} else {catalog_source_commit:$catalog_commit} end),
+                + (if $catalog_commit == "" then {} else {catalog_source_commit:$catalog_commit} end)),
               internalParameters:{publication_request_id:$request_id},
               resolvedDependencies:[
                 {uri:$owner_source_url,digest:{gitCommit:$owner_commit}},
@@ -686,9 +686,9 @@ jobs:
             --arg run_id "$GITHUB_RUN_ID" \
             --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
             '{surface_kind:"opl_package_publication_receipt.v1",status:"published_and_verified",
-              publication_request_id:$request_id,package:{package_id:$package_id,version:$version,
+              publication_request_id:$request_id,package:({package_id:$package_id,version:$version,
               owner_source_commit:$owner_commit,framework_source_commit:$framework_commit}
-              + (if $catalog_commit == "" then {} else {catalog_source_commit:$catalog_commit} end),
+              + (if $catalog_commit == "" then {} else {catalog_source_commit:$catalog_commit} end)),
               source:{owner_repository:$owner_source_url,oci_annotation:$oci_source_url},
               content:{source_archive_digest:$archive_digest,manifest_digest:$manifest_digest,
               payload_manifest_digest:$payload_digest,content_lock:($content_lock | if length > 0 then . else null end)},
