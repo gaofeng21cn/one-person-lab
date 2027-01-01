@@ -9,6 +9,7 @@ import { ensureConnectSchema } from '@opl/connect';
 import { PackError } from '../errors.ts';
 import type { OplPackageManifestV2 } from '../manifest/schema.ts';
 import { parsePackageManifestV2 } from '../manifest/validate.ts';
+import { assertRequiredPackageDependency } from './dependency.ts';
 import type {
   InstalledPackageRecord,
   PackEventBus,
@@ -208,6 +209,7 @@ export class PackStore {
     readonly source?: PackageUpdateSource | null;
     readonly enabled?: boolean;
     readonly carrier_synced?: boolean;
+    readonly enforceDependencies?: boolean;
   }): InstalledPackageRecord {
     const ts = this.#nowIso();
     const manifestJson = JSON.stringify(input.manifest);
@@ -215,6 +217,19 @@ export class PackStore {
     const syncedVal = input.carrier_synced ? 1 : 0;
 
     return txImmediate(this.db, (db) => {
+      if (input.enforceDependencies && enabledVal === 1) {
+        for (const dep of input.manifest.dependencies?.packages ?? []) {
+          const depRow = db
+            .prepare(
+              'SELECT manifest_json, enabled FROM installed_packages WHERE package_id = ?',
+            )
+            .get(dep.id) as { manifest_json?: string; enabled?: number } | undefined;
+          const depManifest = depRow && depRow.enabled !== 0 && depRow.manifest_json
+            ? parsePackageManifestV2(JSON.parse(depRow.manifest_json))
+            : null;
+          assertRequiredPackageDependency(input.manifest.identity.id, dep, depManifest);
+        }
+      }
       const existing = db
         .prepare('SELECT installed_at FROM installed_packages WHERE package_id = ?')
         .get(input.manifest.identity.id) as { installed_at?: string } | undefined;
@@ -305,7 +320,10 @@ export class PackStore {
     });
   }
 
-  deleteInstalledPackageAndRevokeGrants(packageId: string): {
+  deleteInstalledPackageAndRevokeGrants(
+    packageId: string,
+    options?: { readonly enforceNoDependents?: boolean },
+  ): {
     readonly removed: InstalledPackageRecord | null;
     readonly revoked_grants: number;
   } {
@@ -318,6 +336,27 @@ export class PackStore {
         .get(packageId) as unknown as RawInstalledPackageRow | undefined;
       if (!row) {
         return { removed: null, revoked_grants: 0 };
+      }
+      if (options?.enforceNoDependents) {
+        const allRows = db
+          .prepare('SELECT package_id, manifest_json FROM installed_packages WHERE package_id != ?')
+          .all(packageId) as unknown as Array<{ package_id: string; manifest_json: string }>;
+        const dependents = allRows
+          .filter((other) => {
+            const parsed = parsePackageManifestV2(JSON.parse(other.manifest_json));
+            return (parsed.dependencies?.packages ?? []).some(
+              (dep) => dep.optional !== true && dep.presence !== 'optional' && dep.id === packageId,
+            );
+          })
+          .map((other) => other.package_id)
+          .sort();
+        if (dependents.length > 0) {
+          throw new PackError(
+            'PACK_DEPENDENCY_IN_USE',
+            `Cannot uninstall '${packageId}' because installed package(s) require it: ${dependents.join(', ')}.`,
+            { package_id: packageId, required_by: dependents },
+          );
+        }
       }
       const removed = mapInstalledRow(row);
       const grantRes = db

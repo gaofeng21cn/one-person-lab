@@ -677,3 +677,180 @@ test('SM-R4 Adversarial: route-back CAS conflict rollback, pause/cancel sovereig
   assert.equal(crashArts.length, 1);
   assert.equal(crashArts[0]?.payload.role, 'no_output_diagnostic');
 });
+
+test('INV-S02-01 & INV-S02-02: forward jump cannot bypass human_gate/reviewer, interrupts active attempts, and route-back limit holds past 200 ledger entries', async (t) => {
+  const env = createRunwayTestEnv({ attemptArtifactDir: 'attempt-artifacts' });
+  t.after(() => env.cleanup());
+
+  const executor = new ScriptedDomainExecutor('mas-inv-fix', async (req) => {
+    if (req.stage_id === 'direction_and_route_selection') {
+      return {
+        status: 'succeeded',
+        summary_text: `<opl_stage_outcome>${JSON.stringify({
+          status: 'route_back',
+          route_decision: {
+            decision_kind: 'jump',
+            target_stage_id: 'finalize_and_publication_handoff',
+            reason: 'skip_ahead',
+          },
+        })}</opl_stage_outcome>`,
+        artifact_refs: [],
+      };
+    }
+    return { status: 'succeeded', artifact_refs: [] };
+  });
+  env.registry.register(executor);
+  registerMasLikeAgent(env, executor.executorId, { maxRouteBackRounds: 2 });
+
+  // 1) Forward jump across human_gate stage is rejected at store layer without touching stage or attempt.
+  const gateTask = env.store.createTask({
+    workspace_id: env.workspaceId,
+    agent_id: 'mas',
+    title: 'No gate bypass',
+    goal_prompt: 'Block forward jump over human_gate',
+    stages: [
+      { stage_id: 's1', executor_id: executor.executorId },
+      { stage_id: 's2_gate', executor_id: executor.executorId },
+      { stage_id: 's3', executor_id: executor.executorId },
+    ],
+  });
+  const [g1, g2] = gateTask.stage_runs;
+  env.store.createAttempt({
+    stage_run_id: g1!.stage_run_id,
+    expected_stage_revision: g1!.revision,
+    role: 'producer',
+    executor_id: executor.executorId,
+    lease_expires_at: new Date(Date.now() + 60_000).toISOString(),
+  });
+  const g2Run = env.store.createAttempt({
+    stage_run_id: g2!.stage_run_id,
+    expected_stage_revision: g2!.revision,
+    role: 'producer',
+    executor_id: executor.executorId,
+    lease_expires_at: new Date(Date.now() + 60_000).toISOString(),
+  });
+  env.store.commitStageTransitionAtomic({
+    stage_run_id: g2!.stage_run_id,
+    expected_revision: g2Run.stage_run.revision,
+    next_stage_status: 'human_gate',
+    human_gate_json: JSON.stringify({ kind: 'approval', question: 'Approve?', options: ['approve'] }),
+    task_status: 'awaiting_human',
+  });
+  env.store.updateTaskStatus({ task_id: gateTask.task_id, status: 'active' });
+  const g1Now = env.store.getStageRun(g1!.stage_run_id);
+  assert.throws(
+    () => env.store.commitStageRouteBackAtomic({
+      stage_run_id: g1Now.stage_run_id,
+      expected_revision: g1Now.revision,
+      target_stage_id: 's3',
+    }),
+    (err: unknown) => err instanceof RunwayError && err.code === 'INVALID_INPUT',
+  );
+  assert.equal(env.store.getStageRun(g2!.stage_run_id).status, 'human_gate');
+
+  // 2) Allowed forward jump over non-gate stages interrupts running attempts and sets cancelled (not completed).
+  const okJumpTask = env.store.createTask({
+    workspace_id: env.workspaceId,
+    agent_id: 'mas',
+    title: 'Allowed non-gate jump',
+    goal_prompt: 'Skip non-gate stage cleanly',
+    stages: [
+      { stage_id: 's1', executor_id: executor.executorId },
+      { stage_id: 's2', executor_id: executor.executorId },
+      { stage_id: 's3', executor_id: executor.executorId },
+    ],
+  });
+  const [j1, j2] = okJumpTask.stage_runs;
+  env.store.createAttempt({
+    stage_run_id: j1!.stage_run_id,
+    expected_stage_revision: j1!.revision,
+    role: 'producer',
+    executor_id: executor.executorId,
+    lease_expires_at: new Date(Date.now() + 60_000).toISOString(),
+  });
+  const j2Att = env.store.createAttempt({
+    stage_run_id: j2!.stage_run_id,
+    expected_stage_revision: j2!.revision,
+    role: 'producer',
+    executor_id: executor.executorId,
+    lease_expires_at: new Date(Date.now() + 60_000).toISOString(),
+  });
+  const j1Now = env.store.getStageRun(j1!.stage_run_id);
+  env.store.commitStageRouteBackAtomic({
+    stage_run_id: j1Now.stage_run_id,
+    expected_revision: j1Now.revision,
+    target_stage_id: 's3',
+  });
+  assert.equal(env.store.getStageRun(j2!.stage_run_id).status, 'cancelled');
+  assert.equal(env.store.getAttempt(j2Att.attempt.attempt_id).status, 'interrupted');
+
+  // 3) Forward jump over reviewer stage in runtime routes to human_gate instead of bypassing review.
+  const revJumpTask = env.store.createTask({
+    workspace_id: env.workspaceId,
+    agent_id: 'mas',
+    title: 'Block reviewer bypass',
+    goal_prompt: 'Do not skip review_and_quality_gate',
+    stages: [
+      { stage_id: 'direction_and_route_selection', executor_id: executor.executorId },
+      { stage_id: 'review_and_quality_gate', executor_id: executor.executorId },
+      { stage_id: 'finalize_and_publication_handoff', executor_id: executor.executorId },
+    ],
+  });
+  const blockedRes = await env.runtime.runNextStage(revJumpTask.task_id);
+  assert.equal(blockedRes?.stage_run.status, 'human_gate');
+  assert.equal(env.store.getStageRun(revJumpTask.stage_runs[1]!.stage_run_id).status, 'queued');
+
+  // 4) INV-S02-02: route_back cap remains enforced even when >200 ledger entries precede stage_route_back notes.
+  const manyTask = env.store.createTask({
+    workspace_id: env.workspaceId,
+    agent_id: 'mas',
+    title: 'Route-back cap over 200 entries',
+    goal_prompt: 'No truncation bypass',
+    stages: [
+      { stage_id: 's1', executor_id: executor.executorId },
+      { stage_id: 's2', executor_id: executor.executorId },
+    ],
+  });
+  const m1 = manyTask.stage_runs[0]!;
+  env.store.createAttempt({
+    stage_run_id: m1.stage_run_id,
+    expected_stage_revision: m1.revision,
+    role: 'producer',
+    executor_id: executor.executorId,
+    lease_expires_at: new Date(Date.now() + 60_000).toISOString(),
+  });
+  const insLedger = env.db.prepare(
+    'INSERT INTO ledger_entries (entry_id, task_id, stage_run_id, attempt_id, entry_kind, owner_id, payload_json, created_at) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?)',
+  );
+  const baseMs = Date.now() - 300_000;
+  for (let i = 0; i < 205; i += 1) {
+    insLedger.run(
+      `pad-${i}`,
+      manyTask.task_id,
+      'failed_path_note',
+      'tester',
+      JSON.stringify({ code: 'other_note', summary: `pad ${i}` }),
+      new Date(baseMs + i * 1000).toISOString(),
+    );
+  }
+  for (let i = 0; i < 2; i += 1) {
+    insLedger.run(
+      `rb-${i}`,
+      manyTask.task_id,
+      'failed_path_note',
+      'tester',
+      JSON.stringify({ code: 'stage_route_back', summary: `rb ${i}` }),
+      new Date(baseMs + (210 + i) * 1000).toISOString(),
+    );
+  }
+  const m1Now = env.store.getStageRun(m1.stage_run_id);
+  assert.throws(
+    () => env.store.commitStageRouteBackAtomic({
+      stage_run_id: m1Now.stage_run_id,
+      expected_revision: m1Now.revision,
+      target_stage_id: 's1',
+      max_route_back_rounds: 2,
+    }),
+    (err: unknown) => err instanceof RunwayError && err.code === 'INVALID_INPUT',
+  );
+});

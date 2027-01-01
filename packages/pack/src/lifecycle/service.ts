@@ -262,7 +262,13 @@ export class PackService {
   private async acquirePackageMutation(packageId: string, manifest?: OplPackageManifestV2): Promise<() => void> {
     // Registrations for the same CLI namespace must see the previous owner's
     // committed manifest before probing, even when the packages have different IDs.
-    const resources = [packageId, ...(manifest?.provides?.cli_extensions ?? []).map(ext => `cli:${ext.namespace}`)];
+    const resources = [...new Set([
+      packageId,
+      ...(manifest?.dependencies?.packages ?? [])
+        .filter((dep) => dep.optional !== true && dep.presence !== 'optional')
+        .map((dep) => dep.id),
+      ...(manifest?.provides?.cli_extensions ?? []).map((ext) => `cli:${ext.namespace}`),
+    ])].sort();
     const previous = resources.map(key => this.#packageMutations.get(key));
     let release!: () => void;
     const active = new Promise<void>(resolve => { release = resolve; });
@@ -629,6 +635,7 @@ export class PackService {
           content_digest: digest,
           enabled,
           carrier_synced: codexSync.synced || Boolean(agySync?.synced),
+          enforceDependencies: true,
           source: input.updateSource ?? (input.source.path
             ? { ...input.source, path: path.resolve(input.source.path) } : input.source),
         });
@@ -1036,6 +1043,7 @@ export class PackService {
 
       const { removed, revoked_grants } = this.store.deleteInstalledPackageAndRevokeGrants(
         packageId,
+        { enforceNoDependents: !options?.force },
       );
 
       // Critical safety invariant: NEVER delete dev_link source directories!

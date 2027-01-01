@@ -25,6 +25,7 @@ import {
   downloadPackageArchive,
   normalizeDistributionVersion,
   packageSourceArchiveDigest,
+  readPackageManifestFromDir,
   type PackEvents,
   type PackProgressEvent,
 } from '../src/index.ts';
@@ -891,6 +892,83 @@ test('PackService.reconcileDevLinks relinks renamed sibling dirs, refreshes in-p
 
     db.close();
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('INV-S02-03: concurrent install(consumer) and uninstall(provider) never leave dangling required dependency', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-pack-skew-'));
+  const stateDir = path.join(tmpDir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const db = openSqliteStore(path.join(stateDir, 'pack.db'));
+  try {
+    const providerDir = path.join(tmpDir, 'provider-pkg');
+    const consumerDir = path.join(tmpDir, 'consumer-pkg');
+    writeSamplePkg(providerDir, { id: 'dep-provider', version: '1.0.0' });
+    writeSamplePkg(consumerDir, { id: 'dep-consumer', version: '1.0.0' });
+    const consumerManifestPath = path.join(consumerDir, 'opl-package.json');
+    const consumerManifest = JSON.parse(fs.readFileSync(consumerManifestPath, 'utf8'));
+    consumerManifest.dependencies = {
+      opl_base: '^2.0.0',
+      packages: [{ id: 'dep-provider', version: '^1.0.0' }],
+    };
+    fs.writeFileSync(consumerManifestPath, JSON.stringify(consumerManifest, null, 2));
+
+    const pack = createPackService({
+      db,
+      stateDir,
+      marketplaceRoot: path.join(tmpDir, 'codex-marketplace'),
+      agyRoot: path.join(tmpDir, 'agy-plugins'),
+      agyHome: path.join(tmpDir, 'agy-home'),
+      codexRunner: {
+        async runCli() {
+          await new Promise((r) => setTimeout(r, 40));
+          return { status: 0, stdout: '{}', stderr: '', error: null };
+        },
+        async readInstalledSkillPaths() { return []; },
+        async listPlugins() { return { marketplaces: [], marketplaceLoadErrors: [] }; },
+      },
+      agyRunner: {
+        async run() { return { exitCode: 0, stdout: '{}', stderr: '' }; },
+      },
+    });
+    const trustedApp = createClientContext({ client_kind: 'opl_app', session_id: 'sess-skew' });
+
+    await pack.link({ dir: providerDir, syncCodex: false, clientContext: trustedApp });
+
+    const [instRes, uninstRes] = await Promise.allSettled([
+      pack.install({ source: { kind: 'local_dir', path: consumerDir }, syncCodex: true, clientContext: trustedApp }),
+      pack.uninstall({ packageId: 'dep-provider', clientContext: trustedApp }),
+    ]);
+    assert.ok(instRes.status === 'fulfilled' || uninstRes.status === 'fulfilled');
+
+    const hasProvider = Boolean(pack.inspect('dep-provider'));
+    const hasConsumer = Boolean(pack.inspect('dep-consumer'));
+    assert.equal(hasConsumer && !hasProvider, false, 'consumer must never be installed without provider');
+
+    // Also verify store-level txImmediate defense-in-depth directly.
+    if (hasConsumer && hasProvider) {
+      assert.throws(
+        () => pack.store.deleteInstalledPackageAndRevokeGrants('dep-provider', { enforceNoDependents: true }),
+        (err: unknown) => err instanceof PackError && err.code === 'PACK_DEPENDENCY_IN_USE',
+      );
+    }
+    if (!hasProvider) {
+      assert.throws(
+        () => pack.store.upsertInstalledPackage({
+          manifest: readPackageManifestFromDir(consumerDir).manifest,
+          origin: 'local_dev',
+          install_mode: 'dev_link',
+          install_path: consumerDir,
+          content_digest: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+          enabled: true,
+          enforceDependencies: true,
+        }),
+        (err: unknown) => err instanceof PackError,
+      );
+    }
+  } finally {
+    db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

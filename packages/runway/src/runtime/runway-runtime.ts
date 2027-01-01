@@ -6,6 +6,7 @@ import type { ConsumerBindTokenAuthority } from '@opl/connect';
 import { isProcessAlive, isRecord, newId, nowIso, type ClientContext, type SqliteDb } from '@opl/core';
 import {
   MAX_LEDGER_REF_LENGTH,
+  countRouteBackEntries,
   queryArtifacts,
   queryDebts,
   queryReceipts,
@@ -1477,9 +1478,25 @@ export class RunwayRuntime {
             || Boolean(agentManifest?.stages.some((s) => s.stage_id === targetStageId)));
 
         const backwardDisabled = agentManifest?.progressFirstPolicy?.codex_may_advance_skip_repeat_reverse_or_route_back === false;
-        if (!targetDeclared || backwardDisabled) {
+        const reviewerStageIds = (agentManifest?.stages ?? [])
+          .filter((s) => s.role === 'reviewer')
+          .map((s) => s.stage_id);
+        const reviewerStageIdSet = new Set(reviewerStageIds);
+        const targetExistingStage = currentTaskStages.find((s) => s.stage_id === targetStageId);
+        const forwardJumpBlockedStage =
+          targetExistingStage && targetExistingStage.seq_no > latestStage.seq_no
+            ? currentTaskStages.find(
+                (s) =>
+                  s.seq_no >= latestStage.seq_no
+                  && s.seq_no < targetExistingStage.seq_no
+                  && (s.status === 'human_gate' || s.human_gate_json !== null || reviewerStageIdSet.has(s.stage_id)),
+              )
+            : undefined;
+        if (!targetDeclared || backwardDisabled || forwardJumpBlockedStage) {
           const invalidTargetMsg = sanitizeLedgerSummary(
-            backwardDisabled ? 'The declared routing policy does not permit this revision.'
+            forwardJumpBlockedStage
+              ? `Forward jump from '${latestStage.stage_id}' to '${targetStageId}' cannot bypass human_gate or reviewer stage '${forwardJumpBlockedStage.stage_id}'.`
+              : backwardDisabled ? 'The declared routing policy does not permit this revision.'
               : `Route-back requested unknown target stage '${targetStageId || '(missing)'}' from '${latestStage.stage_id}'.`,
             'Invalid route-back target stage.',
           );
@@ -1524,9 +1541,7 @@ export class RunwayRuntime {
           };
         }
 
-        const priorRouteBackCount = packet.prior_timeline.filter(
-          (entry) => entry.entry_kind === 'failed_path_note' && entry.payload.code === 'stage_route_back',
-        ).length;
+        const priorRouteBackCount = countRouteBackEntries(this.#db, taskBundle.task_id);
         const maxRouteBacks =
           options.max_route_back_rounds
           ?? agentManifest?.progressFirstPolicy?.max_route_back_rounds
@@ -1630,6 +1645,8 @@ export class RunwayRuntime {
               executor_id: st.executor_id ?? latestStage.executor_id,
               model_id: st.model_id ?? null,
             })),
+            reviewer_stage_ids: reviewerStageIds,
+            max_route_back_rounds: maxRouteBacks,
             attempt_update: {
               attempt_id: attempt.attempt_id,
               status: 'succeeded',
