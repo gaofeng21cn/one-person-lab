@@ -243,6 +243,8 @@ export interface CommitStageRouteBackInput {
   readonly expected_revision: number;
   readonly target_stage_id: string;
   readonly canonical_stages?: readonly StageDefinitionInput[];
+  readonly reviewer_stage_ids?: readonly string[];
+  readonly max_route_back_rounds?: number;
   readonly attempt_update?: AttemptUpdatePayload;
   readonly ledger_entries?: readonly AppendLedgerEntryInput[];
 }

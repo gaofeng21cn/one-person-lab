@@ -51,6 +51,7 @@ export {
   LedgerStore,
   appendEntriesWithDb,
   appendEntryWithDb,
+  countRouteBackEntries,
   queryArtifacts,
   queryDebts,
   queryReceipts,

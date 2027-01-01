@@ -308,6 +308,19 @@ function queryAllTaskEntries(
   return rows.map((row) => hydrateRow(row));
 }
 
+export function countRouteBackEntries(db: LedgerDb, taskId: string): number {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM ledger_entries
+       WHERE task_id = ?
+         AND entry_kind = 'failed_path_note'
+         AND json_extract(payload_json, '$.code') = 'stage_route_back'`,
+    )
+    .get(taskId) as { cnt?: number } | undefined;
+  return Number(row?.cnt ?? 0);
+}
+
 export function queryArtifacts(
   db: LedgerDb,
   query: ArtifactsQuery,

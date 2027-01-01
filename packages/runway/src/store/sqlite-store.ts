@@ -7,6 +7,7 @@ import {
 import {
   appendEntriesWithDb,
   appendEntryWithDb,
+  countRouteBackEntries,
   type LedgerEntry,
 } from '@opl/ledger';
 
@@ -945,6 +946,21 @@ export class SqliteRunwayStore implements RunwayStore {
       }
 
       const currentRefreshed = this.getStageRun(sr.stage_run_id);
+      if (input.max_route_back_rounds !== undefined) {
+        const currentRouteBacks = countRouteBackEntries(this.#db, sr.task_id);
+        if (currentRouteBacks >= input.max_route_back_rounds) {
+          throw new RunwayError(
+            'INVALID_INPUT',
+            `Route-back limit (${input.max_route_back_rounds}) reached for task '${sr.task_id}'.`,
+            {
+              task_id: sr.task_id,
+              stage_run_id: sr.stage_run_id,
+              actual_route_backs: currentRouteBacks,
+              max_route_back_rounds: input.max_route_back_rounds,
+            },
+          );
+        }
+      }
       if (targetStage.seq_no <= currentRefreshed.seq_no) {
         this.#db
           .prepare(
@@ -966,11 +982,47 @@ export class SqliteRunwayStore implements RunwayStore {
           )
           .run(ts, sr.task_id, targetStage.seq_no);
       } else {
+        const crossedStages = existingStages.filter(
+          (s) => s.seq_no >= currentRefreshed.seq_no && s.seq_no < targetStage.seq_no,
+        );
+        const reviewerSet = new Set(input.reviewer_stage_ids ?? []);
+        const blockedStage = crossedStages.find((s) => {
+          if (s.status === 'human_gate' || s.human_gate_json !== null) return true;
+          if (reviewerSet.has(s.stage_id)) return true;
+          const revAttempt = this.#db
+            .prepare("SELECT 1 FROM attempts WHERE stage_run_id = ? AND role = 'reviewer' LIMIT 1")
+            .get(s.stage_run_id);
+          return Boolean(revAttempt);
+        });
+        if (blockedStage) {
+          throw new RunwayError(
+            'INVALID_INPUT',
+            `Forward jump from '${currentRefreshed.stage_id}' to '${targetStageId}' cannot bypass human_gate or reviewer stage '${blockedStage.stage_id}'.`,
+            {
+              task_id: sr.task_id,
+              stage_run_id: sr.stage_run_id,
+              target_stage_id: targetStageId,
+              blocked_stage_id: blockedStage.stage_id,
+            },
+          );
+        }
+        this.#db
+          .prepare(
+            `UPDATE attempts SET status = 'interrupted', finished_at = COALESCE(finished_at, ?), error_json = COALESCE(error_json, ?)
+             WHERE status = 'running'
+               AND stage_run_id IN (SELECT stage_run_id FROM stage_runs WHERE task_id = ? AND seq_no >= ?)`,
+          )
+          .run(
+            ts,
+            JSON.stringify({ code: 'interrupted_by_forward_jump', from_stage_run_id: sr.stage_run_id }),
+            sr.task_id,
+            currentRefreshed.seq_no,
+          );
         this.#db
           .prepare(
             `UPDATE stage_runs
-             SET status = 'completed', human_gate_json = NULL, started_at = COALESCE(started_at, ?), finished_at = COALESCE(finished_at, ?), revision = revision + 1, updated_at = ?
-             WHERE task_id = ? AND seq_no >= ? AND seq_no < ? AND status != 'completed'`,
+             SET status = 'cancelled', human_gate_json = NULL, started_at = COALESCE(started_at, ?), finished_at = COALESCE(finished_at, ?), revision = revision + 1, updated_at = ?
+             WHERE task_id = ? AND seq_no >= ? AND seq_no < ? AND status != 'completed' AND status != 'cancelled'`,
           )
           .run(ts, ts, ts, sr.task_id, currentRefreshed.seq_no, targetStage.seq_no);
         this.#db
