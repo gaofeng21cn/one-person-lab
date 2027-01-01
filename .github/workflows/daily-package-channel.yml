@@ -51,7 +51,7 @@ jobs:
     concurrency:
       group: opl-daily-main-${{ github.repository }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     steps:
       - name: Checkout Package release controller
@@ -234,7 +234,7 @@ jobs:
           )
         )
       }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     permissions:
       actions: write
