@@ -937,7 +937,7 @@ test('INV-S02-03: concurrent install(consumer) and uninstall(provider) never lea
     await pack.link({ dir: providerDir, syncCodex: false, clientContext: trustedApp });
 
     const [instRes, uninstRes] = await Promise.allSettled([
-      pack.link({ dir: consumerDir, syncCodex: true, clientContext: trustedApp }),
+      pack.install({ source: { kind: 'local_dir', path: consumerDir }, syncCodex: true, clientContext: trustedApp }),
       pack.uninstall({ packageId: 'dep-provider', clientContext: trustedApp }),
     ]);
     assert.ok(instRes.status === 'fulfilled' || uninstRes.status === 'fulfilled');

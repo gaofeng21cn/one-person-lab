@@ -919,7 +919,6 @@ export class PackService {
         content_digest: digest,
         enabled: true,
         carrier_synced: codexSync.synced || Boolean(agySync?.synced),
-        enforceDependencies: true,
       });
 
       const reloadMode = classifyReloadMode(manifest, { action: 'link' });
