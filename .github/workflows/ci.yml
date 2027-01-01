@@ -17,7 +17,7 @@ concurrency:
 jobs:
   source:
     name: Source validation (Node ${{ matrix.node }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -74,10 +74,8 @@ jobs:
 
   fast-lane:
     name: Framework fast lane (${{ matrix.label }})
-    # Keep the performance-sensitive lane on the x64 image. As of 2026-11,
-    # macos-latest resolves to macOS 26 arm64, whose hosted capacity has
-    # produced queue failures and noisy P99 measurements for this lane.
-    runs-on: macos-26-intel
+    # Run on ARM64 macOS 15 to avoid scarce hosted Intel macOS queue delays.
+    runs-on: macos-15
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -91,7 +89,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
