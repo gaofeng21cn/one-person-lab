@@ -34,8 +34,9 @@ const useDist = process.env.OPL_USE_DIST === '1';
 const forceSource = process.env.OPL_USE_SOURCE === '1' || process.env.OPL_USE_DIST === '0';
 const distBundleBin = path.join(rootDir, 'packages', 'daemon', 'dist', 'cli', 'bin-opl.bundle.mjs');
 const activeDistBin = fs.existsSync(distBundleBin) ? distBundleBin : distBin;
+const hasSrcBin = fs.existsSync(srcBin);
 
-if (useDist || (!forceSource && fs.existsSync(activeDistBin))) {
+if (useDist || (!forceSource && !hasSrcBin)) {
   if (fs.existsSync(activeDistBin)) {
     await import(pathToFileURL(activeDistBin).href);
   } else {
@@ -44,7 +45,7 @@ if (useDist || (!forceSource && fs.existsSync(activeDistBin))) {
     );
     process.exit(1);
   }
-} else if (fs.existsSync(srcBin)) {
+} else if (hasSrcBin) {
   if (process.execArgv.includes('--conditions=opl-source')) {
     await import(pathToFileURL(srcBin).href);
   } else {

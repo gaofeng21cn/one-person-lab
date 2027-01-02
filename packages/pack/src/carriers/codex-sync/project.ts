@@ -15,6 +15,7 @@ import {
   copyCarrierResource,
   readMarketplaceDoc,
   resolveSafePluginTargetDir,
+  writeAtomicUtf8,
   type MarketplaceDocument,
   type MarketplacePluginEntry,
 } from '../shared.ts';
@@ -241,10 +242,8 @@ export function readManagedCodexSkillDirectory(marketplaceRoot: string, pkg: Ins
 
 function writeMarketplaceDocs(paths: CodexMarketplacePaths, doc: MarketplaceDocument): void {
   const jsonText = `${JSON.stringify(doc, null, 2)}\n`;
-  fs.mkdirSync(path.dirname(paths.agents_marketplace_json), { recursive: true });
-  fs.writeFileSync(paths.agents_marketplace_json, jsonText, 'utf8');
-  fs.mkdirSync(path.dirname(paths.root_marketplace_json), { recursive: true });
-  fs.writeFileSync(paths.root_marketplace_json, jsonText, 'utf8');
+  writeAtomicUtf8(paths.agents_marketplace_json, jsonText, 0o644);
+  writeAtomicUtf8(paths.root_marketplace_json, jsonText, 0o644);
 }
 
 export function projectPackageToCodexMarketplace(input: {

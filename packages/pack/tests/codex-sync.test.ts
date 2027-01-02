@@ -1030,3 +1030,56 @@ test('codex presence detects stale cached plugin version behind marketplace loca
   assert.ok(cliCalls.some((args) => args.join(' ') === `plugin add ${id}@opl-local --json`));
   assert.deepEqual(await service.readInstalledPackagePresence(id), { files_present: true, carrier_ready: true });
 });
+
+test('writeMarketplaceDocs writes marketplace JSON atomically and cleans up temp staging files on failure', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-pack-mp-atomic-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const pkgDir = path.join(root, 'pkg');
+  const marketplaceRoot = path.join(root, 'marketplace');
+
+  const manifestObj = {
+    schema_version: 'opl.package.v2',
+    identity: {
+      id: 'atomic-mp-pkg',
+      version: '1.0.0',
+      intent: 'extension',
+      name: { 'zh-CN': '原子测试', 'en-US': 'Atomic Test' },
+      summary: { 'zh-CN': '原子写入测试', 'en-US': 'Atomic write test' },
+      publisher: 'one-person-lab',
+    },
+    provides: {
+      skills: [{ id: 'atomic-skill', path: './skills/atomic-skill' }],
+    },
+  };
+  createTempPackage(pkgDir, manifestObj, 'skills/atomic-skill');
+  const manifest = parsePackageManifestV2(manifestObj);
+
+  const projected = projectPackageToCodexMarketplace({
+    manifest,
+    installPath: pkgDir,
+    marketplaceRoot,
+  });
+  const agentsDir = path.dirname(projected.marketplace_paths.agents_marketplace_json);
+  const rootDir = path.dirname(projected.marketplace_paths.root_marketplace_json);
+  assert.equal(fs.readdirSync(agentsDir).some((n) => n.endsWith('.tmp')), false);
+  assert.equal(fs.readdirSync(rootDir).some((n) => n.endsWith('.tmp')), false);
+
+  const doc = JSON.parse(fs.readFileSync(projected.marketplace_paths.agents_marketplace_json, 'utf8')) as {
+    plugins: Array<{ name: string }>;
+  };
+  assert.equal(doc.plugins.length, 1);
+  assert.equal(doc.plugins[0]?.name, 'atomic-mp-pkg');
+
+  // Force renameSync failure on root_marketplace_json by replacing it with a non-empty directory;
+  // verify staging .tmp file is cleaned up in finally.
+  fs.rmSync(projected.marketplace_paths.root_marketplace_json, { force: true });
+  fs.mkdirSync(path.join(projected.marketplace_paths.root_marketplace_json, 'nested'), { recursive: true });
+  assert.throws(() =>
+    removeCodexMarketplaceProjection({
+      packageId: 'atomic-mp-pkg',
+      marketplaceRoot,
+    }),
+  );
+  assert.equal(fs.readdirSync(agentsDir).some((n) => n.endsWith('.tmp')), false);
+  assert.equal(fs.readdirSync(rootDir).some((n) => n.endsWith('.tmp')), false);
+});
