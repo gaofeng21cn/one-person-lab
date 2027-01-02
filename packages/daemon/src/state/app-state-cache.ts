@@ -221,7 +221,9 @@ export class AppStateCache {
   readonly #workspaceService: WorkspaceService;
   readonly #scheduleRunner: ScheduleRunner;
   #storageInventory?: { readAt: number; projection: ReturnType<typeof readStorageLifecycle> };
-  #storageInventoryInFlight = false;
+  #storageInventoryInFlight: Promise<void> | null = null;
+  #storageInventoryAbort: AbortController | null = null;
+  #disposed = false;
   #codexRuntimeCache?: { readAt: number; projection: ReturnType<typeof projectCodexRuntime> };
   #agyRuntimeCache?: { readAt: number; projection: ReturnType<typeof projectAgyRuntime> };
   readonly #catalog: OfficialSoftwareCatalog;
@@ -298,6 +300,14 @@ export class AppStateCache {
     this.#agyRuntimeCache = undefined;
     this.#agyAccessCache.clear();
     this.#trustedSnapshots.clear();
+  }
+
+  async dispose(): Promise<void> {
+    this.#disposed = true;
+    this.#storageInventoryAbort?.abort();
+    if (this.#storageInventoryInFlight) {
+      await this.#storageInventoryInFlight.catch(() => {});
+    }
   }
 
   async refreshCatalog() {
@@ -461,19 +471,23 @@ export class AppStateCache {
         },
       };
     }
-    if (!this.#storageInventoryInFlight && Date.now() - this.#storageInventory.readAt >= 30_000) {
-      this.#storageInventoryInFlight = true;
-      void readStorageLifecycleAsync(this.#packService)
+    if (!this.#disposed && !this.#storageInventoryInFlight && Date.now() - this.#storageInventory.readAt >= 30_000) {
+      const abort = new AbortController();
+      this.#storageInventoryAbort = abort;
+      this.#storageInventoryInFlight = readStorageLifecycleAsync(this.#packService, abort.signal)
         .then((projection) => {
-          this.#storageInventory = { readAt: Date.now(), projection };
+          if (!abort.signal.aborted && !this.#disposed) {
+            this.#storageInventory = { readAt: Date.now(), projection };
+          }
         })
         .catch(() => {
-          if (this.#storageInventory) {
+          if (!abort.signal.aborted && !this.#disposed && this.#storageInventory) {
             this.#storageInventory = { ...this.#storageInventory, readAt: Date.now() };
           }
         })
         .finally(() => {
-          this.#storageInventoryInFlight = false;
+          if (this.#storageInventoryAbort === abort) this.#storageInventoryAbort = null;
+          this.#storageInventoryInFlight = null;
         });
     }
     const trustedSnapshot: AppStateSnapshot = {

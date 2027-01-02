@@ -355,16 +355,24 @@ function inventory(root: string) {
   return { path: root, size_bytes: size, file_count: files, complete };
 }
 
-async function inventoryAsync(root: string) {
+async function inventoryAsync(root: string, signal?: AbortSignal) {
   let files = 0;
   let size = 0;
   let complete = true;
   const pending = [root];
   let visited = 0;
   while (pending.length) {
+    if (signal?.aborted) {
+      complete = false;
+      break;
+    }
     const target = pending.pop()!;
     try {
       const stat = await fs.promises.lstat(target);
+      if (signal?.aborted) {
+        complete = false;
+        break;
+      }
       if (stat.isFile()) {
         files += 1;
         size += stat.size;
@@ -372,6 +380,11 @@ async function inventoryAsync(root: string) {
         const dir = await fs.promises.opendir(target);
         try {
           for await (const entry of dir) {
+            if (signal?.aborted) {
+              complete = false;
+              pending.length = 0;
+              break;
+            }
             if (++visited > 16_384) {
               complete = false;
               pending.length = 0;
@@ -399,10 +412,10 @@ export function readStorageLifecycle(pack: PackService) {
   };
 }
 
-export async function readStorageLifecycleAsync(pack: PackService) {
+export async function readStorageLifecycleAsync(pack: PackService, signal?: AbortSignal) {
   const [package_cache, package_store] = await Promise.all([
-    inventoryAsync(pack.cacheRoot),
-    inventoryAsync(pack.packagesRoot),
+    inventoryAsync(pack.cacheRoot, signal),
+    inventoryAsync(pack.packagesRoot, signal),
   ]);
   return {
     surface_kind: 'opl_storage_lifecycle_projection.v1',
