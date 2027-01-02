@@ -1,11 +1,18 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { acquireAdvisoryLock, isProcessAlive, isRecord, KernelError, mergePosixGuiFallbackPath, reclaimLockFileAtomically, resolveStatePaths, type AdvisoryLockHandle, type StatePaths } from '@opl/core';
-import { resolveCodexHome } from '@opl/connect';
 import { DaemonRpcError } from '../errors.ts';
 import type { DaemonSessionFilePayload } from '../server/socket-server.ts';
+
+function resolveClientCodexHome(): string {
+  return path.resolve(
+    process.env.CODEX_HOME?.trim()
+    || path.join(process.env.HOME?.trim() || os.homedir(), '.codex'),
+  );
+}
 
 const IN_FLIGHT_BOOTS = new Map<string, Promise<DaemonSessionFilePayload>>();
 
@@ -358,6 +365,152 @@ export async function callDaemonRpc(
   return sendSingleRpcOverSocket(session, method, params, options.timeoutMs ?? 15_000);
 }
 
+export class PersistentDaemonRpcClient {
+  readonly #stateDir?: string;
+  readonly #autoStart: boolean;
+  readonly #defaultTimeoutMs: number;
+  #sock: net.Socket | null = null;
+  #connectPromise: Promise<net.Socket> | null = null;
+  #buffer = '';
+  #nextId = 1;
+  #closed = false;
+  readonly #pending = new Map<number, {
+    resolve: (value: unknown) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
+
+  constructor(options: RpcCallOptions = {}) {
+    this.#stateDir = options.stateDir;
+    this.#autoStart = options.autoStart !== false;
+    this.#defaultTimeoutMs = options.timeoutMs ?? 15_000;
+  }
+
+  #rejectAll(err: Error): void {
+    for (const [id, entry] of this.#pending) {
+      clearTimeout(entry.timer);
+      entry.reject(err);
+      this.#pending.delete(id);
+    }
+  }
+
+  async #ensureConnected(): Promise<net.Socket> {
+    if (this.#closed) {
+      throw new DaemonRpcError(-32000, 'CLIENT_CLOSED', 'Persistent RPC client is closed.');
+    }
+    if (this.#sock && !this.#sock.destroyed) return this.#sock;
+    if (this.#connectPromise) return this.#connectPromise;
+
+    const promise = (async () => {
+      const paths = resolveStatePaths({ stateDir: this.#stateDir });
+      let session = readSessionFile(paths.session_file);
+      if (!session || !(await probeSocket(session.socket_path, 250))) {
+        if (!this.#autoStart) {
+          throw new DaemonRpcError(-32000, 'DAEMON_NOT_RUNNING', 'opld daemon is not running.');
+        }
+        session = await spawnDetachedDaemon(paths);
+      }
+
+      const sock = net.createConnection(session.socket_path);
+      sock.setEncoding('utf8');
+      this.#buffer = '';
+
+      await new Promise<void>((resolve, reject) => {
+        const onErr = (err: Error) => {
+          sock.destroy();
+          reject(new DaemonRpcError(-32000, 'SOCKET_ERROR', err.message));
+        };
+        sock.once('error', onErr);
+        sock.once('connect', () => {
+          sock.off('error', onErr);
+          resolve();
+        });
+      });
+
+      this.#sock = sock;
+      sock.on('data', (chunk: string) => {
+        this.#buffer += chunk;
+        let nl: number;
+        while ((nl = this.#buffer.indexOf('\n')) >= 0) {
+          const line = this.#buffer.slice(0, nl).trim();
+          this.#buffer = this.#buffer.slice(nl + 1);
+          if (!line) continue;
+          let frame: unknown;
+          try { frame = JSON.parse(line); } catch { continue; }
+          if (!isRecord(frame) || typeof frame.id !== 'number') continue;
+          const entry = this.#pending.get(frame.id);
+          if (!entry) continue;
+          this.#pending.delete(frame.id);
+          clearTimeout(entry.timer);
+          if (isRecord(frame.error)) {
+            const errObj = frame.error;
+            const errData = isRecord(errObj.data) ? errObj.data : {};
+            const errCode = typeof errData.code === 'string' ? errData.code : 'RPC_ERROR';
+            entry.reject(
+              new DaemonRpcError(
+                typeof errObj.code === 'number' ? errObj.code : -32000,
+                errCode,
+                typeof errObj.message === 'string' ? errObj.message : 'RPC error',
+                errData,
+              ),
+            );
+          } else {
+            entry.resolve(frame.result);
+          }
+        }
+      });
+      const cleanup = () => {
+        if (this.#sock === sock) this.#sock = null;
+        this.#rejectAll(new DaemonRpcError(-32000, 'SOCKET_CLOSED', 'Daemon socket closed before completing RPC.'));
+      };
+      sock.on('error', cleanup);
+      sock.on('close', cleanup);
+
+      await this.#sendRaw(sock, 'daemon.handshake', {
+        token: session.token,
+        client_kind: 'opl_cli',
+        codex_home: resolveClientCodexHome(),
+        api_version: '2.0',
+      }, this.#defaultTimeoutMs);
+      return sock;
+    })();
+
+    this.#connectPromise = promise;
+    try {
+      return await promise;
+    } finally {
+      this.#connectPromise = null;
+    }
+  }
+
+  #sendRaw(sock: net.Socket, method: string, params: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
+    const id = this.#nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+        reject(new DaemonRpcError(-32000, 'RPC_TIMEOUT', `RPC '${method}' timed out after ${timeoutMs}ms.`));
+      }, timeoutMs);
+      this.#pending.set(id, { resolve, reject, timer });
+      sock.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+  }
+
+  async call(method: string, params: Record<string, unknown> = {}, timeoutMs = this.#defaultTimeoutMs): Promise<unknown> {
+    const sock = await this.#ensureConnected();
+    return this.#sendRaw(sock, method, params, timeoutMs);
+  }
+
+  close(): void {
+    this.#closed = true;
+    if (this.#sock) {
+      this.#sock.end();
+      this.#sock.destroy();
+      this.#sock = null;
+    }
+    this.#rejectAll(new DaemonRpcError(-32000, 'CLIENT_CLOSED', 'Persistent RPC client closed.'));
+  }
+}
+
 function sendSingleRpcOverSocket(
   session: DaemonSessionFilePayload,
   method: string,
@@ -407,7 +560,7 @@ function sendSingleRpcOverSocket(
           params: {
             token: session.token,
             client_kind: 'opl_cli',
-            codex_home: resolveCodexHome(),
+            codex_home: resolveClientCodexHome(),
             api_version: '2.0',
           },
         })}\n`,

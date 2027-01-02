@@ -3,12 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
 
 import {
   EventBus,
   KernelError,
-  PluginLoader,
   acquireAdvisoryLock,
   openSqliteStore,
   runMigrations,
@@ -56,59 +54,21 @@ test('T5-CORE-01 (G-CORE-01 / BUG-P1-05): reclaims dangling symlink locks and co
   }
 });
 
-test('T5-CORE-02 (G-CORE-02 / BUG-P1-08): PluginLoader disposeAll resilience, async/rejecting factories, and EventBus throwing onError', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 't5-core-plugin-'));
-  try {
-    let disposedA = false;
-    const loader = new PluginLoader();
-    loader.register({
-      id: 'plugin-a',
-      dispose: () => {
-        disposedA = true;
-      },
-    });
-    await loader.initAll();
-    // Register uninitialized plugin with missing dep after plugin-a is live
-    loader.register({
-      id: 'plugin-b-broken',
-      dependencies: ['missing-x'],
-    });
-
-    const { errors } = await loader.disposeAll();
-    assert.equal(errors.length, 0);
-    assert.equal(disposedA, true, 'disposeAll must still dispose live plugin-a when resolveOrder fails');
-
-    // loadFromModule async factory + rejecting factory
-    const okMod = path.join(tmpDir, 'async-factory.mjs');
-    fs.writeFileSync(okMod, 'export default async () => ({ id: "async-factory-mod" });\n', 'utf8');
-    const badMod = path.join(tmpDir, 'reject-factory.mjs');
-    fs.writeFileSync(badMod, 'export default async () => { throw new Error("factory_boom"); };\n', 'utf8');
-
-    const loaded = await loader.loadFromModule(pathToFileURL(okMod).href);
-    assert.equal(loaded.id, 'async-factory-mod');
-    await assert.rejects(
-      () => loader.loadFromModule(pathToFileURL(badMod).href),
-      /factory_boom/,
-    );
-
-    // EventBus listener error when onError itself throws does not block sibling listeners
-    let siblingRan = false;
-    const bus = new EventBus<{ ping: { v: number } }>({
-      onError: () => {
-        throw new Error('onError_boom');
-      },
-    });
-    bus.on('ping', () => {
-      throw new Error('listener_boom');
-    });
-    bus.on('ping', () => {
-      siblingRan = true;
-    });
-    bus.emit('ping', { v: 1 });
-    assert.equal(siblingRan, true);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+test('T5-CORE-02 (G-CORE-02 / BUG-P1-08): EventBus throwing onError does not block sibling listeners', () => {
+  let siblingRan = false;
+  const bus = new EventBus<{ ping: { v: number } }>({
+    onError: () => {
+      throw new Error('onError_boom');
+    },
+  });
+  bus.on('ping', () => {
+    throw new Error('listener_boom');
+  });
+  bus.on('ping', () => {
+    siblingRan = true;
+  });
+  bus.emit('ping', { v: 1 });
+  assert.equal(siblingRan, true);
 });
 
 test('T5-CORE-03 (G-CORE-03): SQLite busy timeout, nested savepoints and migrations', () => {

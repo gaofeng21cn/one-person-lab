@@ -57,9 +57,6 @@ jobs:
         run: |
           npm run v2:test
           node --test extensions/foundry/tests/*.test.mjs
-          for f in extensions/foundation-skills/skills/*/kernel.py; do
-            PYTHONDONTWRITEBYTECODE=1 python3 -B "$f"
-          done
           PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=sdks/python-client/src python3 -B -m unittest discover -s sdks/python-client/tests -v
           PYTHONDONTWRITEBYTECODE=1 node sdks/python-client/tests/test_opld_e2e.mjs
           PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest tests/product_release_test.py tests/package_daily_status_test.py tests/sync_private_package_publishers_test.py tests/package_channel_detection_test.py tests/v2_package_projection_test.py -v

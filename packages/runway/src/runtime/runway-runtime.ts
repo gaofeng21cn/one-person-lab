@@ -85,7 +85,7 @@ const DEFAULT_MAX_WORKSPACE_SNAPSHOT_FILES = 20_000;
 const MAX_WORKSPACE_SNAPSHOT_FILE_BYTES = 10n * 1024n * 1024n;
 
 interface WorkspaceFileDigest {
-  readonly sha256: string;
+  readonly sha256?: string;
 }
 
 interface WorkspaceFileSnapshot extends WorkspaceFileDigest {
@@ -882,6 +882,7 @@ export class RunwayRuntime {
     artifactDomain?: readonly string[] | null,
   ): WorkspaceSnapshot {
     const startedNs = BigInt(Date.now()) * 1_000_000n;
+    const recentCutoffNs = startedNs - 2_000_000_000n;
     const files = new Map<string, WorkspaceFileSnapshot>();
     for (const { abs, rel } of workspaceSnapshotEntries(workspaceRoot, artifactDomain)) {
       try {
@@ -891,7 +892,9 @@ export class RunwayRuntime {
         if (files.size >= this.#maxWorkspaceSnapshotFiles) {
           return { files, startedNs, truncated: true, artifactDomain };
         }
-        files.set(rel, { sha256: sha256Prefixed(fs.readFileSync(abs)), size, mtimeNs, ino });
+        // Only hash files touched near the snapshot window; older files are matched by (ino, size, mtimeNs).
+        const sha256 = mtimeNs >= recentCutoffNs ? sha256Prefixed(fs.readFileSync(abs)) : undefined;
+        files.set(rel, { ...(sha256 ? { sha256 } : {}), size, mtimeNs, ino });
       } catch {
         // Workspace files can disappear or become unreadable while scanning.
       }
@@ -921,8 +924,7 @@ export class RunwayRuntime {
         if (!before && (!baseline || baseline.truncated || eligibleFiles > this.#maxWorkspaceSnapshotFiles)
           && Number(stat.mtimeMs) < cutoffMs) continue;
 
-        // Reuse the baseline hash only when the identity and timestamp match and the
-        // timestamp predates the baseline by more than a coarse filesystem clock tick.
+        // Reuse the baseline metadata only when identity and timestamp match and predates the coarse clock tick window.
         if (reuseBeforeNs !== undefined && before && 'mtimeNs' in before
           && stat.mtimeNs < reuseBeforeNs && stat.mtimeNs === before.mtimeNs
           && stat.size === before.size && stat.ino === before.ino) continue;

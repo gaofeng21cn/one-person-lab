@@ -1244,6 +1244,7 @@ export class DaemonRuntime {
     }
 
     await this.#initialPackageDiscovery;
+    await this.appStateCache.dispose();
     try {
       this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
     } catch {

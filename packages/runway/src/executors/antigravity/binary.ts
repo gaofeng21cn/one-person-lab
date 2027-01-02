@@ -1,5 +1,7 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { isExecutableFile, posixGuiFallbackPathDirs } from '@opl/core';
 import { RunwayError } from '../../errors.ts';
 import { codexRuntimeRoot } from '../codex/binary.ts';
@@ -119,21 +121,80 @@ export function resolveAgyBinary(
   return resolveAgyFromRuntime(env) ?? resolveExternalAgyBinary(env);
 }
 
+const execFileAsync = promisify(execFile);
+const agyVersionCache = new Map<string, { signature: string; version: string | null }>();
+const agyVersionInFlight = new Map<string, Promise<string | null>>();
+
+function agyBinarySignature(binaryPath: string): string | undefined {
+  const stat = fs.statSync(binaryPath, { bigint: true, throwIfNoEntry: false });
+  if (!stat) return undefined;
+  return [binaryPath, stat.dev, stat.ino, stat.size, stat.ctimeNs].join(':');
+}
+
+function parseAgyVersionText(combined: string): string | null {
+  const match = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(combined);
+  return match ? match[1]! : null;
+}
+
+export async function probeAgyVersionAsync(binaryPath: string | null | undefined): Promise<string | null> {
+  if (!binaryPath || !isExecutableFile(binaryPath)) return null;
+  const signature = agyBinarySignature(binaryPath);
+  if (!signature) return null;
+  const cached = agyVersionCache.get(binaryPath);
+  if (cached && cached.signature === signature) return cached.version;
+  const existing = agyVersionInFlight.get(signature);
+  if (existing) return existing;
+  const pending = execFileAsync(binaryPath, ['--version'], {
+    timeout: 2500,
+    killSignal: 'SIGKILL',
+    maxBuffer: 64 * 1024,
+  })
+    .then(({ stdout, stderr }) => parseAgyVersionText(`${stdout ?? ''}\n${stderr ?? ''}`.trim()))
+    .catch(() => null)
+    .then((version) => {
+      if (agyBinarySignature(binaryPath) === signature) {
+        agyVersionCache.set(binaryPath, { signature, version });
+      }
+      return version;
+    })
+    .finally(() => {
+      agyVersionInFlight.delete(signature);
+    });
+  agyVersionInFlight.set(signature, pending);
+  return pending;
+}
+
 export function observedAgyVersion(binaryPath: string | null | undefined): string | null {
   if (!binaryPath || !isExecutableFile(binaryPath)) return null;
+  const signature = agyBinarySignature(binaryPath);
+  if (!signature) return null;
+  const cached = agyVersionCache.get(binaryPath);
+  if (cached && cached.signature === signature) return cached.version;
   try {
     const out = spawnSync(binaryPath, ['--version'], {
       encoding: 'utf8',
       timeout: 2500,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    if (out.status !== 0 || out.error) return null;
-    const combined = `${out.stdout ?? ''}\n${out.stderr ?? ''}`.trim();
-    const match = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(combined);
-    return match ? match[1]! : null;
+    const version = out.status === 0 && !out.error
+      ? parseAgyVersionText(`${out.stdout ?? ''}\n${out.stderr ?? ''}`.trim())
+      : null;
+    agyVersionCache.set(binaryPath, { signature, version });
+    return version;
   } catch {
+    agyVersionCache.set(binaryPath, { signature, version: null });
     return null;
   }
+}
+
+export function observedAgyVersionCached(binaryPath: string | null | undefined): string | null {
+  if (!binaryPath || !isExecutableFile(binaryPath)) return null;
+  const signature = agyBinarySignature(binaryPath);
+  if (!signature) return null;
+  const cached = agyVersionCache.get(binaryPath);
+  if (cached && cached.signature === signature) return cached.version;
+  void probeAgyVersionAsync(binaryPath);
+  return null;
 }
 
 export function parseAgyModelsOutput(stdout: string): Array<{ readonly id: string; readonly label: string }> {

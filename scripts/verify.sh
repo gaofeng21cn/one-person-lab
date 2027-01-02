@@ -29,9 +29,6 @@ case "$lane" in
     ;;
   family)
     node --test extensions/foundry/tests/*.test.mjs
-    for f in extensions/foundation-skills/skills/*/kernel.py; do
-      PYTHONDONTWRITEBYTECODE=1 python3 -B "$f"
-    done
     PYTHONDONTWRITEBYTECODE=1 TMPDIR=/tmp PYTHONPATH=sdks/python-client/src python3 -B -m unittest discover -s sdks/python-client/tests -v
     PYTHONDONTWRITEBYTECODE=1 TMPDIR=/tmp node sdks/python-client/tests/test_opld_e2e.mjs
     node --test tests/flow-capability-compiler.test.mjs

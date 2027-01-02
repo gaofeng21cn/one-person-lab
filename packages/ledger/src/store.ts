@@ -46,22 +46,41 @@ function hydrateRow<K extends LedgerEntryKind = LedgerEntryKind>(row: RawLedgerR
   };
 }
 
+const preparedStatementCache = new WeakMap<LedgerDb, Map<string, ReturnType<LedgerDb['prepare']>>>();
+
+function getCachedStatement(db: LedgerDb, sql: string): ReturnType<LedgerDb['prepare']> {
+  let cache = preparedStatementCache.get(db);
+  if (!cache) {
+    cache = new Map();
+    preparedStatementCache.set(db, cache);
+  }
+  let stmt = cache.get(sql);
+  if (!stmt) {
+    stmt = db.prepare(sql);
+    cache.set(sql, stmt);
+  }
+  return stmt;
+}
+
+function normalizeIsoTimestamp(value: string): string {
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : value;
+}
+
 function verifyForeignParents(
   db: LedgerDb,
   taskId: string,
   stageRunId: string | null,
   attemptId: string | null,
 ): void {
-  if (stageRunId !== null) {
-    const stageRow = db
-      .prepare('SELECT task_id FROM stage_runs WHERE stage_run_id = ?')
+  if (stageRunId === null && attemptId === null) return;
+  if (stageRunId !== null && attemptId === null) {
+    const stageRow = getCachedStatement(db, 'SELECT task_id FROM stage_runs WHERE stage_run_id = ?')
       .get(stageRunId) as { task_id: string } | undefined;
     if (!stageRow) {
-      throw new LedgerError(
-        'STAGE_RUN_NOT_FOUND',
-        `StageRun '${stageRunId}' does not exist.`,
-        { task_id: taskId, stage_run_id: stageRunId },
-      );
+      throw new LedgerError('STAGE_RUN_NOT_FOUND', `StageRun '${stageRunId}' does not exist.`, {
+        task_id: taskId, stage_run_id: stageRunId,
+      });
     }
     if (stageRow.task_id !== taskId) {
       throw new LedgerError(
@@ -70,32 +89,17 @@ function verifyForeignParents(
         { task_id: taskId, stage_run_id: stageRunId, actual_task_id: stageRow.task_id },
       );
     }
+    return;
   }
-
-  if (attemptId !== null) {
-    const attemptRow = db
-      .prepare(
-        'SELECT a.stage_run_id, s.task_id FROM attempts a JOIN stage_runs s ON s.stage_run_id = a.stage_run_id WHERE a.attempt_id = ?',
-      )
-      .get(attemptId) as { stage_run_id: string; task_id: string } | undefined;
+  if (stageRunId === null && attemptId !== null) {
+    const attemptRow = getCachedStatement(
+      db,
+      'SELECT a.stage_run_id, s.task_id FROM attempts a JOIN stage_runs s ON s.stage_run_id = a.stage_run_id WHERE a.attempt_id = ?',
+    ).get(attemptId) as { stage_run_id: string; task_id: string } | undefined;
     if (!attemptRow) {
-      throw new LedgerError(
-        'ATTEMPT_NOT_FOUND',
-        `Attempt '${attemptId}' does not exist.`,
-        { task_id: taskId, stage_run_id: stageRunId, attempt_id: attemptId },
-      );
-    }
-    if (stageRunId !== null && attemptRow.stage_run_id !== stageRunId) {
-      throw new LedgerError(
-        'STAGE_ATTEMPT_MISMATCH',
-        `Attempt '${attemptId}' belongs to stage_run '${attemptRow.stage_run_id}', not '${stageRunId}'.`,
-        {
-          task_id: taskId,
-          stage_run_id: stageRunId,
-          attempt_id: attemptId,
-          actual_stage_run_id: attemptRow.stage_run_id,
-        },
-      );
+      throw new LedgerError('ATTEMPT_NOT_FOUND', `Attempt '${attemptId}' does not exist.`, {
+        task_id: taskId, stage_run_id: stageRunId, attempt_id: attemptId,
+      });
     }
     if (attemptRow.task_id !== taskId) {
       throw new LedgerError(
@@ -104,6 +108,50 @@ function verifyForeignParents(
         { task_id: taskId, attempt_id: attemptId, actual_task_id: attemptRow.task_id },
       );
     }
+    return;
+  }
+  const joined = getCachedStatement(
+    db,
+    'SELECT s.task_id AS stage_task_id, a.stage_run_id AS attempt_stage_run_id, sa.task_id AS attempt_task_id '
+      + 'FROM (SELECT 1) '
+      + 'LEFT JOIN stage_runs s ON s.stage_run_id = ? '
+      + 'LEFT JOIN attempts a ON a.attempt_id = ? '
+      + 'LEFT JOIN stage_runs sa ON sa.stage_run_id = a.stage_run_id',
+  ).get(stageRunId, attemptId) as {
+    stage_task_id: string | null;
+    attempt_stage_run_id: string | null;
+    attempt_task_id: string | null;
+  };
+  if (joined.stage_task_id === null) {
+    throw new LedgerError('STAGE_RUN_NOT_FOUND', `StageRun '${stageRunId}' does not exist.`, {
+      task_id: taskId, stage_run_id: stageRunId,
+    });
+  }
+  if (joined.stage_task_id !== taskId) {
+    throw new LedgerError(
+      'TASK_STAGE_MISMATCH',
+      `StageRun '${stageRunId}' belongs to task '${joined.stage_task_id}', not '${taskId}'.`,
+      { task_id: taskId, stage_run_id: stageRunId, actual_task_id: joined.stage_task_id },
+    );
+  }
+  if (joined.attempt_stage_run_id === null) {
+    throw new LedgerError('ATTEMPT_NOT_FOUND', `Attempt '${attemptId}' does not exist.`, {
+      task_id: taskId, stage_run_id: stageRunId, attempt_id: attemptId,
+    });
+  }
+  if (joined.attempt_stage_run_id !== stageRunId) {
+    throw new LedgerError(
+      'STAGE_ATTEMPT_MISMATCH',
+      `Attempt '${attemptId}' belongs to stage_run '${joined.attempt_stage_run_id}', not '${stageRunId}'.`,
+      { task_id: taskId, stage_run_id: stageRunId, attempt_id: attemptId, actual_stage_run_id: joined.attempt_stage_run_id },
+    );
+  }
+  if (joined.attempt_task_id !== taskId) {
+    throw new LedgerError(
+      'TASK_STAGE_MISMATCH',
+      `Attempt '${attemptId}' belongs to task '${joined.attempt_task_id}', not '${taskId}'.`,
+      { task_id: taskId, attempt_id: attemptId, actual_task_id: joined.attempt_task_id },
+    );
   }
 }
 
@@ -160,10 +208,12 @@ export function appendEntryWithDb<K extends LedgerEntryKind>(
   input: AppendLedgerEntryInput<K>,
 ): LedgerEntry<K> {
   const { entry, payloadJson } = validateLedgerEntryInput(input);
+  const normalizedCreatedAt = normalizeIsoTimestamp(entry.created_at);
   verifyForeignParents(db, entry.task_id, entry.stage_run_id, entry.attempt_id);
 
   try {
-    db.prepare(
+    getCachedStatement(
+      db,
       'INSERT INTO ledger_entries (entry_id, task_id, stage_run_id, attempt_id, entry_kind, owner_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
       entry.entry_id,
@@ -173,13 +223,13 @@ export function appendEntryWithDb<K extends LedgerEntryKind>(
       entry.entry_kind,
       entry.owner_id,
       payloadJson,
-      entry.created_at,
+      normalizedCreatedAt,
     );
   } catch (error) {
     mapSqliteInsertError(db, entry, error);
   }
 
-  return entry;
+  return normalizedCreatedAt === entry.created_at ? entry : { ...entry, created_at: normalizedCreatedAt };
 }
 
 export function appendEntriesWithDb(
@@ -248,14 +298,9 @@ export function queryTimeline(db: LedgerDb, query: TimelineQuery): LedgerEntry[]
     params.push(query.owner_id);
   }
   if (query.since) {
-    const parsedSince = Date.parse(query.since);
-    const normalizedSince = Number.isFinite(parsedSince)
-      ? new Date(parsedSince).toISOString()
-      : query.since;
-    conditions.push(
-      "(CASE WHEN unixepoch(created_at, 'subsec') IS NOT NULL AND unixepoch(?, 'subsec') IS NOT NULL THEN unixepoch(created_at, 'subsec') >= unixepoch(?, 'subsec') ELSE created_at >= ? END)",
-    );
-    params.push(normalizedSince, normalizedSince, normalizedSince);
+    const normalizedSince = normalizeIsoTimestamp(query.since);
+    conditions.push('created_at >= ?');
+    params.push(normalizedSince);
   }
   if (query.entry_kind !== undefined) {
     const kinds = Array.isArray(query.entry_kind) ? query.entry_kind : [query.entry_kind];
@@ -285,8 +330,8 @@ export function queryTimeline(db: LedgerDb, query: TimelineQuery): LedgerEntry[]
   const offset = Math.max(0, Math.trunc(query.offset ?? 0));
   const dir = query.order === 'desc' ? 'DESC' : 'ASC';
 
-  const sql = `SELECT entry_id, task_id, stage_run_id, attempt_id, entry_kind, owner_id, payload_json, created_at FROM ledger_entries WHERE ${conditions.join(' AND ')} ORDER BY COALESCE(unixepoch(created_at, 'subsec'), 0) ${dir}, created_at ${dir}, rowid ${dir} LIMIT ? OFFSET ?`;
-  const rows = db.prepare(sql).all(...params, limit, offset) as unknown as RawLedgerRow[];
+  const sql = `SELECT entry_id, task_id, stage_run_id, attempt_id, entry_kind, owner_id, payload_json, created_at FROM ledger_entries WHERE ${conditions.join(' AND ')} ORDER BY created_at ${dir}, rowid ${dir} LIMIT ? OFFSET ?`;
+  const rows = getCachedStatement(db, sql).all(...params, limit, offset) as unknown as RawLedgerRow[];
   return rows.map((row) => hydrateRow(row));
 }
 
@@ -303,8 +348,8 @@ function queryAllTaskEntries(
     conditions.push(`entry_kind IN (${placeholders})`);
     params.push(...entryKinds);
   }
-  const sql = `SELECT entry_id, task_id, stage_run_id, attempt_id, entry_kind, owner_id, payload_json, created_at FROM ledger_entries WHERE ${conditions.join(' AND ')} ORDER BY COALESCE(unixepoch(created_at, 'subsec'), 0) ASC, created_at ASC, rowid ASC`;
-  const rows = db.prepare(sql).all(...params) as unknown as RawLedgerRow[];
+  const sql = `SELECT entry_id, task_id, stage_run_id, attempt_id, entry_kind, owner_id, payload_json, created_at FROM ledger_entries WHERE ${conditions.join(' AND ')} ORDER BY created_at ASC, rowid ASC`;
+  const rows = getCachedStatement(db, sql).all(...params) as unknown as RawLedgerRow[];
   return rows.map((row) => hydrateRow(row));
 }
 
@@ -353,13 +398,7 @@ export function queryReceipts(
   }) as LedgerEntry<'owner_receipt'>[];
 }
 
-export function queryDebts(db: LedgerDb, query: DebtsQuery): QualityDebtRecord[] {
-  const entries = queryAllTaskEntries(db, query.task_id, [
-    'quality_debt',
-    'owner_receipt',
-    'human_decision',
-  ]);
-
+function computeDebtsFromEntries(entries: readonly LedgerEntry[], unresolvedOnly?: boolean): QualityDebtRecord[] {
   const records: Array<{
     debt_key: string;
     entry: LedgerEntry<'quality_debt'>;
@@ -399,11 +438,8 @@ export function queryDebts(db: LedgerDb, query: DebtsQuery): QualityDebtRecord[]
         blocks_submission: debtEntry.payload.blocks_submission !== false,
       });
       const existing = openIndicesByKey.get(debtKey);
-      if (existing) {
-        existing.push(idx);
-      } else {
-        openIndicesByKey.set(debtKey, [idx]);
-      }
+      if (existing) existing.push(idx);
+      else openIndicesByKey.set(debtKey, [idx]);
     } else if (entry.entry_kind === 'owner_receipt') {
       const payload = entry.payload as LedgerEntry<'owner_receipt'>['payload'];
       if (typeof payload.resolves_debt === 'string' && payload.resolves_debt.trim()) {
@@ -428,7 +464,16 @@ export function queryDebts(db: LedgerDb, query: DebtsQuery): QualityDebtRecord[]
     }
   }
 
-  return query.unresolved_only ? records.filter((r) => r.status === 'open') : records;
+  return unresolvedOnly ? records.filter((r) => r.status === 'open') : records;
+}
+
+export function queryDebts(db: LedgerDb, query: DebtsQuery): QualityDebtRecord[] {
+  const entries = queryAllTaskEntries(db, query.task_id, [
+    'quality_debt',
+    'owner_receipt',
+    'human_decision',
+  ]);
+  return computeDebtsFromEntries(entries, query.unresolved_only);
 }
 
 function sha256FileHex(filePath: string): string {
@@ -522,7 +567,7 @@ export function verifyTaskLineage(
     ? { workspace_root: optionsOrWorkspace }
     : optionsOrWorkspace;
   const entries = queryAllTaskEntries(db, taskId);
-  const debts = queryDebts(db, { task_id: taskId, unresolved_only: true });
+  const debts = computeDebtsFromEntries(entries, true);
   const openBlockingDebts = debts.filter((d) => d.blocks_submission).length;
 
   let artifactCount = 0;

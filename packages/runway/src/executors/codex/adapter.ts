@@ -1,4 +1,6 @@
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import { promisify } from 'node:util';
 import { isProcessAlive, isRecord } from '@opl/core';
 import {
   type ExecutionOutcome,
@@ -40,15 +42,24 @@ export interface CodexExecutorAdapterOptions {
   readonly defaultTransport?: 'exec' | 'app-server';
 }
 
-function probeBundledCodexModels(binaryPath: string, env: NodeJS.ProcessEnv): string[] {
-  const probe = spawnSync(binaryPath, ['debug', 'models', '--bundled'], {
-    encoding: 'utf8',
-    timeout: 5_000,
-    env,
-  });
-  if (probe.status !== 0 || probe.error || !probe.stdout) return [];
+const execFileAsync = promisify(execFile);
+const codexHealthCache = new Map<string, { signature: string; version: string; models: string[] }>();
+
+function codexFileSignature(binaryPath: string): string | undefined {
+  const stat = fs.statSync(binaryPath, { bigint: true, throwIfNoEntry: false });
+  if (!stat) return undefined;
+  return [binaryPath, stat.dev, stat.ino, stat.size, stat.ctimeNs].join(':');
+}
+
+async function probeBundledCodexModels(binaryPath: string, env: NodeJS.ProcessEnv): Promise<string[]> {
   try {
-    const parsed = JSON.parse(probe.stdout) as { models?: unknown };
+    const { stdout } = await execFileAsync(binaryPath, ['debug', 'models', '--bundled'], {
+      encoding: 'utf8',
+      timeout: 5_000,
+      env,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    const parsed = JSON.parse(stdout) as { models?: unknown };
     if (!Array.isArray(parsed.models)) return [];
     const models: string[] = [];
     for (const item of parsed.models) {
@@ -103,21 +114,35 @@ export class CodexExecutorAdapter implements ExecutorAdapter {
       return { available: false, reason: 'codex_binary_not_found' };
     }
     const env = this.#getEnv();
-    const r = spawnSync(bin.path, ['--version'], {
-      encoding: 'utf8',
-      timeout: 5_000,
-      env,
-    });
-    if (r.status !== 0 || r.error) {
+    const signature = codexFileSignature(bin.path);
+    const cached = signature ? codexHealthCache.get(bin.path) : undefined;
+    if (signature && cached && cached.signature === signature) {
+      return { available: true, version: cached.version, models: cached.models };
+    }
+    let version: string;
+    try {
+      const { stdout } = await execFileAsync(bin.path, ['--version'], {
+        encoding: 'utf8',
+        timeout: 5_000,
+        env,
+        maxBuffer: 64 * 1024,
+      });
+      version = stdout.trim();
+    } catch (error) {
+      const err = error as { stderr?: string; message?: string };
       return {
         available: false,
-        reason: r.stderr?.trim() || r.error?.message || 'codex_version_failed',
+        reason: err.stderr?.trim() || err.message || 'codex_version_failed',
       };
+    }
+    const models = await probeBundledCodexModels(bin.path, env);
+    if (signature && codexFileSignature(bin.path) === signature) {
+      codexHealthCache.set(bin.path, { signature, version, models });
     }
     return {
       available: true,
-      version: r.stdout.trim(),
-      models: probeBundledCodexModels(bin.path, env),
+      version,
+      models,
     };
   }
 

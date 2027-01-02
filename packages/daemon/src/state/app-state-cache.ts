@@ -13,7 +13,7 @@ import { shouldSyncToAgy, shouldSyncToCodex, type InstalledPackageRecord, type P
 import type { ScheduleRunner } from '@opl/runway';
 import type { WorkspaceService } from '@opl/workspace';
 import { knowledgeSourceActions, projectKnowledgeSources } from '../rpc/knowledge-source-actions.ts';
-import { projectAgyRuntime, projectApplicationManagement, projectCodexRuntime, projectRuntimeDependencies, readStorageLifecycle } from './settings-projection.ts';
+import { projectAgyRuntime, projectApplicationManagement, projectCodexRuntime, projectRuntimeDependencies, readStorageLifecycleAsync, type readStorageLifecycle } from './settings-projection.ts';
 import { agyImportAction, agyInstallAction } from '../rpc/agy-runtime.ts';
 import { codexInstallAction } from '../rpc/codex-runtime.ts';
 import { engineRuntimeActions } from '../rpc/engine-runtime-actions.ts';
@@ -221,6 +221,9 @@ export class AppStateCache {
   readonly #workspaceService: WorkspaceService;
   readonly #scheduleRunner: ScheduleRunner;
   #storageInventory?: { readAt: number; projection: ReturnType<typeof readStorageLifecycle> };
+  #storageInventoryInFlight: Promise<void> | null = null;
+  #storageInventoryAbort: AbortController | null = null;
+  #disposed = false;
   #codexRuntimeCache?: { readAt: number; projection: ReturnType<typeof projectCodexRuntime> };
   #agyRuntimeCache?: { readAt: number; projection: ReturnType<typeof projectAgyRuntime> };
   readonly #catalog: OfficialSoftwareCatalog;
@@ -297,6 +300,14 @@ export class AppStateCache {
     this.#agyRuntimeCache = undefined;
     this.#agyAccessCache.clear();
     this.#trustedSnapshots.clear();
+  }
+
+  async dispose(): Promise<void> {
+    this.#disposed = true;
+    this.#storageInventoryAbort?.abort();
+    if (this.#storageInventoryInFlight) {
+      await this.#storageInventoryInFlight.catch(() => {});
+    }
   }
 
   async refreshCatalog() {
@@ -449,8 +460,35 @@ export class AppStateCache {
     );
 
     const knowledgeSources = snapshot.knowledge_sources;
-    if (!this.#storageInventory || Date.now() - this.#storageInventory.readAt >= 30_000) {
-      this.#storageInventory = { readAt: Date.now(), projection: readStorageLifecycle(this.#packService) };
+    if (!this.#storageInventory) {
+      this.#storageInventory = {
+        readAt: 0,
+        projection: {
+          surface_kind: 'opl_storage_lifecycle_projection.v1',
+          read_only: true,
+          package_cache: { path: this.#packService.cacheRoot, size_bytes: 0, file_count: 0, complete: false },
+          package_store: { path: this.#packService.packagesRoot, size_bytes: 0, file_count: 0, complete: false },
+        },
+      };
+    }
+    if (!this.#disposed && !this.#storageInventoryInFlight && Date.now() - this.#storageInventory.readAt >= 30_000) {
+      const abort = new AbortController();
+      this.#storageInventoryAbort = abort;
+      this.#storageInventoryInFlight = readStorageLifecycleAsync(this.#packService, abort.signal)
+        .then((projection) => {
+          if (!abort.signal.aborted && !this.#disposed) {
+            this.#storageInventory = { readAt: Date.now(), projection };
+          }
+        })
+        .catch(() => {
+          if (!abort.signal.aborted && !this.#disposed && this.#storageInventory) {
+            this.#storageInventory = { ...this.#storageInventory, readAt: Date.now() };
+          }
+        })
+        .finally(() => {
+          if (this.#storageInventoryAbort === abort) this.#storageInventoryAbort = null;
+          this.#storageInventoryInFlight = null;
+        });
     }
     const trustedSnapshot: AppStateSnapshot = {
       ...snapshot,
