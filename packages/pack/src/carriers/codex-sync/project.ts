@@ -3,15 +3,23 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveStatePaths } from '@opl/core';
 import { PackError } from '../../errors.ts';
-import { CODEX_PLUGIN_NAME_REGEX, type OplPackageManifestV2 } from '../../manifest/schema.ts';
+import type { OplPackageManifestV2 } from '../../manifest/schema.ts';
 import type { InstalledPackageRecord } from '../../types.ts';
 import {
-  isWithinDirectory,
   normalizeRelativePosixPath,
   resolveSafePackagePath,
 } from '../../manifest/validate.ts';
+import {
+  OPL_LOCAL_MARKETPLACE_NAME,
+  assertSafeCodexPluginName,
+  copyCarrierResource,
+  readMarketplaceDoc,
+  resolveSafePluginTargetDir,
+  type MarketplaceDocument,
+  type MarketplacePluginEntry,
+} from '../shared.ts';
 
-export const OPL_LOCAL_MARKETPLACE_NAME = 'opl-local';
+export { OPL_LOCAL_MARKETPLACE_NAME, assertSafeCodexPluginName, type MarketplacePluginEntry };
 
 export interface CodexMarketplacePaths {
   readonly marketplace_root: string;
@@ -67,39 +75,6 @@ export function shouldSyncToCodex(manifest: OplPackageManifestV2): boolean {
   const hasSkills = (manifest.provides?.skills?.length ?? 0) > 0;
   const hasMcp = (manifest.provides?.mcp_servers?.length ?? 0) > 0;
   return hasSkills || hasMcp;
-}
-
-export function assertSafeCodexPluginName(pluginName: string): string {
-  const trimmed = pluginName.trim();
-  if (
-    !trimmed
-    || trimmed.length > 128
-    || trimmed.includes('..')
-    || trimmed.includes('/')
-    || trimmed.includes('\\')
-    || !CODEX_PLUGIN_NAME_REGEX.test(trimmed)
-  ) {
-    throw new PackError(
-      'INVALID_MANIFEST',
-      `Unsafe Codex plugin_name '${pluginName}': must match ${CODEX_PLUGIN_NAME_REGEX.source} without path traversal.`,
-      { plugin_name: pluginName },
-    );
-  }
-  return trimmed;
-}
-
-function resolveSafePluginTargetDir(pluginsDir: string, pluginName: string): string {
-  const safeName = assertSafeCodexPluginName(pluginName);
-  const resolvedPluginsDir = path.resolve(pluginsDir);
-  const resolvedPluginDir = path.resolve(resolvedPluginsDir, safeName);
-  if (!isWithinDirectory(resolvedPluginsDir, resolvedPluginDir) || resolvedPluginDir === resolvedPluginsDir) {
-    throw new PackError(
-      'INVALID_MANIFEST',
-      `Codex plugin directory '${resolvedPluginDir}' escapes marketplace plugins directory '${resolvedPluginsDir}'.`,
-      { plugin_name: pluginName, plugins_dir: resolvedPluginsDir },
-    );
-  }
-  return resolvedPluginDir;
 }
 
 export function resolveCodexPluginName(manifest: OplPackageManifestV2): string {
@@ -225,50 +200,6 @@ export function buildCodexMcpJson(
   };
 }
 
-export interface MarketplacePluginEntry {
-  readonly name: string;
-  readonly source: {
-    readonly source: 'local';
-    readonly path: string;
-  };
-  readonly policy: {
-    readonly installation: 'AVAILABLE';
-    readonly authentication: 'ON_INSTALL';
-  };
-  readonly opl_package_id: string;
-  readonly version: string;
-}
-
-interface MarketplaceDocument {
-  name: string;
-  interface?: { displayName: string };
-  plugins: MarketplacePluginEntry[];
-}
-
-function readMarketplaceDoc(filePath: string): MarketplaceDocument {
-  if (!fs.existsSync(filePath)) {
-    return {
-      name: OPL_LOCAL_MARKETPLACE_NAME,
-      interface: { displayName: 'OPL Local Plugins' },
-      plugins: [],
-    };
-  }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<MarketplaceDocument>;
-    return {
-      name: typeof parsed.name === 'string' && parsed.name ? parsed.name : OPL_LOCAL_MARKETPLACE_NAME,
-      interface: parsed.interface ?? { displayName: 'OPL Local Plugins' },
-      plugins: Array.isArray(parsed.plugins) ? parsed.plugins : [],
-    };
-  } catch {
-    return {
-      name: OPL_LOCAL_MARKETPLACE_NAME,
-      interface: { displayName: 'OPL Local Plugins' },
-      plugins: [],
-    };
-  }
-}
-
 /** Read a managed Package's existing marketplace Skill projection without changing the carrier. */
 export function readManagedCodexSkillDirectory(marketplaceRoot: string, pkg: InstalledPackageRecord): string | undefined {
   const skills = pkg.manifest.provides?.skills;
@@ -316,37 +247,6 @@ function writeMarketplaceDocs(paths: CodexMarketplacePaths, doc: MarketplaceDocu
   fs.writeFileSync(paths.root_marketplace_json, jsonText, 'utf8');
 }
 
-// Codex omits symlinks when it stages a local plugin in its installation cache.
-// Materialize declared resources with copy-on-write where the filesystem supports it.
-function copyCarrierResource(
-  packageRoot: string,
-  source: string,
-  destination: string,
-  allowSymlinks: boolean,
-  ancestors = new Set<string>(),
-): void {
-  let stat = fs.lstatSync(source);
-  if (stat.isSymbolicLink()) {
-    const relativePath = path.relative(packageRoot, source).split(path.sep).join('/');
-    source = resolveSafePackagePath(packageRoot, relativePath, { allowSymlinks });
-    stat = fs.statSync(source);
-  }
-  if (stat.isFile()) {
-    fs.mkdirSync(path.dirname(destination), { recursive: true });
-    fs.copyFileSync(source, destination, fs.constants.COPYFILE_FICLONE);
-    return;
-  }
-  if (!stat.isDirectory() || ancestors.has(source) || isWithinDirectory(source, destination)) {
-    throw new PackError('INVALID_INPUT', `Invalid or recursive Codex plugin resource at '${source}'.`);
-  }
-  ancestors.add(source);
-  fs.mkdirSync(destination, { recursive: true });
-  for (const entry of fs.readdirSync(source)) {
-    copyCarrierResource(packageRoot, path.join(source, entry), path.join(destination, entry), allowSymlinks, ancestors);
-  }
-  ancestors.delete(source);
-}
-
 export function projectPackageToCodexMarketplace(input: {
   readonly manifest: OplPackageManifestV2;
   readonly installPath: string;
@@ -383,6 +283,46 @@ export function projectPackageToCodexMarketplace(input: {
 
   const pluginJson = buildCodexPluginJson(input.manifest);
   const mcpJson = buildCodexMcpJson(input.manifest, realInstall, allowSymlinks);
+  const stampFile = path.join(pluginDir, '.opl-projection-stamp.json');
+  const manifestStat = fs.statSync(path.join(realInstall, 'opl-package.json'), { throwIfNoEntry: false });
+  const dirStamp = (relDir: string): string => {
+    const abs = path.join(realInstall, normalizeRelativePosixPath(relDir));
+    const st = fs.lstatSync(abs, { bigint: true, throwIfNoEntry: false });
+    if (!st) return 'absent';
+    if (st.isDirectory()) {
+      const entries = fs.readdirSync(abs).sort();
+      return `d:${st.ino}:${st.mtimeNs}:${st.ctimeNs}:${entries.join(',')}`;
+    }
+    return `f:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  };
+  const skillStamps = (input.manifest.provides?.skills ?? []).map((skill) => [
+    skill.id,
+    dirStamp(skill.path),
+    dirStamp(`${normalizeRelativePosixPath(skill.path)}/SKILL.md`),
+  ]);
+  const stampKey = JSON.stringify({
+    id: input.manifest.identity.id,
+    version: input.manifest.identity.version,
+    installPath: realInstall,
+    manifestMtimeMs: manifestStat?.mtimeMs ?? 0,
+    skillStamps,
+    assetsStamp: dirStamp('assets'),
+    iconStamp: input.manifest.identity.icon ? dirStamp(input.manifest.identity.icon) : 'none',
+    pluginJson,
+    mcpJson,
+  });
+  if (fs.existsSync(path.join(pluginDir, '.codex-plugin', 'plugin.json')) && fs.existsSync(stampFile)) {
+    try {
+      if (fs.readFileSync(stampFile, 'utf8') === stampKey) {
+        const doc = readMarketplaceDoc(paths.agents_marketplace_json);
+        if (doc.plugins.some((p) => p.name === pluginName && p.opl_package_id === input.manifest.identity.id && p.version === input.manifest.identity.version)) {
+          return { plugin_name: pluginName, plugin_dir: pluginDir, marketplace_paths: paths, plugin_json: pluginJson };
+        }
+      }
+    } catch {
+      // Rebuild projection on unreadable stamp.
+    }
+  }
 
   // A failed resource copy must leave the previously installed projection usable.
   fs.mkdirSync(paths.plugins_dir, { recursive: true });
@@ -396,6 +336,7 @@ export function projectPackageToCodexMarketplace(input: {
       `${JSON.stringify(pluginJson, null, 2)}\n`,
       'utf8',
     );
+    fs.writeFileSync(path.join(stagedPlugin, '.opl-projection-stamp.json'), stampKey, 'utf8');
 
     if (mcpJson) {
       fs.writeFileSync(

@@ -170,6 +170,7 @@ export {
   resolveAgyBinary,
   resolveAgyFromRuntime,
   resolveExternalAgyBinary,
+  waitForAgyVersionProbe,
   type AgyBinaryInfo,
   type AgyBinarySource,
   type ResolveAgyBinaryOptions,

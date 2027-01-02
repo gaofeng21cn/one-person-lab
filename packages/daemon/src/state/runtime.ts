@@ -60,6 +60,7 @@ import {
   ScheduleRunner,
   SqliteRunwayStore,
   ensureRunwaySchema,
+  waitForAgyVersionProbe,
   type ExecuteStageOptions,
   type SandboxMode,
 } from '@opl/runway';
@@ -1245,6 +1246,7 @@ export class DaemonRuntime {
 
     await this.#initialPackageDiscovery;
     await this.appStateCache.dispose();
+    await waitForAgyVersionProbe();
     try {
       this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
     } catch {

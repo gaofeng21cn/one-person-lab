@@ -24,6 +24,7 @@ import {
   resolveCodexPluginName,
   shouldSyncToCodex,
 } from './project.ts';
+import { linkSkillDirSymlink } from '../shared.ts';
 import {
   ensureMarketplaceAvailable,
   type CodexCarrierRunner,
@@ -170,6 +171,29 @@ export async function syncPackageToCodex(
         options.manifest.host_hints?.codex?.sync_enabled === false
           ? 'sync_disabled'
           : 'no_codex_surface',
+      marketplace_root: marketplaceRoot,
+      marketplace_manifest_path: paths.agents_marketplace_json,
+      plugin_dir: null,
+      verified_by_readback: false,
+    };
+  }
+
+  const env = options.env ?? process.env;
+  if (env.OPL_CODEX_FAST_SYMLINK === '1') {
+    const codexHome = resolveConfiguredCodexHome(env);
+    const skillsRoot = path.join(codexHome, 'skills');
+    const realInstall = fs.realpathSync(options.installPath);
+    for (const skill of options.manifest.provides?.skills ?? []) {
+      if (skill.exposure === 'opt_in') continue;
+      const src = path.join(realInstall, skill.path);
+      if (fs.existsSync(path.join(src, 'SKILL.md'))) {
+        linkSkillDirSymlink(src, path.join(skillsRoot, skill.id));
+      }
+    }
+    return {
+      package_id: options.manifest.identity.id,
+      plugin_name: pluginName,
+      synced: true,
       marketplace_root: marketplaceRoot,
       marketplace_manifest_path: paths.agents_marketplace_json,
       plugin_dir: null,

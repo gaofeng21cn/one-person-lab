@@ -6,17 +6,20 @@ import { resolveStatePaths } from '@opl/core';
 import { PackError } from '../../errors.ts';
 import type { OplPackageManifestV2 } from '../../manifest/schema.ts';
 import {
-  isWithinDirectory,
   normalizeRelativePosixPath,
   resolveSafePackagePath,
 } from '../../manifest/validate.ts';
 import {
-  OPL_LOCAL_MARKETPLACE_NAME,
-  assertSafeCodexPluginName,
   buildCodexMcpJson,
   buildCodexPluginJson,
-  type MarketplacePluginEntry,
 } from '../codex-sync/project.ts';
+import {
+  assertSafeCodexPluginName,
+  copyCarrierResource,
+  readMarketplaceDoc,
+  resolveSafePluginTargetDir,
+  writeAtomicUtf8,
+} from '../shared.ts';
 
 export interface AgyCarrierPaths {
   readonly agy_root: string;
@@ -107,90 +110,6 @@ export function resolveAgyPluginName(manifest: OplPackageManifestV2): string {
       || manifest.host_hints?.codex?.plugin_name?.trim()
       || manifest.identity.id,
   );
-}
-
-function resolveSafePluginTargetDir(pluginsDir: string, pluginName: string): string {
-  const safeName = assertSafeCodexPluginName(pluginName);
-  const resolvedPluginsDir = path.resolve(pluginsDir);
-  const resolvedPluginDir = path.resolve(resolvedPluginsDir, safeName);
-  if (!isWithinDirectory(resolvedPluginsDir, resolvedPluginDir) || resolvedPluginDir === resolvedPluginsDir) {
-    throw new PackError(
-      'INVALID_MANIFEST',
-      `AGY plugin directory '${resolvedPluginDir}' escapes plugins directory '${resolvedPluginsDir}'.`,
-      { plugin_name: pluginName, plugins_dir: resolvedPluginsDir },
-    );
-  }
-  return resolvedPluginDir;
-}
-
-interface AgyMarketplaceDocument {
-  name: string;
-  interface?: { displayName: string };
-  plugins: MarketplacePluginEntry[];
-}
-
-function readMarketplaceDoc(filePath: string): AgyMarketplaceDocument {
-  if (!fs.existsSync(filePath)) {
-    return {
-      name: OPL_LOCAL_MARKETPLACE_NAME,
-      interface: { displayName: 'OPL Local Plugins' },
-      plugins: [],
-    };
-  }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<AgyMarketplaceDocument>;
-    return {
-      name: typeof parsed.name === 'string' && parsed.name ? parsed.name : OPL_LOCAL_MARKETPLACE_NAME,
-      interface: parsed.interface ?? { displayName: 'OPL Local Plugins' },
-      plugins: Array.isArray(parsed.plugins) ? parsed.plugins : [],
-    };
-  } catch {
-    return {
-      name: OPL_LOCAL_MARKETPLACE_NAME,
-      interface: { displayName: 'OPL Local Plugins' },
-      plugins: [],
-    };
-  }
-}
-
-function writeAtomicUtf8(filePath: string, content: string, mode = 0o600): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  const stage = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(stage, content, { flag: 'wx', mode });
-    fs.renameSync(stage, filePath);
-  } finally {
-    fs.rmSync(stage, { force: true });
-  }
-}
-
-function copyCarrierResource(
-  packageRoot: string,
-  source: string,
-  destination: string,
-  allowSymlinks: boolean,
-  ancestors = new Set<string>(),
-): void {
-  let stat = fs.lstatSync(source);
-  if (stat.isSymbolicLink()) {
-    const relativePath = path.relative(packageRoot, source).split(path.sep).join('/');
-    source = resolveSafePackagePath(packageRoot, relativePath, { allowSymlinks });
-    stat = fs.statSync(source);
-  }
-  if (stat.isFile()) {
-    fs.mkdirSync(path.dirname(destination), { recursive: true });
-    fs.copyFileSync(source, destination, fs.constants.COPYFILE_FICLONE);
-    return;
-  }
-  if (!stat.isDirectory() || ancestors.has(source) || isWithinDirectory(source, destination)) {
-    throw new PackError('INVALID_INPUT', `Invalid or recursive AGY plugin resource at '${source}'.`);
-  }
-  ancestors.add(source);
-  fs.mkdirSync(destination, { recursive: true });
-  for (const entry of fs.readdirSync(source)) {
-    copyCarrierResource(packageRoot, path.join(source, entry), path.join(destination, entry), allowSymlinks, ancestors);
-  }
-  ancestors.delete(source);
 }
 
 export function collectEnabledAgyOverlay(options: {
@@ -566,7 +485,10 @@ export function projectPackageToAgyCarrier(input: {
   };
   const mcpJson = buildCodexMcpJson(input.manifest, realInstall, allowSymlinks);
 
-  if (input.manifest.identity.id === 'opl-flow') {
+  const hasAgyBaselineTemplate =
+    fs.existsSync(path.join(realInstall, 'templates', 'antigravity', 'baseline-manifest.json'))
+    || fs.existsSync(path.join(realInstall, 'profile', 'manifest.json'));
+  if (hasAgyBaselineTemplate) {
     materializeAgyBaseline({ installPath: realInstall, paths, allowSymlinks, env: input.env });
   }
 
