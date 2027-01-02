@@ -52,6 +52,64 @@ test('built v2 daemon CLI entrypoints exist and load via OPL_USE_DIST=1', () => 
   assert.equal(versionNodeRoot.stdout.trim(), versionDirect.stdout.trim());
 });
 
+test('bin/opl prefers source by default even when dist/cli/bin-opl.bundle.mjs exists, and uses dist only with OPL_USE_DIST=1 or missing srcBin', () => {
+  const distBundleBin = path.join(repoRoot, 'packages', 'daemon', 'dist', 'cli', 'bin-opl.bundle.mjs');
+  assert.equal(fs.existsSync(distBundleBin), true, 'Run npm run build before built CLI tests');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-bin-source-first-'));
+  try {
+    const cleanEnv = { ...process.env, HOME: tmpDir, NODE_NO_WARNINGS: '1' };
+    delete cleanEnv.OPL_USE_DIST;
+    delete cleanEnv.OPL_USE_SOURCE;
+
+    // Real repo bin/opl succeeds by default when dist bundle exists
+    const realDefault = spawnSync(rootBin, ['--version'], { cwd: repoRoot, encoding: 'utf8', env: cleanEnv });
+    assert.equal(realDefault.status, 0, realDefault.stderr);
+    assert.match(realDefault.stdout.trim(), /^\d+\.\d+\.\d+$/);
+
+    // Isolated fixture checkout mimicking repo layout proves exact routing precedence
+    const fakeBin = path.join(tmpDir, 'bin', 'opl');
+    const fakeSrc = path.join(tmpDir, 'packages', 'daemon', 'src', 'cli', 'bin-opl.ts');
+    const fakeDistBundle = path.join(tmpDir, 'packages', 'daemon', 'dist', 'cli', 'bin-opl.bundle.mjs');
+    const fakeDistJs = path.join(tmpDir, 'packages', 'daemon', 'dist', 'cli', 'bin-opl.js');
+    fs.mkdirSync(path.dirname(fakeBin), { recursive: true });
+    fs.mkdirSync(path.dirname(fakeSrc), { recursive: true });
+    fs.mkdirSync(path.dirname(fakeDistBundle), { recursive: true });
+    fs.copyFileSync(rootBin, fakeBin);
+    fs.chmodSync(fakeBin, 0o755);
+    fs.writeFileSync(fakeSrc, "const mode: string = 'source';\nprocess.stdout.write(mode + '\\n');\n");
+    fs.writeFileSync(fakeDistBundle, "process.stdout.write('dist-bundle\\n');\n");
+    fs.writeFileSync(fakeDistJs, "process.stdout.write('dist-js\\n');\n");
+
+    const defaultRes = spawnSync(fakeBin, [], { cwd: tmpDir, encoding: 'utf8', env: cleanEnv });
+    assert.equal(defaultRes.status, 0, defaultRes.stderr);
+    assert.equal(defaultRes.stdout.trim(), 'source');
+
+    const distRes = spawnSync(fakeBin, [], {
+      cwd: tmpDir,
+      encoding: 'utf8',
+      env: { ...cleanEnv, OPL_USE_DIST: '1' },
+    });
+    assert.equal(distRes.status, 0, distRes.stderr);
+    assert.equal(distRes.stdout.trim(), 'dist-bundle');
+
+    const explicitSourceRes = spawnSync(fakeBin, [], {
+      cwd: tmpDir,
+      encoding: 'utf8',
+      env: { ...cleanEnv, OPL_USE_DIST: '0' },
+    });
+    assert.equal(explicitSourceRes.status, 0, explicitSourceRes.stderr);
+    assert.equal(explicitSourceRes.stdout.trim(), 'source');
+
+    fs.rmSync(fakeSrc);
+    const noSrcRes = spawnSync(fakeBin, [], { cwd: tmpDir, encoding: 'utf8', env: cleanEnv });
+    assert.equal(noSrcRes.status, 0, noSrcRes.stderr);
+    assert.equal(noSrcRes.stdout.trim(), 'dist-bundle');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('installer starts the fresh v2 daemon and leaves it stopped during a carrier-only update', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opl-install-'));
   const source = path.join(root, 'source');

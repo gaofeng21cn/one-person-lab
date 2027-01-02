@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
@@ -10,6 +11,8 @@ const MAX_ESM_WORKERS = 2;
 const MAX_STDOUT_BYTES = 2 * 1024 * 1024;
 const MAX_STDERR_BYTES = 512 * 1024;
 const PYTHON_COMMAND_RE = /^python(?:3(?:\.\d+)?)?(?:\.exe)?$/i;
+const ESM_WATCHED_EXTENSIONS = new Set(['.mjs', '.js', '.ts', '.cjs', '.json']);
+const ESM_IGNORED_DIRS = new Set(['node_modules', '.git', '.venv', '__pycache__', 'tmp', 'coverage']);
 
 export interface WarmCliResult {
   readonly exitCode: number;
@@ -18,11 +21,78 @@ export interface WarmCliResult {
 }
 
 const PYTHON_BOOTSTRAP = [
-  'import io, json, os, runpy, sys, traceback',
+  'import importlib, io, json, linecache, logging, os, runpy, sys, traceback',
   'MAX_OUT, MAX_ERR = 2097152, 524288',
   'ctrl = os.fdopen(3, "w", encoding="utf-8", buffering=1)',
+  'class _StreamProxy:',
+  '    def __init__(self, target):',
+  '        self._target = target',
+  '    def _set_target(self, target):',
+  '        self._target = target',
+  '    def write(self, data):',
+  '        return self._target.write(data)',
+  '    def writelines(self, lines):',
+  '        return self._target.writelines(lines)',
+  '    def flush(self):',
+  '        return self._target.flush()',
+  '    def isatty(self):',
+  '        return False',
+  '    def fileno(self):',
+  '        raise io.UnsupportedOperation("fileno")',
+  '    def __getattr__(self, name):',
+  '        return getattr(self._target, name)',
+  '_orig_in, _orig_out, _orig_err = sys.stdin, sys.stdout, sys.stderr',
+  '_out_proxy = _StreamProxy(_orig_out)',
+  '_err_proxy = _StreamProxy(_orig_err)',
+  'sys.stdout = _out_proxy',
+  'sys.stderr = _err_proxy',
+  '_BASELINE_MODULES = set(sys.modules.keys())',
+  'def _norm_roots(roots):',
+  '    out = []',
+  '    for r in roots:',
+  '        if not r:',
+  '            continue',
+  '        try:',
+  '            out.append(os.path.realpath(r))',
+  '        except OSError:',
+  '            pass',
+  '    return out',
+  'def _is_under_local_root(path_str, local_roots):',
+  '    if not path_str:',
+  '        return False',
+  '    lower = path_str.lower()',
+  '    if lower.endswith((".so", ".pyd", ".dylib")):',
+  '        return False',
+  '    try:',
+  '        real_p = os.path.realpath(path_str)',
+  '    except OSError:',
+  '        return False',
+  '    parts = set(real_p.split(os.sep))',
+  '    if "site-packages" in parts or "dist-packages" in parts:',
+  '        return False',
+  '    for root in local_roots:',
+  '        try:',
+  '            if os.path.commonpath([root, real_p]) == root:',
+  '                return True',
+  '        except ValueError:',
+  '            pass',
+  '    return False',
+  'def _is_local_pure_python(mod, local_roots):',
+  '    if mod is None:',
+  '        return False',
+  '    mod_file = getattr(mod, "__file__", None)',
+  '    if isinstance(mod_file, str):',
+  '        return _is_under_local_root(mod_file, local_roots)',
+  '    mod_path = getattr(mod, "__path__", None)',
+  '    if mod_path is not None:',
+  '        try:',
+  '            entries = list(mod_path)',
+  '        except Exception:',
+  '            entries = []',
+  '        return any(_is_under_local_root(p, local_roots) for p in entries if isinstance(p, str))',
+  '    return False',
   'while True:',
-  '    line = sys.stdin.readline()',
+  '    line = _orig_in.readline()',
   '    if not line:',
   '        break',
   '    req = json.loads(line)',
@@ -30,21 +100,23 @@ const PYTHON_BOOTSTRAP = [
   '    old_cwd = os.getcwd()',
   '    old_argv = sys.argv[:]',
   '    old_path = sys.path[:]',
-  '    old_in, old_out, old_err = sys.stdin, sys.stdout, sys.stderr',
   '    out_buf, err_buf = io.StringIO(), io.StringIO()',
   '    code = 0',
+  '    script = req["script"]',
+  '    script_dir = os.path.dirname(script)',
+  '    pp = [p for p in req["env"].get("PYTHONPATH", "").split(os.pathsep) if p]',
+  '    local_roots = _norm_roots([script_dir, req["cwd"], *pp])',
   '    try:',
   '        os.environ.clear()',
   '        os.environ.update(req["env"])',
   '        os.chdir(req["cwd"])',
-  '        script = req["script"]',
   '        sys.argv = [script, *req["args"]]',
-  '        script_dir = os.path.dirname(script)',
-  '        pp = [p for p in req["env"].get("PYTHONPATH", "").split(os.pathsep) if p]',
   '        sys.path[:] = ([script_dir] if script_dir else []) + pp + [p for p in old_path if p not in pp and p != script_dir]',
+  '        _out_proxy._set_target(out_buf)',
+  '        _err_proxy._set_target(err_buf)',
   '        sys.stdin = io.StringIO(req.get("stdin_text") or "")',
-  '        sys.stdout = out_buf',
-  '        sys.stderr = err_buf',
+  '        sys.stdout = _out_proxy',
+  '        sys.stderr = _err_proxy',
   '        try:',
   '            runpy.run_path(script, run_name="__main__")',
   '        except SystemExit as exc:',
@@ -59,7 +131,9 @@ const PYTHON_BOOTSTRAP = [
   '            traceback.print_exc(file=err_buf)',
   '            code = 1',
   '    finally:',
-  '        sys.stdin, sys.stdout, sys.stderr = old_in, old_out, old_err',
+  '        _out_proxy._set_target(_orig_out)',
+  '        _err_proxy._set_target(_orig_err)',
+  '        sys.stdin, sys.stdout, sys.stderr = _orig_in, _out_proxy, _err_proxy',
   '        os.environ.clear()',
   '        os.environ.update(old_env)',
   '        try:',
@@ -68,6 +142,20 @@ const PYTHON_BOOTSTRAP = [
   '            pass',
   '        sys.argv[:] = old_argv',
   '        sys.path[:] = old_path',
+  '        logging.root.handlers.clear()',
+  '        logging.root.setLevel(logging.WARNING)',
+  '        for _logger in list(logging.Logger.manager.loggerDict.values()):',
+  '            if isinstance(_logger, logging.Logger):',
+  '                _logger.handlers.clear()',
+  '                _logger.setLevel(logging.NOTSET)',
+  '                _logger.propagate = True',
+  '        for _mname in list(sys.modules.keys()):',
+  '            if _mname in _BASELINE_MODULES:',
+  '                continue',
+  '            if _is_local_pure_python(sys.modules.get(_mname), local_roots):',
+  '                sys.modules.pop(_mname, None)',
+  '        importlib.invalidate_caches()',
+  '        linecache.clearcache()',
   '    ctrl.write(json.dumps({"exit_code": code, "stdout": out_buf.getvalue()[:MAX_OUT], "stderr": err_buf.getvalue()[:MAX_ERR]}) + "\\n")',
   '    ctrl.flush()',
 ].join('\n');
@@ -92,7 +180,7 @@ const NODE_ESM_BOOTSTRAP = [
   '    }',
   '    Object.assign(process.env, req.env);',
   '    process.chdir(req.cwd);',
-  '    const url = `${pathToFileURL(req.modPath).href}?v=${encodeURIComponent(req.mtimeKey)}`;',
+  '    const url = pathToFileURL(req.modPath).href;',
   '    const mod = await import(url);',
   '    const fn = req.exportName === "default" ? mod.default : mod[req.exportName];',
   '    if (typeof fn !== "function") {',
@@ -133,6 +221,7 @@ function resolveEnvMap(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 class WarmWorker {
   readonly key: string;
+  readonly loadedTreeStamp: string | undefined;
   readonly child: ChildProcess;
   readonly exitPromise: Promise<void>;
   readonly #ctrl: Readable;
@@ -150,8 +239,10 @@ class WarmWorker {
     args: readonly string[],
     env: NodeJS.ProcessEnv,
     onClose: (worker: WarmWorker) => void,
+    loadedTreeStamp?: string,
   ) {
     this.key = key;
+    this.loadedTreeStamp = loadedTreeStamp;
     this.#onClose = onClose;
     this.child = spawn(command, [...args], {
       env,
@@ -315,9 +406,16 @@ class WarmWorkerPool {
     command: string,
     args: readonly string[],
     env: NodeJS.ProcessEnv,
+    expectedTreeStamp?: string,
   ): WarmWorker | null {
     const existing = this.#workers.get(key);
-    if (existing && !existing.closed) return existing;
+    if (existing && !existing.closed) {
+      if (expectedTreeStamp === undefined || existing.loadedTreeStamp === expectedTreeStamp) {
+        return existing;
+      }
+      this.#workers.delete(key);
+      void existing.dispose();
+    }
     if (this.#workers.size >= this.#maxSize) {
       let oldest: WarmWorker | null = null;
       for (const worker of this.#workers.values()) {
@@ -333,7 +431,7 @@ class WarmWorkerPool {
         if (this.#workers.get(closed.key) === closed) {
           this.#workers.delete(closed.key);
         }
-      });
+      }, expectedTreeStamp);
       this.#workers.set(key, worker);
       return worker;
     } catch {
@@ -374,6 +472,64 @@ function ensureExitHook(): void {
   });
 }
 
+function computeEsmTreeStamp(modPath: string, cwd: string): string | null {
+  const modStat = fs.statSync(modPath, { bigint: true, throwIfNoEntry: false });
+  if (!modStat) return null;
+
+  const hash = crypto.createHash('sha256');
+  hash.update(`mod:${modStat.dev}:${modStat.ino}:${modStat.size}:${modStat.mtimeNs}\n`);
+
+  const visitedDirs = new Set<string>();
+  const walkDir = (dirPath: string): void => {
+    const dirStat = fs.statSync(dirPath, { bigint: true, throwIfNoEntry: false });
+    if (!dirStat || !dirStat.isDirectory()) return;
+    const dirId = `${dirStat.dev}:${dirStat.ino}`;
+    if (visitedDirs.has(dirId)) return;
+    visitedDirs.add(dirId);
+
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(dirPath).sort();
+    } catch {
+      return;
+    }
+
+    for (const name of entries) {
+      if (ESM_IGNORED_DIRS.has(name)) continue;
+      const entryPath = path.join(dirPath, name);
+      const lstat = fs.lstatSync(entryPath, { bigint: true, throwIfNoEntry: false });
+      if (!lstat) continue;
+
+      if (lstat.isSymbolicLink()) {
+        const targetStat = fs.statSync(entryPath, { bigint: true, throwIfNoEntry: false });
+        if (!targetStat) continue;
+        if (targetStat.isDirectory()) {
+          walkDir(entryPath);
+        } else if (targetStat.isFile() && ESM_WATCHED_EXTENSIONS.has(path.extname(name))) {
+          hash.update(`f:${entryPath}:${targetStat.dev}:${targetStat.ino}:${targetStat.size}:${targetStat.mtimeNs}\n`);
+        }
+        continue;
+      }
+
+      if (lstat.isDirectory()) {
+        walkDir(entryPath);
+      } else if (lstat.isFile() && ESM_WATCHED_EXTENSIONS.has(path.extname(name))) {
+        hash.update(`f:${entryPath}:${lstat.dev}:${lstat.ino}:${lstat.size}:${lstat.mtimeNs}\n`);
+      }
+    }
+  };
+
+  walkDir(cwd);
+  walkDir(path.dirname(modPath));
+  try {
+    walkDir(path.dirname(fs.realpathSync(modPath)));
+  } catch {
+    // Ignore unresolvable realpath; modStat already verified existence.
+  }
+
+  return hash.digest('hex');
+}
+
 export async function runWarmPythonCli(
   executable: string,
   args: readonly string[],
@@ -389,12 +545,14 @@ export async function runWarmPythonCli(
   const scriptArg = args[0];
   if (!scriptArg || !scriptArg.endsWith('.py')) return null;
   const scriptPath = path.resolve(options.cwd, scriptArg);
-  if (!fs.existsSync(scriptPath)) return null;
+  const scriptStat = fs.statSync(scriptPath, { bigint: true, throwIfNoEntry: false });
+  if (!scriptStat) return null;
+  const scriptStamp = `${scriptStat.ino}:${scriptStat.size}:${scriptStat.mtimeNs}`;
 
   const env = resolveEnvMap(options.env);
-  const key = `py\0${executable}\0${options.cwd}\0${env.PYTHONPATH ?? ''}`;
+  const key = `py\0${executable}\0${options.cwd}\0${scriptPath}\0${env.PYTHONPATH ?? ''}`;
   ensureExitHook();
-  const worker = pythonPool.getOrCreate(key, executable, ['-u', '-c', PYTHON_BOOTSTRAP], env);
+  const worker = pythonPool.getOrCreate(key, executable, ['-u', '-c', PYTHON_BOOTSTRAP], env, scriptStamp);
   if (!worker) return null;
 
   try {
@@ -437,22 +595,26 @@ export async function runWarmEsmCall(
   },
 ): Promise<{ handled: true; value: unknown } | { handled: false }> {
   if (!isWarmPoolEnabled()) return { handled: false };
-  const stat = fs.statSync(modPath, { bigint: true, throwIfNoEntry: false });
-  if (!stat) return { handled: false };
+  const currentTreeStamp = computeEsmTreeStamp(modPath, options.cwd);
+  if (!currentTreeStamp) return { handled: false };
 
   const env = resolveEnvMap(options.env);
-  const key = `esm\0${process.execPath}\0${env.NODE_PATH ?? ''}`;
+  const key = `esm\0${process.execPath}\0${options.cwd}\0${env.NODE_PATH ?? ''}`;
   ensureExitHook();
-  const worker = esmPool.getOrCreate(key, process.execPath, ['--input-type=module', '-e', NODE_ESM_BOOTSTRAP], env);
+  const worker = esmPool.getOrCreate(
+    key,
+    process.execPath,
+    ['--input-type=module', '-e', NODE_ESM_BOOTSTRAP],
+    env,
+    currentTreeStamp,
+  );
   if (!worker) return { handled: false };
 
-  const mtimeKey = `${stat.ino}:${stat.size}:${stat.mtimeNs}`;
   let line: string;
   try {
     line = await worker.send(
       {
         modPath,
-        mtimeKey,
         exportName,
         cwd: options.cwd,
         env: envToStrings(env),
