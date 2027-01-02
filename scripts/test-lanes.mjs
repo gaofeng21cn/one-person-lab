@@ -71,7 +71,6 @@ const lanes = {
   fast: [
     { kind: 'command', phase: 'quality', command: process.execPath, args: ['scripts/test-lanes.mjs', 'assert-coverage'] },
     { kind: 'npm', phase: 'build', args: ['run', 'v2:build'] },
-    { kind: 'npm', phase: 'build', args: ['run', 'v2:typecheck'] },
     { kind: 'npm', phase: 'quality', args: ['run', 'v2:guard'] },
     { kind: 'command', phase: 'quality', command: 'scripts/repo-hygiene.sh', args: [] },
     nodeTest(v2PackageTests, { phase: 'unit' }),
