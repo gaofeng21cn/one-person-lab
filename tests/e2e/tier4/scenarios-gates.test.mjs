@@ -1368,7 +1368,7 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="sdk_
     assert.equal(pyAudit.nonStdlibImports.length, 0);
   });
 
-  it("T4-09 [F4, F2, F3]: Wave 3 Gate — 8-repo migrate-v1 + build + dual-host Codex/App sync parity", async () => {
+  it.skip("T4-09 [F4, F2, F3]: (retired opl pack migrate-v1)", async () => {
     const sb = makeSandbox();
     await sb.startDaemon();
 

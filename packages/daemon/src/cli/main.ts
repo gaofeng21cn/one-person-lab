@@ -335,7 +335,7 @@ const NAMESPACE_SUBCOMMANDS: Readonly<Record<string, readonly { name: string; us
     { name: 'restart', usage: 'restart [--detached]' },
     { name: 'status', usage: 'status' },
     { name: 'logs', usage: 'logs [--lines <n>]' },
-    { name: 'doctor', usage: 'doctor [--include-first-run] | doctor --legacy-runs [--limit <n>]' },
+    { name: 'doctor', usage: 'doctor [--include-first-run]' },
     { name: 'apply-codex-profile', usage: 'apply-codex-profile [--dry-run] < reviewed-profile.json' },
   ],
   workspace: [
@@ -377,7 +377,6 @@ const NAMESPACE_SUBCOMMANDS: Readonly<Record<string, readonly { name: string; us
     { name: 'unlink', usage: 'unlink <packageId>' },
     { name: 'sync', usage: 'sync [codex] [--package <id>]' },
     { name: 'build', usage: 'build [<dir>] [--no-write-lock] [--dry-run]' },
-    { name: 'migrate-v1', usage: 'migrate-v1 [<dir>] [--dry-run] [--no-clean]' },
   ],
   connect: [
     { name: 'configure-codex', usage: 'configure-codex --api-key-stdin [--json]' },
@@ -631,15 +630,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           return 0;
         }
         if (sub === 'doctor') {
-          if (getBoolFlag(parsed, '--legacy-runs')) {
-            if (getBoolFlag(parsed, '--include-first-run')) {
-              throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'Inspect legacy runs separately from live first-run checks.');
-            }
-            const paths = resolveStatePaths({ stateDir });
-            const { readLegacyRuns } = await import('./legacy-runs.ts');
-            emitOutput(readLegacyRuns(paths.state_dir, parseIntegerFlag(parsed, '--limit', { min: 1 })), parsed);
-            return 0;
-          }
           const res = await rpc('daemon.doctor', {
             include_first_run: getBoolFlag(parsed, '--include-first-run'),
           });
@@ -1037,18 +1027,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
             return 0;
           }
           emitOutput(built, parsed);
-          return 0;
-        }
-        if (sub === 'migrate-v1') {
-          const repoDir = rest[0] ?? '.';
-          if (!fs.existsSync(repoDir)) {
-            throw new DaemonRpcError(-32602, 'PACK_MISSING_PATH', `Repository directory does not exist: ${repoDir}`);
-          }
-          const apply = !getBoolFlag(parsed, '--dry-run');
-          const clean = !getBoolFlag(parsed, '--no-clean');
-          const { migrateV1Package } = await import('@opl/pack/migrate');
-          const migrated = migrateV1Package({ repoDir, apply, clean });
-          emitOutput(migrated, parsed);
           return 0;
         }
         if (sub === 'link') {

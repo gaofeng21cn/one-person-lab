@@ -28,7 +28,6 @@ if (!args.some((arg) => ['--clean', '--dry', '--help', '--noEmit'].includes(arg)
       '@opl/pack',
       '../daemon.js',
       '../errors.js',
-      './legacy-runs.js',
       './package-sources.js',
       './gateway-account.js',
       './extensions.js',

@@ -215,14 +215,6 @@ export {
 } from './carriers/agy-sync/sync.ts';
 
 export {
-  migrateV1Package,
-  type MigrateV1CleanupReport,
-  type MigrateV1Options,
-  type MigrateV1Relocation,
-  type MigrateV1Result,
-} from './migrate/migrate-v1.ts';
-
-export {
   classifyReloadMode,
   combineReloadModes,
   type ReloadModeContext,
