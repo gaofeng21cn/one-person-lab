@@ -31,8 +31,20 @@ const srcBin = path.join(rootDir, 'packages', 'daemon', 'src', 'cli', 'bin-opl.t
 const distBin = path.join(rootDir, 'packages', 'daemon', 'dist', 'cli', 'bin-opl.js');
 
 const useDist = process.env.OPL_USE_DIST === '1';
+const forceSource = process.env.OPL_USE_SOURCE === '1' || process.env.OPL_USE_DIST === '0';
+const distBundleBin = path.join(rootDir, 'packages', 'daemon', 'dist', 'cli', 'bin-opl.bundle.mjs');
+const activeDistBin = fs.existsSync(distBundleBin) ? distBundleBin : distBin;
 
-if (!useDist && fs.existsSync(srcBin)) {
+if (useDist || (!forceSource && fs.existsSync(activeDistBin))) {
+  if (fs.existsSync(activeDistBin)) {
+    await import(pathToFileURL(activeDistBin).href);
+  } else {
+    process.stderr.write(
+      `OPL v2 CLI dist entrypoint not found (checked ${distBundleBin} and ${distBin}). Run "npm run build" first.\n`,
+    );
+    process.exit(1);
+  }
+} else if (fs.existsSync(srcBin)) {
   if (process.execArgv.includes('--conditions=opl-source')) {
     await import(pathToFileURL(srcBin).href);
   } else {

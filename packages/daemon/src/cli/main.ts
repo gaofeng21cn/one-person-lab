@@ -1,18 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isRecord, resolveStatePaths } from '@opl/core';
-import {
-  buildPackage,
-  createPackageSourceArchive,
-  ExactPackageReleaseSchema,
-  readPackageManifestFromDir,
-  verifyReleaseLock,
-} from '@opl/pack';
-import { runDaemonForeground } from '../daemon.ts';
-import { coerceInstallSourceSpec } from '../utils/normalize.ts';
-import { readLegacyRuns } from './legacy-runs.ts';
-import { runPackageSourcesCommand } from './package-sources.ts';
-import { prepareGatewayCommand } from './gateway-account.ts';
 import { DaemonRpcError, mapErrorToCliExitCode, toJsonRpcError } from '../errors.ts';
 import {
   callDaemonRpc,
@@ -20,7 +8,6 @@ import {
   spawnDetachedDaemon,
   stopDaemonGracefully,
 } from './client.ts';
-import { discoverCliExtensions, invokeCliExtension } from './extensions.ts';
 
 async function readStdinText(maxBytes = 512 * 1024): Promise<string> {
   const chunks: Buffer[] = [];
@@ -564,14 +551,10 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       callDaemonRpc(method, params, stateDir ? { stateDir } : {});
 
     if (parsed.positionals.length === 0) {
-      if (parsed.help) {
-        const extensions = await discoverCliExtensions(stateDir);
-        process.stdout.write(renderTopHelp(extensions));
-        return 0;
-      }
+      const { discoverCliExtensions } = await import('./extensions.ts');
       const extensions = await discoverCliExtensions(stateDir);
       process.stdout.write(renderTopHelp(extensions));
-      return 2;
+      return parsed.help ? 0 : 2;
     }
 
     const [ns, sub, ...rest] = parsed.positionals;
@@ -588,6 +571,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         }
         if (sub === 'start') {
           if (getBoolFlag(parsed, '--foreground')) {
+            const { runDaemonForeground } = await import('../daemon.ts');
             return await runDaemonForeground(stateDir ? { stateDir } : {});
           }
           const paths = resolveStatePaths({ stateDir });
@@ -652,6 +636,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
               throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'Inspect legacy runs separately from live first-run checks.');
             }
             const paths = resolveStatePaths({ stateDir });
+            const { readLegacyRuns } = await import('./legacy-runs.ts');
             emitOutput(readLegacyRuns(paths.state_dir, parseIntegerFlag(parsed, '--limit', { min: 1 })), parsed);
             return 0;
           }
@@ -960,12 +945,14 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       }
 
       case 'sources': {
+        const { runPackageSourcesCommand } = await import('./package-sources.ts');
         emitOutput(await runPackageSourcesCommand(parsed.positionals.slice(1), parsed.flags), parsed);
         return 0;
       }
 
       case 'pack': {
         if (sub === 'sources') {
+          const { runPackageSourcesCommand } = await import('./package-sources.ts');
           emitOutput(await runPackageSourcesCommand(rest, parsed.flags), parsed);
           return 0;
         }
@@ -990,6 +977,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
             throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'opl pack inspect requires <packageIdOrDir>.');
           }
           if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
+            const { readPackageManifestFromDir, verifyReleaseLock } = await import('@opl/pack');
             const { realRoot, manifest } = readPackageManifestFromDir(target);
             const lockPath = path.join(realRoot, 'opl-release.lock.json');
             const lock = fs.existsSync(lockPath)
@@ -1019,6 +1007,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
               'opl pack build --out requires writing opl-release.lock.json (cannot combine with --dry-run or --no-write-lock).',
             );
           }
+          const { buildPackage, createPackageSourceArchive } = await import('@opl/pack');
           const built = buildPackage(dir, { writeLock, dryRun });
           if (outDir) {
             const resolvedOut = path.resolve(outDir);
@@ -1090,8 +1079,9 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           if (!packageId || rest.length !== 1) {
             throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'opl pack ensure requires one Package ID.');
           }
-          const exact = [...RELEASE_FLAGS].some(flag => parsed.flags.has(flag))
-            ? ExactPackageReleaseSchema.safeParse({
+          const hasExactFlags = [...RELEASE_FLAGS].some(flag => parsed.flags.has(flag));
+          const exact = hasExactFlags
+            ? (await import('@opl/pack')).ExactPackageReleaseSchema.safeParse({
                 version: getStringFlag(parsed, '--release-version'),
                 git_commit: getStringFlag(parsed, '--release-commit'),
                 digest: getStringFlag(parsed, '--release-digest'),
@@ -1117,6 +1107,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
             throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'opl pack install requires <source>.');
           }
           const syncCodex = !getBoolFlag(parsed, '--no-codex-sync');
+          const { coerceInstallSourceSpec } = await import('../utils/normalize.ts');
           emitOutput(await rpc('pack.install', { source: coerceInstallSourceSpec(source), sync_codex: syncCodex }), parsed);
           return 0;
         }
@@ -1132,6 +1123,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           if (!packageId || !source) {
             throw new DaemonRpcError(-32602, 'INVALID_INPUT', 'opl pack update requires <packageId> --source <spec>.');
           }
+          const { coerceInstallSourceSpec } = await import('../utils/normalize.ts');
           emitOutput(await rpc('pack.update', { package_id: packageId, source: coerceInstallSourceSpec(source, packageId) }), parsed);
           return 0;
         }
@@ -1170,6 +1162,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
 
       case 'connect': {
         if (sub === 'gateway') {
+          const { prepareGatewayCommand } = await import('./gateway-account.ts');
           const { method, params } = await prepareGatewayCommand(rest, parsed.flags);
           emitOutput(await callDaemonRpc(method, params, { stateDir, timeoutMs: 60_000 }), parsed);
           return 0;
@@ -1547,6 +1540,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         // Dynamic CLI extensions lookup (only enabled installed packages)
         // After the extension subcommand, --state-dir belongs to its own arguments
         // (for example, the output directory for "opl foundry eval").
+        const { discoverCliExtensions, invokeCliExtension } = await import('./extensions.ts');
         const extensions = await discoverCliExtensions(parsed.extensionStateDir);
         const match = extensions.find((e) => e.namespace === ns);
         if (!match) {

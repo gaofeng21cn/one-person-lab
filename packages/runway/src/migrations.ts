@@ -48,5 +48,26 @@ export function ensureRunwaySchema(db: SqliteDb): MigrationResult {
       CREATE INDEX IF NOT EXISTS idx_attempts_reviewed_attempt
         ON attempts(reviewed_attempt_id);
     `,
+  }, {
+    version: 4005,
+    name: 'perf_composite_and_fk_indexes',
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_attempts_stage_attempt_no
+        ON attempts(stage_run_id, attempt_no);
+      CREATE INDEX IF NOT EXISTS idx_tasks_workspace_created
+        ON tasks(workspace_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_tasks_status_created
+        ON tasks(status, created_at);
+      CREATE INDEX IF NOT EXISTS idx_ledger_stage_run
+        ON ledger_entries(stage_run_id);
+      CREATE INDEX IF NOT EXISTS idx_ledger_task_kind_created
+        ON ledger_entries(task_id, entry_kind, created_at);
+      CREATE INDEX IF NOT EXISTS idx_schedules_workspace
+        ON schedules(workspace_id);
+      CREATE INDEX IF NOT EXISTS idx_connection_grants_connection
+        ON connection_grants(connection_id);
+      CREATE INDEX IF NOT EXISTS idx_package_operations_pkg_status
+        ON package_operations(package_id, status);
+    `,
   }]);
 }

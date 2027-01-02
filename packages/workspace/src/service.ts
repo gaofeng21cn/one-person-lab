@@ -273,8 +273,17 @@ export class WorkspaceService {
   pruneWorkspaces(input: PruneWorkspacesInput = {}): PruneWorkspacesResult {
     const dryRun = Boolean(input.dry_run);
     const all = this.listWorkspaces();
-    const hasTasks = this.#hasTable('tasks');
-    const hasSchedules = this.#hasTable('schedules');
+    const referencedIds = new Set<string>();
+    if (this.#hasTable('tasks')) {
+      for (const row of this.#db.prepare('SELECT DISTINCT workspace_id FROM tasks WHERE workspace_id IS NOT NULL').all() as Array<{ workspace_id: string }>) {
+        referencedIds.add(row.workspace_id);
+      }
+    }
+    if (this.#hasTable('schedules')) {
+      for (const row of this.#db.prepare('SELECT DISTINCT workspace_id FROM schedules WHERE workspace_id IS NOT NULL').all() as Array<{ workspace_id: string }>) {
+        referencedIds.add(row.workspace_id);
+      }
+    }
     const candidates: Array<{
       readonly workspace_id: string;
       readonly name: string;
@@ -283,18 +292,7 @@ export class WorkspaceService {
     }> = [];
     for (const ws of all) {
       if (isDirectoryOnDisk(ws.root_path)) continue;
-      if (hasTasks) {
-        const taskRow = this.#db
-          .prepare('SELECT COUNT(*) AS cnt FROM tasks WHERE workspace_id = ?')
-          .get(ws.workspace_id) as { cnt: number } | undefined;
-        if ((taskRow?.cnt ?? 0) > 0) continue;
-      }
-      if (hasSchedules) {
-        const schedRow = this.#db
-          .prepare('SELECT COUNT(*) AS cnt FROM schedules WHERE workspace_id = ?')
-          .get(ws.workspace_id) as { cnt: number } | undefined;
-        if ((schedRow?.cnt ?? 0) > 0) continue;
-      }
+      if (referencedIds.has(ws.workspace_id)) continue;
       candidates.push({
         workspace_id: ws.workspace_id,
         name: ws.name,
@@ -556,8 +554,14 @@ export class WorkspaceService {
     return this.#reconcileSourceAvailability(row);
   }
 
+  #lastRegistrySyncAt = 0;
+
   listSources(workspaceId?: string): KnowledgeSourceRow[] {
-    this.syncExternalRegistries();
+    const now = Date.now();
+    if (now - this.#lastRegistrySyncAt >= 1_000) {
+      this.syncExternalRegistries();
+      this.#lastRegistrySyncAt = now;
+    }
     let rows: KnowledgeSourceRow[];
     if (workspaceId) {
       const ws = this.getWorkspace(workspaceId);

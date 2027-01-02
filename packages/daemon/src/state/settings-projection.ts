@@ -8,7 +8,7 @@ import {
   codexStartupReady,
   managedAgyBinary,
   managedCodexBinary,
-  observedAgyVersion,
+  observedAgyVersionCached,
   observedCodexVersion,
   readActiveEngineSlotReceipt,
   readEnginePreferences,
@@ -303,8 +303,8 @@ export function projectAgyRuntime(stateDir?: string) {
     /* Invalid configured executable. */
   }
   const slotReceipt = readActiveEngineSlotReceipt(runtimeRoot, 'agy');
-  const managedVersion = observedAgyVersion(managed) ?? slotReceipt?.version ?? null;
-  const selectedVersion = selected ? (observedAgyVersion(selected.path) ?? (selected.source === 'runtime' ? slotReceipt?.version ?? null : null)) : null;
+  const managedVersion = observedAgyVersionCached(managed) ?? slotReceipt?.version ?? null;
+  const selectedVersion = selected ? (observedAgyVersionCached(selected.path) ?? (selected.source === 'runtime' ? slotReceipt?.version ?? null : null)) : null;
   return {
     installed_version: managedVersion ?? selectedVersion,
     managed_version: managedVersion,
@@ -355,12 +355,60 @@ function inventory(root: string) {
   return { path: root, size_bytes: size, file_count: files, complete };
 }
 
+async function inventoryAsync(root: string) {
+  let files = 0;
+  let size = 0;
+  let complete = true;
+  const pending = [root];
+  let visited = 0;
+  while (pending.length) {
+    const target = pending.pop()!;
+    try {
+      const stat = await fs.promises.lstat(target);
+      if (stat.isFile()) {
+        files += 1;
+        size += stat.size;
+      } else if (stat.isDirectory()) {
+        const dir = await fs.promises.opendir(target);
+        try {
+          for await (const entry of dir) {
+            if (++visited > 16_384) {
+              complete = false;
+              pending.length = 0;
+              break;
+            }
+            if (entry.isDirectory() || entry.isFile()) pending.push(path.join(target, entry.name));
+          }
+        } catch {
+          complete = false;
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') complete = false;
+    }
+  }
+  return { path: root, size_bytes: size, file_count: files, complete };
+}
+
 export function readStorageLifecycle(pack: PackService) {
   return {
     surface_kind: 'opl_storage_lifecycle_projection.v1',
     read_only: true,
     package_cache: inventory(pack.cacheRoot),
     package_store: inventory(pack.packagesRoot),
+  };
+}
+
+export async function readStorageLifecycleAsync(pack: PackService) {
+  const [package_cache, package_store] = await Promise.all([
+    inventoryAsync(pack.cacheRoot),
+    inventoryAsync(pack.packagesRoot),
+  ]);
+  return {
+    surface_kind: 'opl_storage_lifecycle_projection.v1',
+    read_only: true,
+    package_cache,
+    package_store,
   };
 }
 
