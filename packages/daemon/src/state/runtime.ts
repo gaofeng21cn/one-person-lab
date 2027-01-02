@@ -74,6 +74,7 @@ import { ContributionDispatcher } from '../contributions/dispatcher.ts';
 import { DaemonRpcError } from '../errors.ts';
 import { createDaemonOfficialPackageResolver, readCachedCloudPackageOverlay, readCloudSoftwareSourceSnapshot } from '../rpc/cloud-software-source.ts';
 import { runCliEntrypoint, runEsmEntrypoint, runModuleOrCommandEntrypoint } from '../utils/subprocess-esm.ts';
+import { disposeWarmContributionPools } from '../utils/warm-contribution-pool.ts';
 import { AppStateCache } from './app-state-cache.ts';
 import { initializeAppPackagePreferences, isAppPackageEnabled } from './app-package-preferences.ts';
 import { initializeWorkspaceRoot } from './workspace-root.ts';
@@ -1247,6 +1248,7 @@ export class DaemonRuntime {
     await this.#initialPackageDiscovery;
     await this.appStateCache.dispose();
     await waitForAgyVersionProbe();
+    await disposeWarmContributionPools();
     try {
       this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
     } catch {

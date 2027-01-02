@@ -1,67 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import { KEBAB_ID_RE, SEMVER_RE } from './canonical.mjs';
 
 const VALID_INTENTS = new Set(['agent', 'app', 'extension', 'channel']);
 
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i += 1) {
-    let c = i;
-    for (let k = 0; k < 8; k += 1) {
-      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
+const MINIMAL_BRAND_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGUlEQVR42mOw8nz7nxLMMGrAqAGjBgwXAwBMoG8f8+43kgAAAABJRU5ErkJggg==',
+  'base64',
+);
 
-function crc32(buf) {
-  let crc = 0xffffffff;
-  for (let i = 0; i < buf.length; i += 1) {
-    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function pngChunk(typeAscii, dataBuf) {
-  const typeBuf = Buffer.from(typeAscii, 'ascii');
-  const lenBuf = Buffer.alloc(4);
-  lenBuf.writeUInt32BE(dataBuf.length, 0);
-  const crcBuf = Buffer.alloc(4);
-  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, dataBuf])), 0);
-  return Buffer.concat([lenBuf, typeBuf, dataBuf, crcBuf]);
-}
-
-export function buildMinimalBrandPng(seedText) {
-  const h = crc32(Buffer.from(String(seedText), 'utf8'));
-  const r = 48 + (h & 0x7f);
-  const g = 72 + ((h >>> 8) & 0x6f);
-  const b = 140 + ((h >>> 16) & 0x6f);
-  const width = 16;
-  const height = 16;
-  const row = Buffer.alloc(1 + width * 4);
-  row[0] = 0;
-  for (let x = 0; x < width; x += 1) {
-    const off = 1 + x * 4;
-    row[off] = r;
-    row[off + 1] = g;
-    row[off + 2] = b;
-    row[off + 3] = 255;
-  }
-  const raw = Buffer.concat(Array.from({ length: height }, () => row));
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 6;
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', zlib.deflateSync(raw, { level: 9 })),
-    pngChunk('IEND', Buffer.alloc(0)),
-  ]);
+export function buildMinimalBrandPng(_seedText) {
+  return Buffer.from(MINIMAL_BRAND_PNG);
 }
 
 function toTitleCase(id) {

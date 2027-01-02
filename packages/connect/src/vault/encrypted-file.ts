@@ -123,6 +123,7 @@ export class EncryptedFileSecretVault implements SecretVault {
   readonly #lockFile: string;
   readonly #lockTimeoutMs: number;
   readonly #explicitMasterKey: Buffer | null;
+  #cache: { vaultSig: string; keySig: string; key: Buffer; store: EncryptedVaultFile } | null = null;
 
   constructor(options: EncryptedFileSecretVaultOptions = {}) {
     let resolvedConnectDir: string | null = null;
@@ -174,24 +175,18 @@ export class EncryptedFileSecretVault implements SecretVault {
   async getSecret(handle: string): Promise<string | null> {
     const clean = normalizeCredentialHandle(handle);
     if (!isVaultOwnedHandle(clean)) return null;
-    return this.withLockedStore((store, key) => {
-      const record = store.entries[clean];
-      if (!record) return null;
-      return decryptSecret(key, record, clean);
-    });
+    const loaded = this.readCachedForLookup();
+    if (!loaded) return null;
+    const record = loaded.store.entries[clean];
+    if (!record) return null;
+    return decryptSecret(loaded.key, record, clean);
   }
 
   async hasSecret(handle: string): Promise<boolean> {
     const clean = normalizeCredentialHandle(handle);
     if (!isVaultOwnedHandle(clean)) return false;
-    return withAdvisoryLockSync(
-      this.#lockFile,
-      () => {
-        const store = this.readStoreSync();
-        return Object.hasOwn(store.entries, clean);
-      },
-      { timeoutMs: this.#lockTimeoutMs, mode: 0o600 },
-    );
+    const loaded = this.readCachedForLookup();
+    return loaded ? Object.hasOwn(loaded.store.entries, clean) : false;
   }
 
   async deleteSecret(handle: string): Promise<boolean> {
@@ -365,8 +360,53 @@ export class EncryptedFileSecretVault implements SecretVault {
     return { schema_version: 'opl.connect.vault.v1', entries };
   }
 
+  private fileSigSync(filePath: string): string | null {
+    const stat = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });
+    return stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null;
+  }
+
+  private readCachedForLookup(): { key: Buffer; store: EncryptedVaultFile } | null {
+    const vaultSig = this.fileSigSync(this.vaultFile);
+    if (!vaultSig) {
+      this.#cache = null;
+      return null;
+    }
+    const keySig = this.#explicitMasterKey ? 'explicit' : this.fileSigSync(this.keyFile);
+    if (!keySig) {
+      this.#cache = null;
+      throw new ConnectError(
+        'VAULT_ERROR',
+        'Vault master key file is missing for an existing encrypted vault.',
+      );
+    }
+    if (this.#cache && this.#cache.vaultSig === vaultSig && this.#cache.keySig === keySig) {
+      return { key: this.#cache.key, store: this.#cache.store };
+    }
+    try {
+      const key = this.loadOrCreateMasterKeySync();
+      const store = this.readStoreSync();
+      const afterVaultSig = this.fileSigSync(this.vaultFile);
+      const afterKeySig = this.#explicitMasterKey ? 'explicit' : this.fileSigSync(this.keyFile);
+      if (afterVaultSig && afterKeySig) {
+        this.#cache = { vaultSig: afterVaultSig, keySig: afterKeySig, key, store };
+      }
+      return { key, store };
+    } catch (error) {
+      if (error instanceof ConnectError) throw error;
+      return this.withLockedStore((store, key) => {
+        const afterVaultSig = this.fileSigSync(this.vaultFile);
+        const afterKeySig = this.#explicitMasterKey ? 'explicit' : this.fileSigSync(this.keyFile);
+        if (afterVaultSig && afterKeySig) {
+          this.#cache = { vaultSig: afterVaultSig, keySig: afterKeySig, key, store };
+        }
+        return { key, store };
+      });
+    }
+  }
+
   private writeStoreSync(store: EncryptedVaultFile): void {
     writeFileAtomicSync(this.vaultFile, `${JSON.stringify(store, null, 2)}\n`);
+    this.#cache = null;
   }
 
   private withLockedStore<T>(fn: (store: EncryptedVaultFile, key: Buffer) => T): T {

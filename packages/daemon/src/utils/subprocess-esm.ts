@@ -4,6 +4,7 @@ import path from 'node:path';
 import { isRecord } from '@opl/core';
 import { isWithinDirectory, resolveSafePackagePath, type ModuleOrCommandEntrypoint } from '@opl/pack';
 import { DaemonRpcError } from '../errors.ts';
+import { runWarmEsmCall, runWarmPythonCli } from './warm-contribution-pool.ts';
 
 const DEFAULT_SUBPROCESS_TIMEOUT_MS = 10_000;
 const MAX_STDOUT_BYTES = 2 * 1024 * 1024;
@@ -114,11 +115,21 @@ export async function runCliEntrypoint(
     args.push(JSON.stringify(payload));
   }
 
-  const res = await spawnWithStdin(executable, args, {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SUBPROCESS_TIMEOUT_MS;
+  const stdinText = entrypoint.transport === 'argv_json' ? undefined : `${JSON.stringify(payload)}\n`;
+  const warmRes = entrypoint.transport === 'argv_json'
+    ? null
+    : await runWarmPythonCli(executable, args, {
+        cwd: packageRoot,
+        env: options.env,
+        stdinText,
+        timeoutMs,
+      });
+  const res = warmRes ?? await spawnWithStdin(executable, args, {
     cwd: packageRoot,
     env: options.env,
-    stdinText: entrypoint.transport === 'argv_json' ? undefined : `${JSON.stringify(payload)}\n`,
-    timeoutMs: options.timeoutMs,
+    stdinText,
+    timeoutMs,
   });
 
   if (res.exitCode !== 0) {
@@ -186,6 +197,15 @@ export async function runEsmEntrypoint(
       'INVALID_ENTRYPOINT',
       `Module entrypoint does not exist: ${entrypoint.module}`,
     );
+  }
+
+  if (mode === 'call') {
+    const warm = await runWarmEsmCall(modPath, entrypoint.export, payload, {
+      cwd: packageRoot,
+      env: options.env,
+      timeoutMs: options.timeoutMs ?? DEFAULT_SUBPROCESS_TIMEOUT_MS,
+    });
+    if (warm.handled) return warm.value;
   }
 
   const res = await spawnWithStdin(
