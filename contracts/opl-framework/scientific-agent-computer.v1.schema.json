@@ -1,0 +1,909 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://one-person-lab.local/contracts/opl-framework/scientific-agent-computer.v1.schema.json",
+  "title": "OPL Scientific Computer Contract v1 (opl.scientific_computer.v1)",
+  "description": "Cross-agent execution, workspace isolation, Early Cutoff caching, panel_data.v1, Research Codemode, and geometry_audit.v1 contract. Never grants medical, scientific, financial, quality, or publication authority.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "domain_id",
+    "stage_phase",
+    "execution_backend",
+    "isolation_mode",
+    "network_mode",
+    "image_profile",
+    "workspace",
+    "cache_key",
+    "analysis_hash",
+    "authority_boundary"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "opl.scientific_computer.v1"
+    },
+    "domain_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9][a-z0-9._-]*$"
+    },
+    "stage_phase": {
+      "type": "string",
+      "enum": [
+        "analysis",
+        "display",
+        "codemode"
+      ]
+    },
+    "execution_backend": {
+      "$ref": "#/$defs/ExecutionBackend"
+    },
+    "isolation_mode": {
+      "$ref": "#/$defs/IsolationMode"
+    },
+    "network_mode": {
+      "$ref": "#/$defs/NetworkMode"
+    },
+    "image_profile": {
+      "$ref": "#/$defs/ImageProfileId"
+    },
+    "package_install_during_render_allowed": {
+      "type": "boolean",
+      "const": false
+    },
+    "workspace": {
+      "$ref": "#/$defs/WorkspaceMounts"
+    },
+    "cache_key": {
+      "$ref": "#/$defs/EarlyCutoffCacheKey"
+    },
+    "analysis_hash": {
+      "$ref": "#/$defs/Sha256Ref"
+    },
+    "capability_token_policy": {
+      "$ref": "#/$defs/CapabilityTokenPolicy"
+    },
+    "panel_data": {
+      "$ref": "#/$defs/PanelDataV1"
+    },
+    "codemode_summary": {
+      "$ref": "#/$defs/CodemodeSummary"
+    },
+    "geometry_audit": {
+      "$ref": "#/$defs/GeometryAuditV1"
+    },
+    "execution_receipt_extension": {
+      "$ref": "#/$defs/ExecutionReceiptExtension"
+    },
+    "authority_boundary": {
+      "$ref": "#/$defs/AuthorityBoundary"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "stage_phase": {
+            "const": "display"
+          }
+        },
+        "required": [
+          "stage_phase"
+        ]
+      },
+      "then": {
+        "properties": {
+          "network_mode": {
+            "const": "none"
+          },
+          "workspace": {
+            "properties": {
+              "raw_mounted": {
+                "const": false
+              },
+              "derived_mode": {
+                "const": "ro"
+              }
+            },
+            "required": [
+              "raw_mounted",
+              "derived_mode"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "Sha256Ref": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "ExecutionBackend": {
+      "type": "string",
+      "enum": [
+        "kernel",
+        "sandbox",
+        "fleet_burst"
+      ]
+    },
+    "ReceiptExecutionBackend": {
+      "type": "string",
+      "enum": [
+        "kernel",
+        "sandbox",
+        "fleet_burst",
+        "native",
+        "subprocess"
+      ]
+    },
+    "IsolationMode": {
+      "type": "string",
+      "enum": [
+        "native",
+        "sandbox",
+        "microvm"
+      ]
+    },
+    "NetworkMode": {
+      "type": "string",
+      "enum": [
+        "none",
+        "gateway-only",
+        "full"
+      ]
+    },
+    "ImageProfileId": {
+      "type": "string",
+      "enum": [
+        "opl-sci-core",
+        "opl-sci-biomed",
+        "opl-sci-slides"
+      ]
+    },
+    "WorkspaceMounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "raw_mounted",
+        "raw_mode",
+        "derived_path",
+        "derived_mode",
+        "figures_path",
+        "scratch_path"
+      ],
+      "properties": {
+        "raw_mounted": {
+          "type": "boolean"
+        },
+        "raw_path": {
+          "type": "string",
+          "const": "/data/raw"
+        },
+        "raw_mode": {
+          "type": "string",
+          "const": "ro"
+        },
+        "derived_path": {
+          "type": "string",
+          "pattern": "^/work/derived/sha256:[0-9a-f]{64}/?$"
+        },
+        "derived_mode": {
+          "type": "string",
+          "enum": [
+            "ro",
+            "rw"
+          ]
+        },
+        "figures_path": {
+          "type": "string",
+          "const": "/work/figures/"
+        },
+        "scratch_path": {
+          "type": "string",
+          "const": "/work/scratch/"
+        }
+      }
+    },
+    "EarlyCutoffCacheKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "raw_inputs_sha256",
+        "script_sha256",
+        "profile_sha256"
+      ],
+      "properties": {
+        "raw_inputs_sha256": {
+          "$ref": "#/$defs/Sha256Ref"
+        },
+        "script_sha256": {
+          "$ref": "#/$defs/Sha256Ref"
+        },
+        "profile_sha256": {
+          "$ref": "#/$defs/Sha256Ref"
+        }
+      }
+    },
+    "CapabilityTokenPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "allowed_capabilities",
+        "max_requests",
+        "ttl_seconds",
+        "inject_master_credentials"
+      ],
+      "properties": {
+        "allowed_capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "uniqueItems": true
+        },
+        "max_requests": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "ttl_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
+        },
+        "inject_master_credentials": {
+          "type": "boolean",
+          "const": false
+        }
+      }
+    },
+    "PhiRedaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "scanner_version",
+        "checked_fields",
+        "row_level_exposed",
+        "min_cell_count",
+        "suppressed_cell_count",
+        "blocked_reasons"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "verified_deidentified",
+            "synthetic",
+            "blocked"
+          ]
+        },
+        "scanner_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checked_fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "row_level_exposed": {
+          "type": "boolean",
+          "const": false
+        },
+        "min_cell_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "suppressed_cell_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "blocked_reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "PanelDataV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "analysis_hash",
+        "cache_key",
+        "domain_id",
+        "figure_id",
+        "panel_id",
+        "created_at",
+        "phi_redaction",
+        "provenance",
+        "units",
+        "series",
+        "tables",
+        "summary_stats",
+        "annotations"
+      ],
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "panel_data.v1"
+        },
+        "analysis_hash": {
+          "$ref": "#/$defs/Sha256Ref"
+        },
+        "cache_key": {
+          "$ref": "#/$defs/EarlyCutoffCacheKey"
+        },
+        "domain_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "figure_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "panel_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "template_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "phi_redaction": {
+          "$ref": "#/$defs/PhiRedaction"
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "script_ref",
+            "script_sha256",
+            "raw_inputs_sha256",
+            "profile_sha256",
+            "execution_backend",
+            "environment_manifest_ref"
+          ],
+          "properties": {
+            "script_ref": {
+              "type": "string",
+              "minLength": 1
+            },
+            "script_sha256": {
+              "$ref": "#/$defs/Sha256Ref"
+            },
+            "raw_inputs_sha256": {
+              "$ref": "#/$defs/Sha256Ref"
+            },
+            "profile_sha256": {
+              "$ref": "#/$defs/Sha256Ref"
+            },
+            "execution_backend": {
+              "$ref": "#/$defs/ReceiptExecutionBackend"
+            },
+            "environment_manifest_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "units": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "series": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "tables": {
+          "type": "object"
+        },
+        "summary_stats": {
+          "type": "object"
+        },
+        "annotations": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "CodemodeSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_bytes",
+        "byte_length",
+        "max_rows_preview",
+        "max_categories_per_col",
+        "truncated",
+        "dropped_fields",
+        "phi_status",
+        "blocked_reasons",
+        "summary"
+      ],
+      "properties": {
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "byte_length": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "max_rows_preview": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20
+        },
+        "max_categories_per_col": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "dropped_fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "phi_status": {
+          "type": "string",
+          "enum": [
+            "verified_deidentified",
+            "synthetic",
+            "blocked"
+          ]
+        },
+        "blocked_reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "summary": {
+          "type": "object"
+        }
+      }
+    },
+    "GeometryFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "finding_id",
+        "rule_id",
+        "severity",
+        "element_ids",
+        "bbox_source",
+        "bbox_pt",
+        "measured",
+        "threshold",
+        "suggested_fix"
+      ],
+      "properties": {
+        "finding_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rule_id": {
+          "type": "string",
+          "enum": [
+            "invalid_geometry",
+            "text_bbox_overlap",
+            "canvas_clip",
+            "min_font_size_violation",
+            "blank_or_monochrome_collapse"
+          ]
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "warn",
+            "fail"
+          ]
+        },
+        "element_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bbox_source": {
+          "type": "string",
+          "enum": [
+            "grid_sidecar",
+            "svg_fontconfig",
+            "svg_fallback",
+            "raster_png",
+            "layout_sidecar"
+          ]
+        },
+        "bbox_pt": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "x0",
+            "y0",
+            "x1",
+            "y1"
+          ],
+          "properties": {
+            "x0": {
+              "type": "number"
+            },
+            "y0": {
+              "type": "number"
+            },
+            "x1": {
+              "type": "number"
+            },
+            "y1": {
+              "type": "number"
+            }
+          }
+        },
+        "measured": {
+          "type": "object"
+        },
+        "threshold": {
+          "type": "object"
+        },
+        "suggested_fix": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "target",
+            "params",
+            "rationale"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "rotate_or_thin_ticks",
+                "increase_font_size",
+                "expand_canvas_margin",
+                "relocate_legend",
+                "wrap_label",
+                "repel_data_labels",
+                "check_render_payload"
+              ]
+            },
+            "target": {
+              "type": "string",
+              "minLength": 1
+            },
+            "params": {
+              "type": "object"
+            },
+            "rationale": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "GeometryAuditV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "status",
+        "authority",
+        "publication_ready",
+        "can_create_typed_blocker",
+        "target_refs",
+        "device_pt",
+        "metrics",
+        "finding_counts",
+        "findings",
+        "repair_loop_budget"
+      ],
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "geometry_audit.v1"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "warn",
+            "fail"
+          ]
+        },
+        "authority": {
+          "type": "boolean",
+          "const": false
+        },
+        "publication_ready": {
+          "type": "boolean",
+          "const": false
+        },
+        "can_create_typed_blocker": {
+          "type": "boolean",
+          "const": false
+        },
+        "target_refs": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "svg_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pdf_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "png_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "layout_sidecar_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "device_pt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "width_pt",
+            "height_pt",
+            "device_size_source"
+          ],
+          "properties": {
+            "width_pt": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "height_pt": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "device_size_source": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "metrics": {
+          "type": "object"
+        },
+        "finding_counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "fail",
+            "warn"
+          ],
+          "properties": {
+            "fail": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "warn": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GeometryFinding"
+          }
+        },
+        "repair_loop_budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_auto_repair_rounds",
+            "round_index"
+          ],
+          "properties": {
+            "max_auto_repair_rounds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "round_index": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10
+            }
+          }
+        }
+      }
+    },
+    "ExecutionReceiptExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "execution_backend",
+        "analysis_cache_hit",
+        "panel_data_sha256",
+        "geometry_audit"
+      ],
+      "properties": {
+        "execution_backend": {
+          "$ref": "#/$defs/ReceiptExecutionBackend"
+        },
+        "analysis_cache_hit": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "panel_data_sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256Ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "analysis_hash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256Ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cache_key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EarlyCutoffCacheKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isolation_mode": {
+          "$ref": "#/$defs/IsolationMode"
+        },
+        "network_mode": {
+          "$ref": "#/$defs/NetworkMode"
+        },
+        "geometry_audit": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "schema_version",
+                "status",
+                "report_ref",
+                "finding_counts",
+                "authority"
+              ],
+              "properties": {
+                "schema_version": {
+                  "type": "string",
+                  "const": "geometry_audit.v1"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "pass",
+                    "warn",
+                    "fail",
+                    "skipped"
+                  ]
+                },
+                "report_ref": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "finding_counts": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "fail",
+                    "warn"
+                  ],
+                  "properties": {
+                    "fail": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "warn": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                "authority": {
+                  "type": "boolean",
+                  "const": false
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "AuthorityBoundary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "can_sign_domain_conclusion",
+        "can_authorize_publication_readiness",
+        "can_write_study_truth",
+        "can_create_typed_blocker"
+      ],
+      "properties": {
+        "can_sign_domain_conclusion": {
+          "type": "boolean",
+          "const": false
+        },
+        "can_authorize_publication_readiness": {
+          "type": "boolean",
+          "const": false
+        },
+        "can_write_study_truth": {
+          "type": "boolean",
+          "const": false
+        },
+        "can_create_typed_blocker": {
+          "type": "boolean",
+          "const": false
+        }
+      }
+    }
+  }
+}
