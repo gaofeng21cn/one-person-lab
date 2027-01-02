@@ -164,6 +164,11 @@ export async function probeAgyVersionAsync(binaryPath: string | null | undefined
   return pending;
 }
 
+export async function waitForAgyVersionProbe(): Promise<void> {
+  if (agyVersionInFlight.size === 0) return;
+  await Promise.allSettled([...agyVersionInFlight.values()]);
+}
+
 export function observedAgyVersion(binaryPath: string | null | undefined): string | null {
   if (!binaryPath || !isExecutableFile(binaryPath)) return null;
   const signature = agyBinarySignature(binaryPath);

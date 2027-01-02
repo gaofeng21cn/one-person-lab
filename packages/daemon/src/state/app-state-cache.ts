@@ -304,6 +304,7 @@ export class AppStateCache {
 
   async dispose(): Promise<void> {
     this.#disposed = true;
+    this.#catalog.dispose();
     this.#storageInventoryAbort?.abort();
     if (this.#storageInventoryInFlight) {
       await this.#storageInventoryInFlight.catch(() => {});

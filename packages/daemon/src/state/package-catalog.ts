@@ -395,6 +395,7 @@ export class OfficialSoftwareCatalog {
   #snapshot: SoftwareCatalogSnapshot = { status: 'loading', entries: new Map(), repositories: new Map(), privateAccess: new Map() };
   #refreshAfter = 0;
   #pending?: Promise<void>;
+  #disposed = false;
   readonly #onChange: () => void;
   readonly #options: OfficialPackageCatalogOptions;
 
@@ -405,10 +406,14 @@ export class OfficialSoftwareCatalog {
     if (cached) this.#snapshot = this.#project(cached.entries, null, false);
   }
 
+  dispose(): void {
+    this.#disposed = true;
+  }
+
   read(): SoftwareCatalogSnapshot {
-    if (Date.now() >= this.#refreshAfter) {
+    if (!this.#disposed && Date.now() >= this.#refreshAfter) {
       this.#refreshAfter = Infinity;
-      queueMicrotask(() => { void this.refresh(); });
+      queueMicrotask(() => { if (!this.#disposed) void this.refresh(); });
     }
     return this.#snapshot;
   }
@@ -443,18 +448,21 @@ export class OfficialSoftwareCatalog {
   }
 
   async #refresh(): Promise<void> {
+    if (this.#disposed) return;
     try {
       const runtimeRoot = officialPackageRuntimeRoot(this.#options);
       const { entries, online } = await readOfficialCatalogSelection({ ...this.#options, runtimeRoot });
+      if (this.#disposed) return;
       this.#snapshot = this.#project(entries, runtimeRoot, online);
       this.#refreshAfter = Date.now() + (online ? 15 * 60_000 : 30_000);
     } catch {
+      if (this.#disposed) return;
       const previous = this.#snapshot;
       const status = ['ready', 'stale'].includes(previous.status) ? 'stale' : 'unavailable';
       this.#refreshAfter = Date.now() + 30_000;
       if (previous.status === status) return;
       this.#snapshot = { ...previous, status };
     }
-    this.#onChange();
+    if (!this.#disposed) this.#onChange();
   }
 }
