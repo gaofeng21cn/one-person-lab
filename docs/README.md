@@ -33,6 +33,7 @@
 - [共用基座放在哪里](./architecture.md#共用基座的物理归属)：源码、合同、安装、状态、私人知识和领域数据的查找入口。
 - [MCP Apps](./mcp-apps/SPEC.md)：共享 MiniApp 技术行为、适配器与宿主边界；接入见[开发指南](./mcp-apps/development.md)。
 - [Package Directory 与统一安装管理](./specs/package-directory.md)：公开与授权私有软件源、物理入口、项目准入、权限分工和安装更新回读。
+- [OPL Scientific Computer 规范](./specs/scientific-agent-computer.md)：跨标准智能体复用的分层工作区、Early Cutoff、三级执行后端、Codemode 与几何审计契约。
 - [Public](./public/README.md)：面向外部读者的稳定叙事。
 - [References](./references/README.md)：不会决定状态或架构的维护参考。
 - [Whitepapers](./whitepapers/README.md)：白皮书源文件。
