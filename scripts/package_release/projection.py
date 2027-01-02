@@ -13,12 +13,12 @@ CATALOG_REPOSITORY = 'gaofeng21cn/opl-catalog'
 CATEGORIES = ('agents', 'applications', 'extensions', 'channels', 'dependencies')
 
 
-def package_source_roots(manifest, allowlist):
+def package_source_roots(manifest, allowlist=None):
     declared = manifest.get('source_root')
     if declared is not None:
         roots = (declared,)
     else:
-        carrier = allowlist.get('source_root', '.')
+        carrier = (allowlist or {}).get('source_root', '.')
         roots = ('.',) if carrier == '.' else (carrier, '.')
     for root in roots:
         if root != '.' and (not isinstance(root, str) or re.match(r'^[A-Za-z]:', root)
@@ -100,9 +100,10 @@ class PackageProjection:
         return safe_path(self.packages, facet['payload_manifest_ref'])
 
     def changed_files(self, package_id):
+        allowlist = self.allowlist(package_id)
         return [
             self.manifest(package_id),
-            self.allowlist(package_id),
+            *([allowlist] if allowlist.is_file() else []),
             *sorted((self.packages / 'payloads').glob(f'{package_id}-*.json')),
             self.catalog / 'catalog-index.json',
         ]

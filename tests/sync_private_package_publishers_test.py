@@ -147,3 +147,63 @@ class PrivatePackagePublisherTests(unittest.TestCase):
                 'alpha': 'blocked', 'beta': 'prepared', 'public': 'prepared',
             })
             self.assertIn('Private publisher pin synchronization failed', report['packages'][0]['reason'])
+
+    def test_v2_projection_and_source_roots_work_without_allowlists_dir(self):
+        from package_release.projection import PackageProjection, package_source_roots
+        from package_release import v2_projection
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            framework = root / 'framework'
+            catalog = root / 'catalog'
+            owner = root / 'owner'
+            framework.mkdir()
+            owner.mkdir()
+            manifest = {
+                'package_id': 'photo-steward',
+                'version': '0.4.15',
+                'source_repo': 'https://github.com/example/photo-steward.git',
+                'source_root': 'plugins/photo-steward',
+                'visibility': 'public',
+            }
+            write(catalog / 'packages/applications/photo-steward.json', manifest)
+            write(catalog / 'packages/payloads/placeholder.json', {})
+            write(catalog / 'public-listings.json', {})
+            write(catalog / 'catalog-index.json', {})
+            self.assertFalse((catalog / 'allowlists').exists())
+
+            paths = PackageProjection(framework, catalog)
+            self.assertEqual(package_source_roots(manifest), ('plugins/photo-steward',))
+            self.assertEqual(package_source_roots(manifest, None), ('plugins/photo-steward',))
+            self.assertNotIn(paths.allowlist('photo-steward'), paths.changed_files('photo-steward'))
+
+            candidate = {
+                'package_format': 'v2',
+                'package_id': 'photo-steward',
+                'package_version': '0.4.16',
+                'source_commit': 'd' * 40,
+                'source_root': 'plugins/photo-steward',
+                'archive_sha256': 'sha256:' + 'a' * 64,
+                'content_digest': 'sha256:' + 'b' * 64,
+                'file_count': 1,
+                'lock': {
+                    'package_id': 'photo-steward',
+                    'version': '0.4.16',
+                    'git_commit': 'd' * 40,
+                    'digest': 'sha256:' + 'b' * 64,
+                    'file_count': 1,
+                    'canonicalization': 'opl-content-lock.v2',
+                    'algorithm': 'sha256',
+                },
+                'manifest': {
+                    'schema_version': 'opl.package.v2',
+                    'identity': {'id': 'photo-steward', 'version': '0.4.16'},
+                },
+            }
+            class _Proc:
+                stdout = '{}'
+            with patch.object(v2_projection, 'run', return_value=_Proc()):
+                result = v2_projection.prepare_v2_projection(
+                    framework, paths, owner, 'photo-steward', '0.4.16', 'd' * 40, candidate=candidate,
+                )
+            self.assertEqual(result['status'], 'projection_ready')

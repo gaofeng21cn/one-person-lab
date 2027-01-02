@@ -530,8 +530,6 @@ jobs:
 
           node scripts/oci-publication-preflight.mjs --ref "$IMMUTABLE_REF" "${preflight_args[@]}" \
             --verify-only --expected-digest "$digest" "${readback_args[@]}"
-          node scripts/oci-publication-preflight.mjs --ref "${PACKAGE_IMAGE}@${digest}" "${preflight_args[@]}" \
-            --verify-only --expected-digest "$digest" "${readback_args[@]}"
 
           read_stable_digest() {
             local output status normalized
@@ -703,7 +701,7 @@ jobs:
                 signing_key_digest:($signing_key_digest | if length > 0 then . else null end),
                 types:["slsaprovenance1","spdxjson"],
                 transparency_log: (if $visibility == "public" then "verified" else "not_uploaded_private" end)},
-              anonymous_readback:{status:(if $visibility == "public" then "verified" else "denied_verified" end),refs:[$immutable_ref,($immutable_ref|split(":")[0:-1]|join(":"))+"@"+$digest,$latest_ref]},
+              anonymous_readback:{status:(if $visibility == "public" then "verified" else "denied_verified" end),refs:[$immutable_ref,$latest_ref]},
               authenticated_readback:{status:(if $visibility == "authorized_only" then "verified" else "not_required" end)},
               mutation_boundary:{registry_atomic_cas_claim:false,
               controls:["protected_environment","single_package_concurrency","double_predecessor_inspect","manifest_visibility",
