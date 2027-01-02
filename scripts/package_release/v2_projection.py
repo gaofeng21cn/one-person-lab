@@ -113,8 +113,9 @@ def prepare_v2_projection(controller, catalog_paths, owner_root, package_id, ver
 
     with tempfile.TemporaryDirectory(prefix='opl-v2-catalog-') as temporary:
         stage = Path(temporary)
-        for directory in (catalog_paths.packages, catalog_paths.allowlists):
-            shutil.copytree(directory, stage / directory.name)
+        shutil.copytree(catalog_paths.packages, stage / catalog_paths.packages.name)
+        if catalog_paths.allowlists.is_dir():
+            shutil.copytree(catalog_paths.allowlists, stage / catalog_paths.allowlists.name)
         shutil.copyfile(catalog_paths.catalog / 'public-listings.json', stage / 'public-listings.json')
         staged_payload = stage / payload_path.relative_to(catalog_paths.root)
         write(staged_payload, payload)

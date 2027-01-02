@@ -415,7 +415,6 @@ def prepare(
     package_path = package_manifest_path(package_directory, args.package_id)
     allowlist_path = allowlist_directory / f"{args.package_id}.json"
     previous = read_json(package_path)
-    allowlist = read_json(allowlist_path)
     publication_source = previous.get("publication_source")
     if not isinstance(publication_source, dict):
         raise ReleaseError("Framework projection has no owner publication source")
@@ -437,6 +436,7 @@ def prepare(
             "updated_files": [str(package_path), str(package_directory / "payloads" / f"{args.package_id}-{version}.json"),
                               str(catalog_root / "catalog-index.json")],
         }
+    allowlist = read_json(allowlist_path)
     source_reader = require_owner_source if source_only else require_owner_release
     owner_manifest, version, source_commit = source_reader(
         owner_root, args.package_id,
@@ -651,10 +651,14 @@ def prepare_source(args: argparse.Namespace) -> dict[str, Any]:
                 "content_digest": built["content_digest"], "publication_performed": False, "native_carrier_mutation": False,
             }
         # Export a complete immutable baseline for dependency resolution.
-        source_directories = {"packages": "packages", "allowlists": "allowlists"} if catalog_root else {
-            LEGACY_PACKAGE_DIRECTORY: "packages",
-            LEGACY_ALLOWLIST_DIRECTORY: "allowlists",
-        }
+        source_directories = (
+            {"packages": "packages", **({"allowlists": "allowlists"} if (catalog_root / "allowlists").is_dir() else {})}
+            if catalog_root
+            else {
+                LEGACY_PACKAGE_DIRECTORY: "packages",
+                LEGACY_ALLOWLIST_DIRECTORY: "allowlists",
+            }
+        )
         archive = Path(temporary) / "package-projection.tar"
         command(["git", "archive", "--format=tar", f"--output={archive}", catalog_commit or framework_commit,
                  *source_directories], cwd=catalog_root or framework_root)

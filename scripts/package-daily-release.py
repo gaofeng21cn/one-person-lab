@@ -93,7 +93,8 @@ def prepare(args):
                 projection_commit = refresh_framework_base(paths.root, projection_commit)
             projection_path = paths.manifest(pid)
             projection = read(projection_path)
-            allowlist = read(paths.allowlist(pid))
+            allowlist_path = paths.allowlist(pid)
+            allowlist = read(allowlist_path) if allowlist_path.is_file() else {}
             repo = slug(projection['source_repo'])
             result = {'package_id': pid, 'owner_repository': repo}
             snapshot_paths = paths.changed_files(pid)
@@ -151,8 +152,9 @@ def prepare(args):
                         if result.get('package_format') != 'v2':
                             raise ReleaseError('Daily package preparation only supports opl.package.v2 packages')
                         if args.apply:
-                            previously_read = {p: p.read_bytes() for p in
-                                               (projection_path, paths.allowlist(pid), payload_path)}
+                            allowlist_path = paths.allowlist(pid)
+                            previously_paths = (projection_path, payload_path, *((allowlist_path,) if allowlist_path.is_file() else ()))
+                            previously_read = {p: p.read_bytes() for p in previously_paths}
                             projection_commit = refresh_framework_base(paths.root, projection_commit)
                             snapshot_paths = paths.changed_files(pid)
                             before = {p: p.read_bytes() for p in snapshot_paths}
