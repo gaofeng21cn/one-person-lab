@@ -1,5 +1,28 @@
 import { z } from 'zod';
 
+function assertUniqueByKey<T>(
+  items: readonly T[] | undefined,
+  getKey: (item: T) => string,
+  basePath: readonly (string | number)[],
+  fieldKey: string,
+  label: string,
+  ctx: z.RefinementCtx,
+): Set<string> {
+  const seen = new Set<string>();
+  for (const [idx, item] of (items ?? []).entries()) {
+    const key = getKey(item);
+    if (seen.has(key)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: fieldKey ? [...basePath, idx, fieldKey] : [...basePath, idx],
+        message: `Duplicate ${label} '${key}'.`,
+      });
+    }
+    seen.add(key);
+  }
+  return seen;
+}
+
 export const SETTINGS_DESTINATIONS = [
   'models',
   'resources',
@@ -95,6 +118,25 @@ export const SemverSchema = z
   );
 
 export const CODEX_PLUGIN_NAME_REGEX = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+const CarrierHostHintSchema = z
+  .object({
+    sync_enabled: z.boolean().optional(),
+    plugin_name: z
+      .string()
+      .trim()
+      .min(1)
+      .max(128)
+      .regex(
+        CODEX_PLUGIN_NAME_REGEX,
+        'Must be a single-segment safe plugin identifier without path traversal',
+      )
+      .optional(),
+    category: z.string().trim().min(1).max(64).optional(),
+    brand_color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
+    capabilities: z.array(z.string().trim().min(1).max(128)).optional(),
+  })
+  .optional();
 
 export const SAFE_RELATIVE_POSIX_PATH_REGEX =
   /^(?![A-Za-z]:)(?:\.\/)?(?:(?!\.\.?(?:\/|$))[^/\\\0]+)(?:\/(?!\.\.?(?:\/|$))[^/\\\0]+)*$/;
@@ -441,90 +483,26 @@ export const OplPackageManifestV2Schema = z
       .optional(),
     host_hints: z
       .object({
-        codex: z
-          .object({
-            sync_enabled: z.boolean().optional(),
-            plugin_name: z
-              .string()
-              .trim()
-              .min(1)
-              .max(128)
-              .regex(
-                CODEX_PLUGIN_NAME_REGEX,
-                'Must be a single-segment safe plugin identifier without path traversal',
-              )
-              .optional(),
-            category: z.string().trim().min(1).max(64).optional(),
-            brand_color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
-            capabilities: z.array(z.string().trim().min(1).max(128)).optional(),
-          })
-          .optional(),
-        agy: z
-          .object({
-            sync_enabled: z.boolean().optional(),
-            plugin_name: z
-              .string()
-              .trim()
-              .min(1)
-              .max(128)
-              .regex(
-                CODEX_PLUGIN_NAME_REGEX,
-                'Must be a single-segment safe plugin identifier without path traversal',
-              )
-              .optional(),
-            category: z.string().trim().min(1).max(64).optional(),
-            brand_color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
-            capabilities: z.array(z.string().trim().min(1).max(128)).optional(),
-          })
-          .optional(),
+        codex: CarrierHostHintSchema,
+        agy: CarrierHostHintSchema,
       })
       .optional(),
   })
   .superRefine((manifest, ctx) => {
-    const shortcutIds = new Set<string>();
-    for (const [idx, shortcut] of (manifest.identity.home_shortcuts ?? []).entries()) {
-      if (shortcutIds.has(shortcut.id)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['identity', 'home_shortcuts', idx, 'id'],
-          message: `Duplicate home_shortcut id '${shortcut.id}'.`,
-        });
-      }
-      shortcutIds.add(shortcut.id);
-    }
-
-    const depPkgIds = new Set<string>();
+    assertUniqueByKey(manifest.identity.home_shortcuts, (s) => s.id, ['identity', 'home_shortcuts'], 'id', 'home_shortcut id', ctx);
+    assertUniqueByKey(manifest.dependencies?.packages, (d) => d.id, ['dependencies', 'packages'], 'id', 'dependency package id', ctx);
     for (const [idx, dep] of (manifest.dependencies?.packages ?? []).entries()) {
-      if (depPkgIds.has(dep.id)) {
+      if (dep.optional !== undefined && dep.presence !== undefined && dep.optional !== (dep.presence === 'optional')) {
         ctx.addIssue({
           code: 'custom',
-          path: ['dependencies', 'packages', idx, 'id'],
-          message: `Duplicate dependency package id '${dep.id}'.`,
+          path: ['dependencies', 'packages', idx],
+          message: `Conflicting optional=${String(dep.optional)} and presence='${dep.presence}'.`,
         });
-      }
-      depPkgIds.add(dep.id);
-      if (dep.optional !== undefined && dep.presence !== undefined) {
-        const expectedOptional = dep.presence === 'optional';
-        if (dep.optional !== expectedOptional) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['dependencies', 'packages', idx],
-            message: `Conflicting optional=${String(dep.optional)} and presence='${dep.presence}'.`,
-          });
-        }
       }
     }
 
-    const mcpServerIds = new Set<string>();
+    const mcpServerIds = assertUniqueByKey(manifest.provides?.mcp_servers, (s) => s.id, ['provides', 'mcp_servers'], 'id', 'mcp_server id', ctx);
     for (const [idx, server] of (manifest.provides?.mcp_servers ?? []).entries()) {
-      if (mcpServerIds.has(server.id)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['provides', 'mcp_servers', idx, 'id'],
-          message: `Duplicate mcp_server id '${server.id}'.`,
-        });
-      }
-      mcpServerIds.add(server.id);
       if (server.transport === 'stdio' && !server.command) {
         ctx.addIssue({
           code: 'custom',
@@ -541,111 +519,21 @@ export const OplPackageManifestV2Schema = z
       }
     }
 
-    const skillIds = new Set<string>();
-    for (const [idx, skill] of (manifest.provides?.skills ?? []).entries()) {
-      if (skillIds.has(skill.id)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['provides', 'skills', idx, 'id'],
-          message: `Duplicate skill id '${skill.id}'.`,
-        });
-      }
-      skillIds.add(skill.id);
-    }
+    assertUniqueByKey(manifest.provides?.skills, (s) => s.id, ['provides', 'skills'], 'id', 'skill id', ctx);
+    assertUniqueByKey(manifest.provides?.cli_bin, (b) => b.name, ['provides', 'cli_bin'], 'name', 'cli_bin name', ctx);
+    assertUniqueByKey(manifest.provides?.channels, (c) => c.channel_id, ['provides', 'channels'], 'channel_id', 'channel_id', ctx);
+    assertUniqueByKey(manifest.provides?.remote_companion_connectors, (c) => c.channel_id, ['provides', 'remote_companion_connectors'], 'channel_id', 'remote_companion_connectors channel_id', ctx);
+    assertUniqueByKey(manifest.provides?.executors, (e) => e.executor_id, ['provides', 'executors'], 'executor_id', 'executor_id', ctx);
+    assertUniqueByKey(manifest.provides?.cli_extensions, (e) => e.namespace, ['provides', 'cli_extensions'], 'namespace', 'cli_extension namespace', ctx);
+    assertUniqueByKey(manifest.provides?.connection_providers, (p) => p.provider_type, ['provides', 'connection_providers'], 'provider_type', 'connection_provider provider_type', ctx);
+    assertUniqueByKey(manifest.distribution?.supplemental_profiles, (p) => p.id, ['distribution', 'supplemental_profiles'], 'id', 'supplemental_profile id', ctx);
 
-    const cliBinNames = new Set<string>();
-    for (const [idx, bin] of (manifest.provides?.cli_bin ?? []).entries()) {
-      if (cliBinNames.has(bin.name)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['provides', 'cli_bin', idx, 'name'],
-          message: `Duplicate cli_bin name '${bin.name}'.`,
-        });
-      }
-      cliBinNames.add(bin.name);
-    }
-
-    const channelIds = new Set<string>();
-    for (const [idx, ch] of (manifest.provides?.channels ?? []).entries()) {
-      if (channelIds.has(ch.channel_id)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['provides', 'channels', idx, 'channel_id'],
-          message: `Duplicate channel_id '${ch.channel_id}'.`,
-        });
-      }
-      channelIds.add(ch.channel_id);
-    }
-
-    const companionIds = new Set<string>();
-    for (const [idx, comp] of (manifest.provides?.remote_companion_connectors ?? []).entries()) {
-      if (companionIds.has(comp.channel_id)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['provides', 'remote_companion_connectors', idx, 'channel_id'],
-          message: `Duplicate remote_companion_connectors channel_id '${comp.channel_id}'.`,
-        });
-      }
-      companionIds.add(comp.channel_id);
-    }
-
-    const executorIds = new Set<string>();
-    for (const [idx, ex] of (manifest.provides?.executors ?? []).entries()) {
-      if (executorIds.has(ex.executor_id)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['provides', 'executors', idx, 'executor_id'],
-          message: `Duplicate executor_id '${ex.executor_id}'.`,
-        });
-      }
-      executorIds.add(ex.executor_id);
-    }
-
-    const cliNamespaces = new Set<string>();
-    for (const [idx, ext] of (manifest.provides?.cli_extensions ?? []).entries()) {
-      if (cliNamespaces.has(ext.namespace)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['provides', 'cli_extensions', idx, 'namespace'],
-          message: `Duplicate cli_extension namespace '${ext.namespace}'.`,
-        });
-      }
-      cliNamespaces.add(ext.namespace);
-    }
-
-    const providerTypes = new Set<string>();
-    for (const [idx, prov] of (manifest.provides?.connection_providers ?? []).entries()) {
-      if (providerTypes.has(prov.provider_type)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['provides', 'connection_providers', idx, 'provider_type'],
-          message: `Duplicate connection_provider provider_type '${prov.provider_type}'.`,
-        });
-      }
-      providerTypes.add(prov.provider_type);
-    }
-
-    if (manifest.distribution?.homebrew) {
-      const hb = manifest.distribution.homebrew;
-      if (!hb.formula && !hb.cask) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['distribution', 'homebrew'],
-          message: 'distribution.homebrew must specify formula or cask.',
-        });
-      }
-    }
-
-    const supplementalIds = new Set<string>();
-    for (const [idx, profile] of (manifest.distribution?.supplemental_profiles ?? []).entries()) {
-      if (supplementalIds.has(profile.id)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['distribution', 'supplemental_profiles', idx, 'id'],
-          message: `Duplicate supplemental_profile id '${profile.id}'.`,
-        });
-      }
-      supplementalIds.add(profile.id);
+    if (manifest.distribution?.homebrew && !manifest.distribution.homebrew.formula && !manifest.distribution.homebrew.cask) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['distribution', 'homebrew'],
+        message: 'distribution.homebrew must specify formula or cask.',
+      });
     }
 
     const declarative = manifest.ui?.declarative;
@@ -657,91 +545,39 @@ export const OplPackageManifestV2Schema = z
 
       for (const [idx, view] of views.entries()) {
         if (viewMap.has(view.id)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['ui', 'declarative', 'views', idx, 'id'],
-            message: `Duplicate declarative view id '${view.id}'.`,
-          });
+          ctx.addIssue({ code: 'custom', path: ['ui', 'declarative', 'views', idx, 'id'], message: `Duplicate declarative view id '${view.id}'.` });
         }
         viewMap.set(view.id, view);
-
         if (view.slot === 'settings.section' && !view.settings_destination) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['ui', 'declarative', 'views', idx, 'settings_destination'],
-            message: "Declarative view in slot 'settings.section' must declare settings_destination.",
-          });
+          ctx.addIssue({ code: 'custom', path: ['ui', 'declarative', 'views', idx, 'settings_destination'], message: "Declarative view in slot 'settings.section' must declare settings_destination." });
         }
         if (view.slot !== 'settings.section' && view.settings_destination !== undefined) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['ui', 'declarative', 'views', idx, 'settings_destination'],
-            message: `Declarative view in slot '${view.slot}' must not declare settings_destination.`,
-          });
+          ctx.addIssue({ code: 'custom', path: ['ui', 'declarative', 'views', idx, 'settings_destination'], message: `Declarative view in slot '${view.slot}' must not declare settings_destination.` });
         }
-
-        const actionIds = new Set<string>();
-        for (const [aIdx, action] of (view.actions ?? []).entries()) {
-          if (actionIds.has(action.id)) {
-            ctx.addIssue({
-              code: 'custom',
-              path: ['ui', 'declarative', 'views', idx, 'actions', aIdx, 'id'],
-              message: `Duplicate action id '${action.id}' in view '${view.id}'.`,
-            });
-          }
-          actionIds.add(action.id);
-        }
+        assertUniqueByKey(view.actions, (a) => a.id, ['ui', 'declarative', 'views', idx, 'actions'], 'id', `action id in view '${view.id}'`, ctx);
       }
 
       const formIds = new Set<string>();
       for (const [idx, form] of forms.entries()) {
         if (formIds.has(form.id) || viewMap.has(form.id)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['ui', 'declarative', 'settings_forms', idx, 'id'],
-            message: `Duplicate settings_form id '${form.id}'.`,
-          });
+          ctx.addIssue({ code: 'custom', path: ['ui', 'declarative', 'settings_forms', idx, 'id'], message: `Duplicate settings_form id '${form.id}'.` });
         }
         formIds.add(form.id);
       }
 
-      const navIds = new Set<string>();
+      assertUniqueByKey(nav, (n) => n.id, ['ui', 'declarative', 'navigation'], 'id', 'declarative navigation id', ctx);
       for (const [idx, item] of nav.entries()) {
-        if (navIds.has(item.id)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['ui', 'declarative', 'navigation', idx, 'id'],
-            message: `Duplicate declarative navigation id '${item.id}'.`,
-          });
-        }
-        navIds.add(item.id);
         if (isReservedAppSettingsId(item.id)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['ui', 'declarative', 'navigation', idx, 'id'],
-            message: `Declarative navigation id '${item.id}' collides with reserved App top-level settings navigation.`,
-          });
+          ctx.addIssue({ code: 'custom', path: ['ui', 'declarative', 'navigation', idx, 'id'], message: `Declarative navigation id '${item.id}' collides with reserved App top-level settings navigation.` });
         }
         if (isReservedAppSettingsId(item.view_id)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['ui', 'declarative', 'navigation', idx, 'view_id'],
-            message: `Declarative navigation view_id '${item.view_id}' targets a reserved App top-level settings page.`,
-          });
+          ctx.addIssue({ code: 'custom', path: ['ui', 'declarative', 'navigation', idx, 'view_id'], message: `Declarative navigation view_id '${item.view_id}' targets a reserved App top-level settings page.` });
         }
         const targetView = viewMap.get(item.view_id);
         if (!targetView) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['ui', 'declarative', 'navigation', idx, 'view_id'],
-            message: `Declarative navigation view_id '${item.view_id}' does not exist in ui.declarative.views.`,
-          });
+          ctx.addIssue({ code: 'custom', path: ['ui', 'declarative', 'navigation', idx, 'view_id'], message: `Declarative navigation view_id '${item.view_id}' does not exist in ui.declarative.views.` });
         } else if (targetView.slot === 'settings.section') {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['ui', 'declarative', 'navigation', idx, 'view_id'],
-            message: `Declarative navigation cannot reference view '${item.view_id}' in slot 'settings.section'.`,
-          });
+          ctx.addIssue({ code: 'custom', path: ['ui', 'declarative', 'navigation', idx, 'view_id'], message: `Declarative navigation cannot reference view '${item.view_id}' in slot 'settings.section'.` });
         }
       }
 
@@ -755,30 +591,12 @@ export const OplPackageManifestV2Schema = z
     }
 
     if (manifest.ui?.dsh_client) {
-      const seenSlots = new Set<string>();
-      for (const [idx, slot] of manifest.ui.dsh_client.slots.entries()) {
-        if (seenSlots.has(slot)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['ui', 'dsh_client', 'slots', idx],
-            message: `Duplicate dsh_client slot '${slot}'.`,
-          });
-        }
-        seenSlots.add(slot);
-      }
+      assertUniqueByKey(manifest.ui.dsh_client.slots, (s) => s, ['ui', 'dsh_client', 'slots'], '', 'dsh_client slot', ctx);
     }
 
     if (manifest.ui?.mcp_apps) {
-      const appIds = new Set<string>();
+      assertUniqueByKey(manifest.ui.mcp_apps, (a) => a.id, ['ui', 'mcp_apps'], 'id', 'mcp_app id', ctx);
       for (const [idx, app] of manifest.ui.mcp_apps.entries()) {
-        if (appIds.has(app.id)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['ui', 'mcp_apps', idx, 'id'],
-            message: `Duplicate mcp_app id '${app.id}'.`,
-          });
-        }
-        appIds.add(app.id);
         if (!mcpServerIds.has(app.mcp_server_id)) {
           ctx.addIssue({
             code: 'custom',
@@ -786,17 +604,7 @@ export const OplPackageManifestV2Schema = z
             message: `mcp_server_id '${app.mcp_server_id}' must be declared in provides.mcp_servers.`,
           });
         }
-        const caps = new Set<string>();
-        for (const [cIdx, cap] of (app.host_capabilities ?? []).entries()) {
-          if (caps.has(cap)) {
-            ctx.addIssue({
-              code: 'custom',
-              path: ['ui', 'mcp_apps', idx, 'host_capabilities', cIdx],
-              message: `Duplicate host_capability '${cap}' in mcp_app '${app.id}'.`,
-            });
-          }
-          caps.add(cap);
-        }
+        assertUniqueByKey(app.host_capabilities, (c) => c, ['ui', 'mcp_apps', idx, 'host_capabilities'], '', `host_capability in mcp_app '${app.id}'`, ctx);
       }
     }
   });
