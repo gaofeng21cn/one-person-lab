@@ -14,7 +14,6 @@
       "@opl/mcp-app-shared/bridge": ["./packages/mcp-app-shared/src/bridge.ts"],
       "@opl/connect": ["./packages/connect/src/index.ts"],
       "@opl/pack": ["./packages/pack/src/index.ts"],
-      "@opl/pack/migrate": ["./packages/pack/src/migrate/index.ts"],
       "@opl/runway": ["./packages/runway/src/index.ts"],
       "@opl/daemon": ["./packages/daemon/src/index.ts"]
     }

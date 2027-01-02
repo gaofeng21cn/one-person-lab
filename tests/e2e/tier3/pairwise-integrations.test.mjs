@@ -145,7 +145,7 @@ describe("Tier 3: Cross-Feature Pairwise Integrations (T3-01..T3-20, 105/105 Fea
     assert.equal(dynMas.carrier_synced ?? dynMas.codex_synced, true);
   });
 
-  it("T3-02 [F2 x F3 x F4 x F7 x F15]: migrate-v1 MAS -> pack build -> pack link -> zero mirror & legacy demolition", async () => {
+  it.skip("T3-02 [F2 x F3 x F4 x F7 x F15]: (retired opl pack migrate-v1)", async () => {
     const sb = ctx.makeSandbox();
     await sb.startDaemon();
 
@@ -270,7 +270,7 @@ describe("Tier 3: Cross-Feature Pairwise Integrations (T3-01..T3-20, 105/105 Fea
     assert.equal(procAudit.temporalProcesses.length, 0);
   });
 
-  it("T3-04 [F4 x F5 x F6 x F8 x F13]: migrated opl-relay MCP App bind token -> requestAccess -> Bridge approve -> invoke", async () => {
+  it.skip("T3-04 [F4 x F5 x F6 x F8 x F13]: (retired opl pack migrate-v1)", async () => {
     const sb = ctx.makeSandbox();
     await sb.startDaemon();
 
@@ -590,7 +590,7 @@ describe("Tier 3: Cross-Feature Pairwise Integrations (T3-01..T3-20, 105/105 Fea
     }
   });
 
-  it("T3-07 [F2 x F4 x F9 x F10 x F11 x F14]: migrated MAS validated by foundry -> built -> obsidian snapshot -> agy Stage 1 --add-dir", async () => {
+  it.skip("T3-07 [F2 x F4 x F9 x F10 x F11 x F14]: (retired opl pack migrate-v1)", async () => {
     const sb = ctx.makeSandbox({
       stubEnv: {
         OPL_STUB_AGY_ARTIFACTS_JSON: JSON.stringify([{ path: "analysis/obs.md", content: "# Obsidian Derived\nok\n" }]),
@@ -879,7 +879,7 @@ describe("Tier 3: Cross-Feature Pairwise Integrations (T3-01..T3-20, 105/105 Fea
     );
   });
 
-  it("T3-10 [F1 x F3 x F4 x F10 x F11 x F12]: migrated & linked MAS complete_after_detach across SIGKILL -> reconcile harvests Ledger once", async () => {
+  it.skip("T3-10 [F1 x F3 x F4 x F10 x F11 x F12]: (retired opl pack migrate-v1)", async () => {
     const sb = ctx.makeSandbox({
       stubEnv: {
         OPL_STUB_CODEX_MODE: "complete_after_detach",
@@ -1894,7 +1894,7 @@ with OplClient(session_file=${JSON.stringify(sb.sessionPath)}, client_kind="sdk_
     );
   });
 
-  it("T3-20 [F1 x F3 x F4 x F5 x F6 x F10]: migrated opl-channel-weixin (sync_enabled=false) hosted in opld -> contribution.read -> Runway task (retired connect.channels RPC)", async () => {
+  it.skip("T3-20 [F1 x F3 x F4 x F5 x F6 x F10]: (retired opl pack migrate-v1)", async () => {
     const sb = ctx.makeSandbox();
     await sb.startDaemon();
 

@@ -555,18 +555,6 @@ describe('pure v2 CLI, root bin/opl coexistence, exit codes 0..4, and dynamic cl
     const tamperedCli = await sb.spawnCli(['pack', 'inspect', inspectableDir, '--json']);
     assert.notEqual(tamperedCli.code, 0);
 
-    // Regression (E2E-M4/M6 2b): opl pack migrate-v1 fails atomically with exit 2 on corrupt JSON
-    const corruptRepo = path.join(sb.root, 'corrupt-mig');
-    fs.mkdirSync(path.join(corruptRepo, '.codex-plugin'), { recursive: true });
-    fs.writeFileSync(
-      path.join(corruptRepo, 'opl-package.json'),
-      JSON.stringify({ surface_kind: 'opl_agent_package_manifest.v1', package_id: 'corrupt-mig', version: '0.1.0' }),
-    );
-    fs.writeFileSync(path.join(corruptRepo, '.codex-plugin', 'plugin.json'), '{bad-json', 'utf8');
-    const migFail = await sb.spawnCli(['pack', 'migrate-v1', corruptRepo, '--json']);
-    assert.equal(migFail.code, 2);
-    assert.equal((migFail.json as { error: { code: string } }).error.code, 'PACK_MIGRATION_FAILED');
-
     // Regression (M4.1 r2): extension-to-extension CLI namespace collision fails closed on pack.link & pack.install
     const firstExtDir = writeMinimalV2Package(path.join(sb.root, 'first-ns-ext'), {
       id: 'first-ns-ext',

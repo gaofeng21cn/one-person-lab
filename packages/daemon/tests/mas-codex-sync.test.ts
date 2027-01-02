@@ -24,16 +24,14 @@ function trackSandbox(): DaemonSandbox {
   return sb;
 }
 
-function createSyntheticMasV1Fixture(dstRoot: string): void {
-  const nestedPluginDir = path.join(dstRoot, 'plugins', 'med-autoscience');
-  fs.mkdirSync(path.join(nestedPluginDir, '.codex-plugin'), { recursive: true });
-  fs.mkdirSync(path.join(nestedPluginDir, 'skills', 'med-autoscience'), { recursive: true });
-  fs.mkdirSync(path.join(nestedPluginDir, 'assets', 'branding'), { recursive: true });
+function createSyntheticMasV2Fixture(dstRoot: string): void {
+  fs.mkdirSync(path.join(dstRoot, 'skills', 'med-autoscience'), { recursive: true });
+  fs.mkdirSync(path.join(dstRoot, 'assets', 'branding'), { recursive: true });
   fs.mkdirSync(path.join(dstRoot, 'agent', 'stages'), { recursive: true });
   fs.mkdirSync(path.join(dstRoot, 'bin'), { recursive: true });
 
   fs.writeFileSync(
-    path.join(nestedPluginDir, 'skills', 'med-autoscience', 'SKILL.md'),
+    path.join(dstRoot, 'skills', 'med-autoscience', 'SKILL.md'),
     [
       '---',
       'name: med-autoscience',
@@ -50,7 +48,7 @@ function createSyntheticMasV1Fixture(dstRoot: string): void {
 
   // Minimal valid 8-byte PNG signature + IHDR chunk bytes
   fs.writeFileSync(
-    path.join(nestedPluginDir, 'assets', 'branding', 'medautoscience-logo.png'),
+    path.join(dstRoot, 'assets', 'branding', 'medautoscience-logo.png'),
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
   );
 
@@ -67,64 +65,42 @@ function createSyntheticMasV1Fixture(dstRoot: string): void {
   );
 
   fs.writeFileSync(
-    path.join(nestedPluginDir, '.codex-plugin', 'plugin.json'),
+    path.join(dstRoot, 'opl-package.json'),
     JSON.stringify(
       {
-        name: 'med-autoscience',
-        version: '0.3.3',
-        description:
-          'Medical research planning, literature review, data analysis, manuscript writing, peer review, revision, and submission.',
-        homepage: 'https://github.com/gaofeng21cn/med-autoscience',
-        repository: 'https://github.com/gaofeng21cn/med-autoscience',
-        license: 'Apache-2.0',
-        keywords: ['medical-research', 'codex', 'domain-agent'],
-        interface: {
-          displayName: 'Med Auto Science',
-          shortDescription: 'Medical research planning and publication.',
-          longDescription: 'Synthetic MAS v1 fixture exercising full Wave 1 Gate 1 codex-sync parity.',
-          developerName: 'one-person-lab',
-          category: 'Research',
-          capabilities: ['Interactive', 'Write'],
-          logo: './assets/branding/medautoscience-logo.png',
-          brandColor: '#1F7A8C',
-          defaultPrompt: [
+        schema_version: 'opl.package.v2',
+        identity: {
+          id: 'mas',
+          version: '0.3.3',
+          intent: 'agent',
+          name: { 'zh-CN': 'Med Auto Science', 'en-US': 'Med Auto Science' },
+          summary: {
+            'zh-CN': '医学研究选题、文献分析、数据分析、论文写作、审稿、返修与投稿。',
+            'en-US':
+              'Medical research planning, literature review, data analysis, manuscript writing, peer review, revision, and submission.',
+          },
+          publisher: 'one-person-lab',
+          icon: 'assets/branding/medautoscience-logo.png',
+          default_prompts: [
             'Select the MAS Stage action for this research question.',
             'Review the available evidence and return the next owner route.',
             'Prepare a publication handoff with explicit quality debt and blockers.',
           ],
         },
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
-
-  fs.writeFileSync(
-    path.join(nestedPluginDir, 'opl-package.json'),
-    JSON.stringify(
-      {
-        surface_kind: 'opl_agent_package_manifest.v1',
-        package_id: 'mas',
-        version: '0.3.3',
-        requires: ['mas-scholar-skills'],
-        domain_descriptor_ref: 'agent/stages/manifest.json',
-        presentation: {
-          software_type: 'agent',
-          display_name_i18n: { 'zh-CN': 'Med Auto Science', 'en-US': 'Med Auto Science' },
-          description_i18n: {
-            'zh-CN': '医学研究选题、文献分析、数据分析、论文写作、审稿、返修与投稿。',
-            'en-US':
-              'Medical research planning, literature review, data analysis, manuscript writing, peer review, revision, and submission.',
-          },
-          icon_ref: 'assets/branding/medautoscience-logo.png',
+        dependencies: {
+          opl_base: '^2.0.0',
         },
-        codex_surface: {
-          plugin_id: 'med-autoscience',
-          required_skill_ids: ['med-autoscience'],
-          required_capability_package_ids: ['mas-scholar-skills'],
-          app_contribution_abi: {
-            argv: ['./bin/mas-app-contribution'],
+        provides: {
+          agent: { stages_ref: './agent/stages/manifest.json' },
+          skills: [{ id: 'med-autoscience', path: './skills/med-autoscience', exposure: 'default' }],
+          contribution_handler: { kind: 'cli', argv: ['./bin/mas-app-contribution'] },
+        },
+        host_hints: {
+          codex: {
+            sync_enabled: true,
+            plugin_name: 'med-autoscience',
+            category: 'Research',
+            capabilities: ['Interactive', 'Write'],
           },
         },
       },
@@ -171,10 +147,8 @@ afterEach(async () => {
 });
 
 async function runGate1Flow(sb: DaemonSandbox, tmpMas: string): Promise<void> {
-  // 1. migrate-v1 --apply --clean removes plugins/ source mirror
-  const mig = await sb.spawnCli(['pack', 'migrate-v1', tmpMas, '--json']);
-  assert.equal(mig.code, 0, `migrate-v1 failed:\n${mig.stdout}\n${mig.stderr}`);
-  assert.equal(fs.existsSync(path.join(tmpMas, 'plugins')), false, 'Expected zero plugins/ mirror after migrate-v1');
+  // 1. Canonical v2 package has no plugins/ source mirror
+  assert.equal(fs.existsSync(path.join(tmpMas, 'plugins')), false, 'Expected zero plugins/ mirror in v2 package');
 
   const v2Manifest = JSON.parse(fs.readFileSync(path.join(tmpMas, 'opl-package.json'), 'utf8')) as {
     schema_version: string;
@@ -228,19 +202,19 @@ async function runGate1Flow(sb: DaemonSandbox, tmpMas: string): Promise<void> {
   assert.equal(fs.existsSync(path.join(tmpMas, 'opl-package.json')), true);
 }
 
-describe('Wave 1 Gate 1: MAS migrate-v1 + build + link + codex plugin/list parity', () => {
-  it('migrates self-contained synthetic MAS v1 fixture, builds lock, projects cacheable Codex plugin files, verifies plugin/list parity, and unlinks cleanly', async () => {
+describe('Wave 1 Gate 1: MAS v2 build + link + codex plugin/list parity', () => {
+  it('builds synthetic v2 MAS fixture, projects cacheable Codex plugin files, verifies plugin/list parity, and unlinks cleanly', async () => {
     const sb = trackSandbox();
     await sb.startInProcess();
 
     const tmpMas = path.join(sb.workspaceDir, 'med-autoscience');
-    createSyntheticMasV1Fixture(tmpMas);
+    createSyntheticMasV2Fixture(tmpMas);
     await runGate1Flow(sb, tmpMas);
   });
 
   const realMasDir = resolveRealMasDir();
-  if (realMasDir && fs.existsSync(realMasDir)) {
-    it('migrates isolated real MAS checkout when present on disk, builds lock, projects cacheable Codex plugin files, verifies plugin/list parity, and unlinks cleanly', async () => {
+  if (realMasDir && fs.existsSync(path.join(realMasDir, 'opl-package.json'))) {
+    it('builds isolated real v2 MAS checkout when present on disk, projects cacheable Codex plugin files, verifies plugin/list parity, and unlinks cleanly', async () => {
       const sb = trackSandbox();
       await sb.startInProcess();
 

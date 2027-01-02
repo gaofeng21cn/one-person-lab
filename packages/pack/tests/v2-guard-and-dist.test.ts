@@ -29,6 +29,5 @@ test('v2 import guard passes for packages/pack and compiled dist/index.js loads 
   assert.equal(typeof compiled.parsePackageManifestV2, 'function');
   assert.equal(typeof compiled.buildPackage, 'function');
   assert.equal(typeof compiled.createPackService, 'function');
-  assert.equal(typeof compiled.migrateV1Package, 'function');
   assert.equal(typeof compiled.syncPackageToCodex, 'function');
 });

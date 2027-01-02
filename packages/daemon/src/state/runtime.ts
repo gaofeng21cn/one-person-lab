@@ -973,7 +973,7 @@ export class DaemonRuntime {
       if (fs.existsSync(mirrorPath)) {
         throw new PackError(
           'INVALID_MANIFEST',
-          `Package '${manifest.identity.id}' contains forbidden plugins/${name}/ source mirror directory; run 'opl pack migrate-v1 --apply --clean' first.`,
+          `Package '${manifest.identity.id}' contains forbidden plugins/${name}/ source mirror directory; remove plugins/${name}/ and keep canonical v2 files at the package root.`,
           { package_id: manifest.identity.id, forbidden_dir: `plugins/${name}` },
         );
       }
