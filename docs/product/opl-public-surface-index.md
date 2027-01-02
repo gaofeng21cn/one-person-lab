@@ -13,7 +13,7 @@
 
 ## Package surfaces
 
-- `opl pack search|list|inspect|install|ensure|update|uninstall|enable|disable|link|unlink|sync|build|migrate-v1`：Package 生命周期与载体同步；
+- `opl pack search|list|inspect|install|ensure|update|uninstall|enable|disable|link|unlink|sync|build`：Package 生命周期与载体同步；
 - `opl sources list|configure|check|disconnect`：软件源配置与连接检查；
 - installed Agent/capability：从 owner descriptor 动态发现（如启用 `opl-foundry` 扩展则自动暴露 `opl foundry`）；
 - owner publication：由 Package repo release surface 持有。

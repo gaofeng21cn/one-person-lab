@@ -15,15 +15,7 @@ Runway 管理长任务，Workspace 决定任务材料所属的工作区，Ledger
 
 `opld` 装配 Runway 和调度器。Runway 持久化任务、StageRun、Attempt 及执行租约，按状态决定可继续的工作。服务恢复时保留人工暂停，后续决定回到同一任务。核对运行恢复可查看任务状态、执行器健康及 Ledger 时间线，专业结果由领域负责人验收。[运行实现](../../packages/runway/src/runtime/) · [Ledger](../../packages/ledger/)
 
-## 从 v1 升级时只读检查遗留运行
-
-保留旧工作区、领域应用数据目录及旧审计索引（如 `<原状态目录>/family-runtime/queue.sqlite`）时，v2 启动不会自动接管或续跑旧执行，但可通过下列只读诊断入口查看历史记录（对应实现见 [`legacy-runs.ts`](../../packages/daemon/src/cli/legacy-runs.ts)）：
-
-```bash
-opl --state-dir "$OLD_OPL_STATE_DIR" daemon doctor --legacy-runs --json
-```
-
-`last_recorded_status` 表示旧索引最后记下的状态；输出给出每类记录总数，默认各列最近 100 条（可用 `--limit <数量>` 扩大范围），并固定标明 `live_status_verified: false`。`index_absent` 表示该路径没有旧索引。v2 Runway 的自动恢复只覆盖自身写入 `opl.db` 的持久化执行。如需转到 v2 继续，请先保留原任务引用和人工决定，再通过领域负责人确认的下一步在 Runway 启动新任务。
+v2 Runway 的自动恢复仅覆盖自身写入 `opl.db` 的持久化执行，不接管或续跑旧版 v1 运行索引；已下线的 v1 迁移与遗留运行诊断命令不再提供。
 
 ## 已观察的能力调用与独立审查
 
