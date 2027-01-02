@@ -2,8 +2,8 @@
 
 Owner: `One Person Lab Framework`
 Purpose: `cross_agent_scientific_execution_and_display_contract`
-State: `target_architecture_ssot`（规范已冻结；运行时落地由各消费仓按分期实现）
-Machine boundary: 本文是跨标准智能体的人读契约规范；机器真相归各仓 `contracts/`、源码、`opl-fleet` CLI 实现与真实执行 receipt。执行基座不签医学结论、商业判断、质量 verdict 或出版/提交授权。
+State: `contract_and_stage2_landed`（`one-person-lab` Stage 1 PR `#667` `db57adbeb`、Stage 2 PR `#668` `d2af777a8` 及跨仓 Stage 2：`opl-flow` `#177`、`med-scholar-skills` `#35`、`med-autoscience` `#78` 已合入各自 `main`；下一阶段聚焦双架构 OCI 镜像发布、`:18945` 网关上线与真实队列端到端联调）
+Machine boundary: 本文是跨标准智能体的人读契约规范；机器真相归 [scientific-agent-computer.v1.schema.json](../../contracts/opl-framework/scientific-agent-computer.v1.schema.json)（验证测试见 [scientific-agent-computer-contract.test.ts](../../packages/core/tests/scientific-agent-computer-contract.test.ts)）、各仓源码、`opl-fleet` CLI 实现与真实执行 receipt。执行基座不签医学结论、商业判断、质量 verdict 或出版/提交授权。
 
 本文定义面向多标准智能体共享复用的 **OPL Scientific Computer**（`opl.scientific_computer.v1`）统一执行与渲染基座契约，适用于 `MAS`（医学研究）、`MAG`（基金申请）、`SlideForge`（演示文稿）、`BookForge`（书籍排版）与 `CapitalCompass`（金融研究）等需要确定性数据分析、批量探索与出版级图表生成的领域智能体。
 
@@ -12,16 +12,18 @@ Machine boundary: 本文是跨标准智能体的人读契约规范；机器真�
 - 领域执行器、`panel_data.v1` 脱敏校验与 `execution.receipt.json` 扩展由消费仓（如 `med-autoscience` 的 `docs/runtime/scientific_computer_execution_ssot.md`）承载；
 - 分层只读科学镜像规范与 0-Token 几何布局审计由能力包（如 `med-scholar-skills` 的 `docs/scientific-display-container-and-geometry-audit-ssot.md`）承载。
 
-## 已落地 vs 目标态
+## 已落地 vs 待落地
 
 | 能力面 | 当前状态 | 说明 |
 | --- | --- | --- |
-| 领域任务环境准备与执行回执 | 已落地（基线） | 消费仓（如 `med_autoscience.env_runner`）已支持 `uv`/`Rscript` 解析与 `mas_runtime_environment_execution_receipt` |
-| ScholarSkills 依赖配置与布局 sidecar | 已落地（基线） | `renderer_dependency_profile.json`、`build_layout_sidecar()` 与 `live_regression.py` 72 dpi 空白页检查已就绪 |
-| 分层工作区 + Analysis/Display 硬解耦 + Early Cutoff | 目标态 | 统一 `/data/raw`（`:ro`）、`/work/derived/<analysis_hash>/`、`/work/figures/`、`/work/scratch/` |
-| 三级执行后端（`kernel` / `sandbox` / `fleet_burst`） | 目标态 | 对接 `opl-fleet run --isolation sandbox --network none` 与 `:18945` 能力令牌 |
-| Research Codemode 有界批量探索 | 目标态 | 单次受控聚合脚本返回有界、脱敏 JSON 摘要 |
-| `geometry_audit.v1` 0-Token 自动修复闭环 | 目标态 | SVG / R `grid` 确定性审计输出结构化修复建议，仅重跑 Display 阶段 |
+| `opl.scientific_computer.v1` 机器契约与验证 | 已落地（`one-person-lab` PR `#668`） | `contracts/opl-framework/scientific-agent-computer.v1.schema.json` 与 `packages/core/tests/scientific-agent-computer-contract.test.ts` 已落地，覆盖分层工作区、Early Cutoff、`panel_data.v1`、`CodemodeSummary`、`geometry_audit.v1`、`ExecutionReceiptExtension` 与 `AuthorityBoundary` |
+| 分级执行隔离与 `:18945` 能力令牌网关 | 已落地（`opl-flow` PR `#177`） | `opl-fleet run`（`--isolation native|sandbox|microvm`、`--network none|gateway-only|full`、`--mount-ro`、`--mount-rw`、`--profile`、`--cap-allow`、`--cap-max-requests`）、进程组与容器标签强回收、`:18945` `oplcap_<64-hex>` 令牌签发/撤销/剥离代注与 `POST /v1/batch/route` 已落地 |
+| 领域执行器、Early Cutoff、Codemode 与收据扩展 | 已落地（`med-autoscience` PR `#78` 及收尾修复） | `scientific_computer.py`、`research_codemode.py`、`env_runner.py`（含 `--backend sandbox` 挂载/能力令牌参数透传与 `isolation_mode` 回执对齐）及合成队列测试已落地 |
+| `geometry_audit.v1` 0-Token 审计器与 3 层科学 Dockerfile | 已落地（`med-scholar-skills` PR `#35` 及收尾修复） | 纯标准库 `geometry_audit.py`（`geometry_audit.v1`）、`renderer_dependency_profile.json`、`build_layout_sidecar()` 与 `docker/opl-sci-{core,biomed,slides}.Dockerfile`（含 Debian 12 Bookworm `libtiff6` 依赖修正）已落地 |
+| `opl-sci-{core,biomed,slides}` 双架构镜像构建与推送 | 待落地（下一阶段） | 需通过 `docker buildx` 构建推送 `linux/amd64` + `linux/arm64` 镜像并锁定不可变 digest，供 `opl-fleet run --profile` 直接拉取运行 |
+| 镜像内精确几何渲染与光栅化增强 | 待落地（下一阶段） | 需在已发布镜像内验证 PyMuPDF 72 dpi 光栅化、`fontconfig` 精确文本包围盒度量与完整容器无网渲染回归 |
+| 本机 `:18945` `opl-fleet-core` 网关上线与远端巡检 | 待落地（下一阶段） | 需完成本机 `:18945` 网关上线部署（含可选 `--gateway-bridge-listen`）、远端节点 `sandbox`/`microvm` 分发及 `reconcile` 按 `org.opl.expires_at` 巡检清理孤儿容器 |
+| `MAS` 真实队列端到端实测与跨智能体推广 | 待落地（下一阶段） | 需基于真实研究队列（非仅合成数据）端到端实测 `opl-sci-biomed` 无网渲染与 `fleet_burst` + `oplcap_<hex>` 网关链路，并按序推广至 `MAG`、`SlideForge`、`BookForge` 与 `CapitalCompass` |
 
 ## 1. State-First 分层工作区目录契约
 
@@ -164,3 +166,11 @@ CLI 标志与默认后端探测优先级与 `opl-flow` 保持严格一致：
 | `CapitalCompass`（金融研究） | `Research Codemode` 聚合探测、`fleet_burst` 回测计算、`opl-sci-core` / `opl-sci-slides` | 投研结论、风险评级、合规审批与投资建议授权 |
 
 **硬性禁止声明**：OPL Framework 与 Scientific Computer 执行基座不得因 `analysis_cache_hit: true`、`exit_code: 0`、`geometry_audit.status: "pass"` 或镜像校验通过而签发领域真理、医学结论、投资建议、质量 verdict、human gate 解除或出版/提交授权。具体运行时与账本边界继续遵循 [Shared Runtime Contract](./shared-runtime-contract.md) 与 [硬约束](../invariants.md)。
+
+## 7. 下一阶段联调与上线基线
+
+在 `opl.scientific_computer.v1` 契约及四仓 Stage 2 代码合入 `main` 后，下一阶段以端到端真实队列上线验证为唯一主线，按以下三项依次收敛：
+
+1. **双架构科学镜像构建与渲染校验（`med-scholar-skills`）**：完成 `opl-sci-{core,biomed,slides}` 的 `linux/amd64` + `linux/arm64` 多架构 `docker buildx` 构建推送与 digest 锁定，并在容器内验证 PyMuPDF 72 dpi 光栅化与 `fontconfig` 精确文本框度量。
+2. **算力与能力令牌网关部署（`opl-flow`）**：完成本机 `:18945` `opl-fleet-core` 网关上线部署（按需启用 `--gateway-bridge-listen`）、远端隔离节点 `sandbox`/`microvm` 分发，以及 `reconcile` 按 `org.opl.expires_at` 自动清扫孤儿容器。
+3. **真实研究队列端到端联调（`med-autoscience` 及后续领域智能体）**：以真实研究队列验证「Analysis（`panel_data.v1` + Early Cutoff）→ 无网 `opl-sci-biomed` Display 容器渲染 → `geometry_audit.v1` 有界自修复」及「`fleet_burst` + `oplcap_<hex>`」全链路运行，随后逐步复用至 `MAG`、`SlideForge`、`BookForge` 与 `CapitalCompass`。
